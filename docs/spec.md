@@ -12,10 +12,10 @@ An app can use the hosted gateway or contact an operator directly. The app can c
 
 ```mermaid
 flowchart TD
-    caller["App, agent, or relayer"]
-    gateway["Hosted proof gateway"]
-    operator["Operator's Nitro prover"]
-    source["Upstream HTTPS API"]
+    caller["App, agent,<br/>or relayer"]
+    gateway["Hosted proof<br/>gateway"]
+    operator["Operator's<br/>Nitro prover"]
+    source["Upstream<br/>HTTPS API"]
     verifier["EVM, Solana, or<br/>off-chain verifier"]
     caller <-->|"Hosted request and result"| gateway
     gateway <-->|"Fresh proof job"| operator
