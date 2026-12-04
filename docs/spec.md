@@ -41,7 +41,7 @@ The host and gateway can delay a request, withhold a result, or choose which val
 
 ## Feed definition and public payload
 
-A feed author publishes a versioned definition. The enclave computes `policyHash` from the definition it uses. If the feed uses a built-in extractor, the definition identifies that extractor in the approved image.
+A feed author publishes a versioned definition. The enclave computes `policyHash` from the definition it uses and executes its bounded declarative extraction rules directly inside the approved image.
 
 | Part of the definition | What it fixes |
 | --- | --- |
@@ -52,7 +52,7 @@ A feed author publishes a versioned definition. The enclave computes `policyHash
 
 The first release ships working price and funding feeds for Binance, Lighter, and Hyperliquid. It covers Binance spot and futures prices, plus perpetual market prices and signed funding rates for all three venues. Feed IDs distinguish last trade, mark, and index prices where the venue publishes them. Each funding payload identifies the instrument, rate scale, and funding interval. [Lighter market data API](https://github.com/elliottech/lighter-python/blob/main/README.md) and [Hyperliquid perpetuals API](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint/perpetuals)
 
-The release includes typed venue extractors and a declarative extractor for other public JSON APIs. A definition can select fields by path, select a record by a validated parameter, convert decimals to fixed-point integers, and map fields into a typed schema. The enclave enforces limits on response bytes, records, and extraction work. Missing fields, ambiguous record selection, and values outside the schema cause the fetch to fail. An author can publish a feed that uses these operations by changing only its definition.
+The release includes a single bounded declarative extractor powering both the launch venue feed definitions and other public JSON APIs. A definition can select fields by path, select a record by a validated parameter (including indexed lookup across parallel arrays), convert decimals to fixed-point integers with checked arithmetic, and map fields into an ordered packed binary schema. The enclave enforces limits on response bytes, records, and extraction work. Missing fields, ambiguous record selection, and values outside the schema cause the fetch to fail. An author can publish a feed that uses these operations by changing only its definition.
 
 For example, a Binance feed can request `GET https://api.binance.com/api/v3/trades?symbol=BTCUSDT&limit=1`. The rule requires exactly one trade. These example values use the requested symbol and Binance's sample response. [Binance recent trades](https://developers.binance.com/en/docs/catalog/core-trading-spot-trading/api/rest-api/market#get-trades)
 
@@ -62,7 +62,7 @@ For example, a Binance feed can request `GET https://api.binance.com/api/v3/trad
 | Price in USDT per BTC | First trade's `price` string, `"4.00000100"` | `value = 400000100`, `scale = 8` |
 | Source time | First trade's `time` field | `sourceTimestampMs = 1499865549590` |
 
-The enclave computes `requestHash` from the canonical method, URL, headers, and body it uses. The signed payload includes the format version, feed ID, `policyHash`, `requestHash`, HTTPS bundle hash (`caBundleHash`), typed result, and observation time (`observedAtMs`). It includes the source time when the policy defines one. The consumer reconstructs the expected request from the public definition and parameters. Changing `BTCUSDT` to `ETHUSDT` changes the expected request hash.
+The enclave computes `requestHash` from the canonical method, URL, headers, body, and validated extraction selector parameters it uses. The signed payload includes the format version, feed ID, `policyHash`, `requestHash`, HTTPS bundle hash (`caBundleHash`), typed result, and observation time (`observedAtMs`). It includes the source time when the policy defines one. The consumer reconstructs the expected request and selector identity from the public definition and parameters. Changing `BTCUSDT` to `ETHUSDT`—or selecting a different instrument from a multi-instrument response—changes the expected request hash.
 
 ## From request to verified observation
 
@@ -96,9 +96,9 @@ flowchart TD
 
 The enclave generates a temporary secp256k1 signing key in protected memory. It hashes the HTTPS CA bundle it loads and fixes that bundle for the key's lifetime. It asks Nitro to attest the public key and configuration. Nitro signs a document that includes the image measurements and a timestamp. [AWS Nitro attestation document](https://docs.aws.amazon.com/enclaves/latest/user/verify-root.html)
 
-An untrusted prover builds the registration proof. The circuit verifies Nitro's signature and the certificate chain to the pinned AWS root. It matches the public key, production image measurements, and runtime configuration to the fields Nitro signed. The key lease starts at the signed attestation time. The first-release profile caps each lease at one hour. A consumer can require a shorter lease.
+An untrusted prover builds the registration proof. The circuit verifies Nitro's signature and the certificate chain to the pinned AWS root. It matches the public key, production image measurements, registration tag, and runtime configuration to the fields Nitro signed. The key lease starts at the signed attestation time and uses a fixed or Nitro-attested duration capped at one hour in the first-release profile. A consumer can require a shorter lease.
 
-The registration exposes the public key, the configuration hash (`signerConfigHash`), `caBundleHash`, and the lease interval. The configuration hash covers the approved image measurements, Nitro root, and HTTPS bundle hash. Anyone can submit the proof to a key registry. An off-chain client can check the same evidence locally. A warm operator can register the next key before the current lease expires.
+The registration exposes the public key, the configuration hash (`signerConfigHash`), `caBundleHash`, and the lease interval. The configuration hash composes an immutable enclave code hash (approved image measurements, Nitro root, and proof/key scheme identifiers) with `caBundleHash`, allowing consumers to rotate dated CA bundles without changing enclave or feed parameters. Anyone can submit the proof to a key registry. An off-chain client can check the same evidence locally. A warm operator can register the next key before the current lease expires.
 
 ### 2. Fetch, extract, and sign
 
@@ -116,7 +116,7 @@ The consumer selects the accepted configuration and update mode. A request defau
 
 After verifying either form of evidence, apply the same lease, freshness, ordering, and challenge rules.
 
-EVM, Solana, and the off-chain SDK support both modes. The portable ZK format uses Groth16 over BN254 with a separate circuit and verification key for registration and for updates. Publish the setup records, proof encoding, public input order, and verification keys. Each target must accept the same saved proof bytes and public inputs. A chain adapter can wrap them in its own transaction format. [EVM pairing support](https://eips.ethereum.org/EIPS/eip-197) and [Solana cryptographic syscalls](https://solana.com/developers/docs/core/programs/syscall-reference)
+EVM, Solana, and the off-chain SDK support both modes. The first-release portable ZK profile (`proofSystemId = 1`, `keySchemeId = 1`) uses Groth16 over BN254 with a separate circuit and verification key for registration and for updates, reserving versioned scheme IDs inside the enclave configuration hash for future transparent, post-quantum hash-based proofs (such as WHIR) and post-quantum signing keys as target chains adopt them. Publish the setup records, proof encoding, public input order, and verification keys. Each target must accept the same saved proof bytes and public inputs. A chain adapter can wrap them in its own transaction format. [EVM pairing support](https://eips.ethereum.org/EIPS/eip-197) and [Solana cryptographic syscalls](https://solana.com/developers/docs/core/programs/syscall-reference)
 
 ## Checks every implementation must enforce
 
@@ -151,11 +151,11 @@ Each release publishes the enclave and circuit source, build instructions, image
 
 ## Proof service and deployment
 
-Both first-release deployment templates include a gateway for apps and agents. It serves fresh observations and archived proofs. Callers can also reach an independent prover directly.
+Both first-release deployment templates include a gateway for apps and agents. It exposes the catalog of supported feed policies and active configurations, and serves fresh observations and archived proofs. Callers can also reach an independent prover directly.
 
 ### Cache and archive
 
-Share a proof job only when the policy, request, signer configuration, update mode, and any challenge match. Apply the caller's live or historical verification rules before delivery. The archive indexes observations by policy, request, and observation time. It keeps the payload, signature, registration evidence, version identifiers, and any completed ZK update proof. It can rebuild a ZK proof from the saved evidence while the enclave is offline. A lookup with no recorded observation returns a miss.
+Share a proof job only when the policy, request (including selector parameters), signer configuration, update mode, and any challenge match. Apply the caller's live or historical verification rules before delivery. As proofs are generated, the archive passively records each observation under an immutable record ID indexed by policy, request, and observation time, storing the payload, signature, completed ZK update proof, registration evidence, and version identifiers so historical reads work while the prover fleet is offline. A lookup with no recorded observation returns a miss.
 
 ### Per-request payments
 
@@ -183,7 +183,7 @@ The release ships an AWS-only template and an AWS with Cloudflare template. Both
 
 | Area | Required result |
 | --- | --- |
-| Feed support | Publish a working definition, schema, and reference payload for each supported venue feed. Add a public JSON feed by definition alone. For the same sample response, typed and declarative extraction must return the expected bytes with fixed-length and chunked framing. Reject a truncated or oversized response. |
+| Feed support | Publish a working definition, schema, and reference payload for each supported venue feed. Add a public JSON feed by definition alone. For the same sample response, the generic extractor must return the expected bytes with fixed-length and chunked framing. Reject a truncated or oversized response, and prove distinct selector parameters produce distinct request hashes. |
 | Update proofs | Register keys from two independent operators. Run the same saved registration proof, ZK update proof, and direct signature on EVM, Solana, and the off-chain SDK. Check both on-chain paths within the target networks' transaction limits. Reject a changed parameter and a signature submitted to a ZK-only consumer. |
 | Root updates | Rotate the external bundle while keeping the circuit verification keys. An opted-in consumer accepts the new hash. A consumer that pins the old hash rejects the new one. Test an embedded bundle update and enforce the historical revocation cutoff. |
 | Time and leases | Test both live policies with an observation made just before expiry and delivered just after it. Reject an observation made at expiry in both modes. Test the age and skew boundaries, a missing event time, and an archived proof after key expiry. Measure the two Nitro time reads per fetch. |
@@ -191,22 +191,20 @@ The release ships an AWS-only template and an AWS with Cloudflare template. Both
 
 ## Planned codebase
 
-Each Rust crate and each application package lives directly under `packages/`. Working feed definitions, schemas, sample responses, and expected payloads live together under `packages/examples/feeds/`. The project cites `MiniTLSOracle` as the prototype for the enclave and prover.
+The codebase is organized into four packages plus a root SST v3 deployment configuration (`sst.config.ts`). The enclave, EC2 parent prover, shared protocol codec, and `gnark` Groth16 circuits live in a single pure-Go module under `packages/tee/`. Feed definitions, pinned `curl.se` CA root bundles, and canonical test vectors live under `packages/policies/`. The project cites `MiniTLSOracle` as the conceptual prototype for the enclave and prover. See [implementation-plan.md](./implementation-plan.md) for the detailed build order and invariants.
 
 ```text
 nanofetch/
+├── sst.config.ts          Unified SST v3 deployment (AWS-only or AWS + Cloudflare + EC2 Nitro fleet)
 ├── docs/
-│   └── spec.md          Product and technical specification
+│   ├── spec.md            Product and technical specification
+│   └── implementation-plan.md
 ├── packages/
-│   ├── examples/
-│   │   └── feeds/       Venue feeds and a general JSON feed, with test vectors
-│   ├── enclave/         Rust crate for TLS, extraction, and signing
-│   ├── prover/          Rust crate for the parent, network relay, and proof jobs
-│   ├── circuits/        Noir registration and update circuits, setup records, and keys
-│   ├── verifier-evm/    EVM key registry and payload verifier
-│   ├── verifier-svm/    Solana Rust crate for the key registry and payload verifier
-│   ├── sdk/             Request builder, off-chain verifier, and chain encoders
-│   ├── gateway/         Gateway, payment adapters, cache, and archive
-│   └── infra/           Enclave builds and both deployment templates
+│   ├── policies/          Feed definitions, pinned curl.se CA bundles, schemas, and golden test vectors
+│   ├── tee/               Go module: protocol/, circuits/ (gnark Groth16), enclave/, prover/, and .eif build/
+│   ├── contracts/
+│   │   ├── evm/           Foundry EVM key registry and payload verifier
+│   │   └── svm/           Pinocchio Solana Rust key registry and payload verifier
+│   └── service/           Shared Hono gateway (x402/API-key/cache/archive), fleet controller, and TS SDK
 └── README.md
 ```

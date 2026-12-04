@@ -2,13 +2,13 @@
 
 **A trust-minimized oracle framework for public HTTPS APIs.**
 
-NanoFetch combines trusted execution environments (TEEs) and zero-knowledge (ZK) proofs to turn public HTTPS responses into verifiable, structured observations. A contract or application can verify which endpoint supplied an observation, which request the enclave sent, and how it derived the result, without trusting a centralized operator. At a high level, consumers only need to trust the TEE environment running the approved code and verifiers, an up-to-date HTTPS CA root bundle, and the responses of the target HTTPS endpoint.
+NanoFetch combines trusted execution environments (TEEs) and zero-knowledge (ZK) proofs to turn public HTTPS responses into verifiable, structured observations. A contract or application can verify which endpoint supplied an observation, which request the enclave sent, and how it derived the result, without trusting a centralized operator. At a high level, consumers only need to trust the TEE environment running the approved code, the ZK setup and verifiers, an up-to-date HTTPS CA root bundle, and the responses of the target HTTPS endpoint.
 
 Proofs are easy to generate on demand, either from servers anyone can spin up to accept payments or by spinning up your own as needed. Because verifiers enforce the same attestation and proof checks regardless of who ran the job, proofs are interchangeable across operators. This provides built-in redundancy and censorship resistance: if one server goes offline or refuses a request, callers can switch to another operator or self-host and produce a proof the same verifier accepts.
 
 ## Features
 
-- **Attested HTTPS requests.** Published code in an AWS Nitro enclave authenticates the server, extracts the fields, and signs the payload. Consumers trust the upstream data, the selected certificate authorities, Nitro, and the approved code and verifiers.
+- **Attested HTTPS requests.** Published code in an AWS Nitro enclave authenticates the server, extracts the fields, and signs the payload. Consumers trust the upstream data, the selected certificate authorities, Nitro, the ZK setup, and the approved code and verifiers.
 - **Independent verification.** Anyone can run the approved enclave image and register its key with a zero-knowledge (ZK) proof. EVM contracts, Solana programs, and off-chain clients can check a ZK update proof or verify the enclave signature directly.
 - **Price, funding, and custom feeds.** Feed definitions cover Binance, Lighter, and Hyperliquid. A declarative format maps fields from other public JSON APIs into typed payloads.
 - **Hosted or self-hosted proofs.** The gateway serves fresh observations and archived proofs. AWS-only and AWS with Cloudflare deployments support free access, API keys, and x402 payments per request.
@@ -50,7 +50,7 @@ Every oracle relies on upstream data sources (either a single endpoint or an agg
 <summary><strong>NanoFetch</strong> — TEE + ZK (AWS Nitro Enclaves)</summary>
 
 - **What parties do:** Any operator's AWS Nitro enclave fetches a public HTTPS API, extracts typed fields per a feed policy, and signs the payload. A Groth16 ZK registration proof binds the ephemeral enclave key to Nitro attestation and the pinned CA bundle; updates verify via a ZK proof or direct signature.
-- **Trust assumptions:** AWS Nitro TEE hardware/attestation, approved reproducible enclave and verifier code, consumer-pinned CA roots, and the target HTTPS endpoint. No trust in the prover operator or gateway.
+- **Trust assumptions:** AWS Nitro TEE hardware/attestation, approved reproducible enclave and verifier code, at least one honest participant in the v1 Groth16 setup ceremony, consumer-pinned CA roots (and any optional consumer CA-rotation admin), and the target HTTPS endpoint. No integrity trust in the prover operator or gateway (a single host can only delay or withhold).
 - **Trade-offs:** Permissionless proving (paid via x402/API keys or self-hosted) gives strong redundancy, censorship resistance, and support for any public HTTPS API via declarative policy. Relies on AWS Nitro hardware, proves one endpoint per observation by default (apps can combine multiple feeds), and targets public APIs rather than private user logins or 1 ms HFT.
 
 </details>
@@ -108,9 +108,9 @@ Package paths marked **TODO** link to their design in the specification.
 
 | Task | Package paths | Status |
 | --- | --- | --- |
-| Define a feed and check its output | [packages/examples/feeds/](docs/spec.md#feed-definition-and-public-payload) | TODO |
-| Fetch, sign, and prove an observation | [packages/enclave/](docs/spec.md#2-fetch-extract-and-sign), [packages/prover/](docs/spec.md#low-level-infrastructure-map), [packages/circuits/](docs/spec.md#from-request-to-verified-observation) | TODO |
-| Verify an observation | [packages/sdk/](docs/spec.md#3-verify-the-result), [packages/verifier-evm/](docs/spec.md#3-verify-the-result), [packages/verifier-svm/](docs/spec.md#3-verify-the-result) | TODO |
-| Run a proof service | [packages/gateway/](docs/spec.md#proof-service-and-deployment), [packages/infra/](docs/spec.md#deployment-templates) | TODO |
+| Define a feed, pin CA roots, and check vectors | [packages/policies/](docs/spec.md#feed-definition-and-public-payload) | TODO |
+| Fetch, sign, and prove an observation (Go + `gnark`) | [packages/tee/](docs/spec.md#from-request-to-verified-observation) | TODO |
+| Verify an observation (EVM, Solana, off-chain SDK) | [packages/contracts/](docs/spec.md#3-verify-the-result), [packages/service/](docs/spec.md#3-verify-the-result) | TODO |
+| Run and deploy a proof service (Hono + SST v3) | [packages/service/](docs/spec.md#proof-service-and-deployment), [sst.config.ts](docs/spec.md#deployment-templates) | TODO |
 
-[Product and technical specification](docs/spec.md) · [Complete package layout](docs/spec.md#planned-codebase)
+[Product and technical specification](docs/spec.md) · [Implementation plan](docs/implementation-plan.md) · [Complete package layout](docs/spec.md#planned-codebase)
