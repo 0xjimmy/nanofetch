@@ -49,8 +49,8 @@ func main() {
 	enclaveTCP := flag.String("enclave-tcp", "", "dev-only (!nitro) enclave TCP address")
 	proxyTCP := flag.String("proxy-tcp", "", "dev-only (!nitro) proxy TCP listen address")
 	devRemap := flag.String("dev-remap", "", "dev-only (!nitro) host:port=ip:port remap")
-	policiesDir := flag.String("policies-dir", "../../policies/feeds", "directory containing feed JSON files")
-	caDir := flag.String("ca-dir", "../../../.tmp/ca", "directory containing cacert-YYYY-MM-DD.pem files")
+	policiesDir := flag.String("policies-dir", "../policies/feeds", "directory containing feed JSON files")
+	caDir := flag.String("ca-dir", "../../.tmp/ca", "directory containing cacert-YYYY-MM-DD.pem files")
 	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.Parse()
 
@@ -129,8 +129,8 @@ func (s *parentServer) handleObserve(w http.ResponseWriter, r *http.Request) {
 	}
 	defer s.activeJobs.Add(-1)
 
-	rawBody, err := io.ReadAll(io.LimitReader(r.Body, maxHTTPBodyBytes+1))
-	if err != nil || len(rawBody) == 0 || len(rawBody) > maxHTTPBodyBytes {
+	rawBody, err := protocol.ReadBounded(r.Body, maxHTTPBodyBytes)
+	if err != nil || len(rawBody) == 0 {
 		writeFailure(w, http.StatusBadRequest, "input", "invalid_request", "request body missing or exceeds 128 KiB", nil)
 		return
 	}
@@ -214,17 +214,14 @@ func (s *parentServer) loadCaPEM(caDate string) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("CA directory %q unreadable: %w", s.caDir, err)
 	}
-	var names []string
-	for _, e := range entries {
+	// os.ReadDir returns entries sorted by name. Start with the latest date.
+	for i := len(entries) - 1; i >= 0; i-- {
+		e := entries[i]
 		if !e.IsDir() && strings.HasPrefix(e.Name(), "cacert-") && strings.HasSuffix(e.Name(), ".pem") {
-			names = append(names, e.Name())
+			return protocol.ReadFileBounded(filepath.Join(s.caDir, e.Name()), protocol.MaxCABundleBytes)
 		}
 	}
-	// os.ReadDir returns entries sorted by name.
-	if len(names) == 0 {
-		return nil, fmt.Errorf("no cacert-*.pem found in %q", s.caDir)
-	}
-	return protocol.ReadFileBounded(filepath.Join(s.caDir, names[len(names)-1]), protocol.MaxCABundleBytes)
+	return nil, fmt.Errorf("no cacert-*.pem found in %q", s.caDir)
 }
 
 func (s *parentServer) openEnclave() (net.Conn, error) {

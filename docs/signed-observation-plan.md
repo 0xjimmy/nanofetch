@@ -23,7 +23,7 @@ Run the fixed policy in one measured Go program. The caller can use any operator
 ## Acceptance checks
 
 - Run the Go tests and the policy package checks. Cover every shipped feed, the wire request, extraction, exact decimals, malformed inputs, root and measurement substitutions, stale evidence and CA rotation.
-- Run `pnpm test:local` for live HTTPS with the test NSM. Run `pnpm e2e:test` for hardware evidence. Match the PCRs against an approved release built separately from the observation host.
+- Run `pnpm --dir packages/tee test:local` for live HTTPS with the test NSM. Run `pnpm --dir packages/tee nitro test` for hardware evidence. Match the PCRs against an approved release built separately from the observation host.
 - Restart a non-debug enclave. Verify an observation from the replacement, then remove the stage. Confirm the instance, volume, VPC, network resources, bucket and IAM resources are gone. Retain the evidence locally for archive verification.
 
 [Go package and run commands](../packages/tee/README.md) · [AWS Nitro trust model](https://docs.aws.amazon.com/enclaves/latest/user/verify-root.html)

@@ -1,8 +1,9 @@
 # Dependencies
 node_modules/
 
-# SST local state & generated platform types
+# SST local state and generated types
 .sst/
+sst-env.d.ts
 
 # Build & test outputs
 dist/

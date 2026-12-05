@@ -43,17 +43,25 @@ The feed ID hashes `"nanofetch:feed-id:v1" || name`. The policy hash covers `"na
 
 ## Run the checks
 
-The demo scripts use Linux, Go 1.26 or later, Node 24 or later, pnpm, AWS CLI v2, jq, curl, OpenSSL and GNU tar. Run `pnpm install` and `pnpm sst:install` in a new checkout. Docker and the Nitro CLI run on EC2.
+Run `pnpm install` from the repository root. The scripts use Linux, Go 1.26 or later, Node 24 or later, pnpm, jq, curl, and OpenSSL. `pnpm check` runs the offline checks and verifies a saved AWS observation. It does not need AWS credentials or an SST provider install.
 
-From the repository root, `pnpm check` checks the policies, SST configuration and Go packages. It replays the saved AWS observation in `verify/testdata/nitro-v2.json` through the production verifier. `pnpm test:local` runs all fixed feeds over public HTTPS. It uses a synthetic NSM and a test-only verifier built with `-tags dev_nsm`. The normal verifier always pins AWS Root-G1. The production enclave builds with `-tags nitro` and uses `/dev/nsm` and virtual sockets. Go supplies TLS, X.509, hashing, JSON and HTTP. External Go packages handle CBOR, virtual sockets, Linux syscalls and HTTP header validation.
+Run `pnpm --dir packages/tee test:local` to test the fixed feeds over HTTPS with a synthetic NSM. The local test builds a test-only verifier with `-tags dev_nsm`. The normal verifier pins AWS Root-G1. The enclave for AWS builds with `-tags nitro` and uses `/dev/nsm` and virtual sockets.
+
+Go's standard library handles TLS, hashing, signatures, and X.509. External Go modules handle AWS CBOR, virtual sockets, Linux system calls, and HTTP header validation.
+
+To test on AWS, use AWS CLI v2 with a signed-in profile and a configured region. The AWS scripts also use GNU tar and `flock`. Docker and the Nitro CLI run on EC2. Run these commands from the repository root.
 
 ```sh
-pnpm e2e:test
+pnpm --dir packages/tee sst:install
+pnpm --dir packages/tee check:infra
+pnpm --dir packages/tee nitro test
 ```
 
-The command provisions a fresh Nitro-capable EC2 host, a private S3 bucket, a VPC and a scoped IAM role. It restricts inbound access to the caller's IPv4 address, builds the image, tests enclave restart and verifies a fresh observation for each reachable feed. Only an explicit upstream Binance HTTP 403 or 451 counts as a blocked feed. Other errors fail the run. It then removes the stage and checks AWS for remaining resources. Shared SST account state persists. Each run keeps the policies, CA bytes, requests, responses, build measurements, verifier and teardown log under `.tmp/aws-e2e/<stage>/<run>`.
+The test starts a fresh EC2 host, builds the enclave, checks its measurements, and verifies an observation for each reachable feed after an enclave restart. It permits inbound traffic from the caller's IPv4 address by default. Only an upstream Binance HTTP 403 or 451 counts as a blocked feed. Other errors fail the test. The test removes the stage and checks AWS for remaining resources. Shared SST account state stays in place. Each run keeps its logs, CA bundle, policies, requests, and evidence under `.tmp/aws-e2e/<stage>/<run>`.
 
-The demo checks all three PCRs against the release file in `packages/tee/measurements.json` before it accepts any observation. Set `NANOFETCH_MEASUREMENTS` to check a different approved release. The Dockerfile pins the Go builder by digest. The application image contains a single static binary with a fixed file timestamp. The x86-64 demo uses the Amazon Linux 2023 Nitro CLI and boot files from RPM release `1.5.3-0.amzn2023`. To keep a successful stage for a live demo, set `NANOFETCH_KEEP_INFRA=1`. Remove it with `pnpm e2e:destroy <stage>`. Keep mode still tears down a failed run. After an interruption that prevents the shell from executing cleanup, use the same destroy command.
+To start a host without running the feed tests, use `pnpm --dir packages/tee nitro up demo`. Use `nitro status demo` with the same package command to inspect the host. Use `nitro destroy demo` to remove it. Use `destroy` also if an interruption prevents automatic cleanup. To keep a successful test stage, set `NANOFETCH_KEEP_INFRA=1`.
+
+The demo compares all three PCRs with `packages/tee/measurements.json`. To use a different approved release, set `NANOFETCH_MEASUREMENTS` to the absolute path to its release file. The Dockerfile pins the Go builder by digest. The application image has one static binary with a fixed file timestamp. The x86-64 demo uses the Amazon Linux 2023 Nitro CLI and boot files from RPM release `1.5.3-0.amzn2023`.
 
 ## Reproduce the release measurements
 

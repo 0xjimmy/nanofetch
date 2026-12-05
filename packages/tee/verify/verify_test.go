@@ -140,9 +140,9 @@ func TestEndToEndParentEnclaveAndVerify(t *testing.T) {
 		"-enclave-tcp", enclaveAddr,
 		"-proxy-tcp", proxyAddr,
 		"-dev-remap", "api.binance.com:443="+upstreamLn.Addr().String(),
-		"-policies-dir", feedsDir,
 		"-ca-dir", caDir,
 	)
+	parentCmd.Dir = ".." // Start the parent from packages/tee and use its default policy path.
 	if err := parentCmd.Start(); err != nil {
 		t.Fatalf("start parent: %v", err)
 	}

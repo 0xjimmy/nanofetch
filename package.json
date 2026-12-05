@@ -8,29 +8,10 @@
     "node": ">=24.0.0"
   },
   "scripts": {
-    "check": "node scripts/check.mjs",
-    "check:js": "pnpm -r check && pnpm typecheck:sst",
-    "test": "pnpm -r test",
-    "test:tee": "cd packages/tee && go test ./...",
-    "test:local": "bash scripts/test-local.sh",
-    "policies:ca": "node packages/policies/scripts/ca.ts",
-    "policies:generate": "node packages/policies/scripts/generate.ts",
-    "typecheck": "pnpm -r typecheck && pnpm typecheck:sst",
-    "typecheck:sst": "tsc -p tsconfig.sst.json --noEmit",
-    "sst:install": "sst install",
-    "sst:deploy": "sst deploy",
-    "sst:remove": "sst remove",
-    "e2e:check-aws": "bash scripts/e2e-check-aws.sh",
-    "e2e:up": "bash scripts/e2e-up.sh",
-    "e2e:test": "bash scripts/e2e-test-aws.sh",
-    "e2e:status": "bash scripts/e2e-status.sh",
-    "e2e:destroy": "bash scripts/e2e-destroy.sh",
-    "policies:verify": "node packages/policies/scripts/verify.ts"
+    "check": "pnpm -r check"
   },
   "devDependencies": {
     "@types/node": "^24.10.0",
-    "sst": "4.17.2",
-    "typescript": "5.9.3",
-    "vitest": "5.1.2"
+    "typescript": "5.9.3"
   }
 }

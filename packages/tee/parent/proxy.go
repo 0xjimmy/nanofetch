@@ -98,9 +98,6 @@ func handleProxyTunnel(enclaveConn net.Conn, remap map[string]string) error {
 				chosen = ip
 			}
 		}
-		if !chosen.IsValid() {
-			return fmt.Errorf("no routable public IP for %q", req.Host)
-		}
 		dialAddr = netip.AddrPortFrom(chosen, req.Port).String()
 	}
 

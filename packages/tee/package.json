@@ -1,0 +1,16 @@
+{
+  "name": "@nanofetch/tee",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "check": "go test ./...",
+    "nitro": "bash scripts/aws.sh",
+    "test:local": "bash scripts/test-local.sh",
+    "sst:install": "sst install",
+    "check:infra": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "sst": "4.17.2"
+  }
+}

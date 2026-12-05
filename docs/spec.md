@@ -90,7 +90,7 @@ The consumer selects the allowed CA digest and trust interval for the entire req
 
 ## Proof service and deployment
 
-The planned deployment templates include a gateway for apps and agents. The implemented demo exposes the Go parent directly. It exposes the catalog of supported feed policies and active configurations, and serves fresh observations and archived proofs. Callers can also reach an independent prover directly.
+The demo exposes `GET /health` and `POST /observe` on the Go parent. The parent and enclave run on one EC2 host. The planned gateway adds a policy catalog, fresh observations, and archived proofs. Callers can also reach an independent operator directly.
 
 ### Cache and archive
 
@@ -124,4 +124,4 @@ Use the fixed policy examples, exact request bytes and signed payload to test th
 
 ## Planned codebase
 
-The current workspace contains the policy package, the Go enclave, parent and verifier, and the SST demo stack. The next proving milestone adds one circuit for direct Nitro evidence. The product roadmap also includes an SDK, on-chain verifiers and a hosted gateway. [Implementation plan](implementation-plan.md)
+The policy package contains the feed definitions and the CA tool. The TEE package contains the Go policy validator, enclave, parent, verifier, and SST demo stack. The next proving milestone adds one circuit for direct Nitro evidence. The product roadmap also includes an SDK, on-chain verifiers, and a hosted gateway. [Implementation plan](implementation-plan.md)

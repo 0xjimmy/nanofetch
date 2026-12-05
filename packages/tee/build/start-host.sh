@@ -58,11 +58,14 @@ ready() {
     -fsS "http://127.0.0.1:$NANOFETCH_PARENT_PORT/health" >/dev/null
 }
 ready
-first=$(nitro-cli describe-enclaves | jq -er '.[] | select(.EnclaveName=="nanofetch") | .EnclaveID')
-nitro-cli terminate-enclave --enclave-id "$first"
-ready
-second=$(nitro-cli describe-enclaves | jq -er '.[] | select(.EnclaveName=="nanofetch") | .EnclaveID')
-[[ "$second" != "$first" ]]
+if [[ "${1:-}" == test ]]; then
+  first=$(nitro-cli describe-enclaves | jq -er '.[] | select(.EnclaveName=="nanofetch") | .EnclaveID')
+  nitro-cli terminate-enclave --enclave-id "$first"
+  ready
+  second=$(nitro-cli describe-enclaves | jq -er '.[] | select(.EnclaveName=="nanofetch") | .EnclaveID')
+  [[ "$second" != "$first" ]]
+  echo 'The replacement enclave is ready.'
+fi
 echo '===MEASUREMENTS_JSON_BEGIN==='
 cat /opt/nanofetch/measurements.json
 echo '===MEASUREMENTS_JSON_END==='

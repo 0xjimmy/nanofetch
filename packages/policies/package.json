@@ -4,14 +4,9 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "typecheck": "tsc --noEmit",
-    "test": "vitest run",
+    "check": "tsc --noEmit && node --test test/*.test.ts && pnpm verify",
     "ca": "node scripts/ca.ts",
-    "generate": "node scripts/generate.ts",
-    "check": "pnpm typecheck && pnpm test && node scripts/verify.ts",
-    "verify": "node scripts/verify.ts"
-  },
-  "dependencies": {
-    "ajv": "^8.20.0"
+    "generate": "go -C ../tee run ./policy generate",
+    "verify": "go -C ../tee run ./policy verify"
   }
 }

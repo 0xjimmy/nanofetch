@@ -13,20 +13,23 @@ Each example uses eight decimal places. Event-time policies include the source t
 
 ## Commands
 
-Run these commands from the repository root.
+Run these commands from the repository root. Generate and verify use the [Go policy command](../tee/policy/main.go), which calls the same validator and request builder as the enclave.
 
 ```sh
-pnpm policies:verify
-pnpm policies:verify packages/policies/feeds/binance-futures-btcusdt-mark.json
-pnpm policies:generate draft.json > my-policy.json
-pnpm policies:ca latest > roots.pem
-pnpm policies:ca 2026-12-03 > dated-roots.pem
+pnpm --dir packages/policies verify
+pnpm --dir packages/policies verify - < my-policy.json
+pnpm --silent --dir packages/policies generate < draft.json > my-policy.json
+pnpm --silent --dir packages/policies ca latest > roots.pem
 ```
 
-- **Generate** reads a complete policy or a draft with the `feedId` field omitted. It derives the ID from the name, checks the [schema](feed-policy.schema.json), and prints the policy. To add a price, copy an example, change its name, request, and extraction fields, then generate to a separate file.
-- **Verify** checks one file or all examples offline. It checks the structure, fixed request, and ID, then prints the name and hash of the canonical policy. The Go tests exercise extraction against sample responses.
+- **Generate** reads a draft, sets `feedId` from the policy name, and prints the validated policy. To add a price, copy an example and edit the name, request, and extraction rules. Write the generated policy to a separate file.
+- **Verify** checks all example policies offline. Use `verify -` to check one from standard input. The command prints each name and policy hash. The Go tests also check extraction against sample responses.
 - **CA** fetches a dated bundle and checksum from [curl.se](https://curl.se/docs/caextract.html). It checks SHA-256 and parses each certificate before it writes the original PEM bytes to stdout. Stderr contains the date and digest. The consumer selects which digest to trust.
 
-The scripts keep no cache. Changing the request or extraction rule changes the policy hash. A new CA bundle has its own digest and can use the same policy file.
+## Policy format
 
-The request can set `tlsGroup` to `X25519MLKEM768` to require that TLS 1.3 key exchange. The enclave owns the HTTP framing, Host, User-Agent and Accept-Encoding headers. Each stored field name must be unique within its output object. [Go request and evidence format](../tee/README.md)
+A policy is a JSON object with `version`, `name`, `feedId`, `request`, `output`, and `time`. The request fixes the method, HTTPS URL, and any headers or JSON body. It can require the `X25519MLKEM768` TLS 1.3 key exchange. The enclave sets the HTTP framing, Host, User-Agent, and Accept-Encoding headers.
+
+Each `output` entry names a field, gives its type, and selects its value. For example, `dec($.markPrice, 8)` reads `markPrice` and converts it to an exact integer at scale 8. Use `extract` to name a value that more than one expression needs. An `event` time policy selects a source time. A `fetch` time policy uses only the time from Nitro.
+
+Changing the request, extraction rules, or output changes the policy hash. A new CA bundle has a separate digest and can use the same policy. [Go request and evidence format](../tee/README.md)
