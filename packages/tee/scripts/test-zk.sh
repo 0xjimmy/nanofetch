@@ -8,7 +8,7 @@ bucket=$4
 release_dir=$5
 measurements=$6
 age=${NANOFETCH_PROOF_MAX_AGE_MS:-60000}
-[[ $age =~ ^[1-9][0-9]{0,6}$ ]] || { echo 'Invalid proof freshness window' >&2; exit 1; }
+[[ $age =~ ^[1-9][0-9]*$ ]] || { echo 'Invalid proof freshness window' >&2; exit 1; }
 dir="$out/zk"
 mkdir -p "$dir"
 (cd "$release_dir" && sha256sum -c SHA256SUMS)

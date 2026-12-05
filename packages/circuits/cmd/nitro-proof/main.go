@@ -77,6 +77,7 @@ func run(ctx context.Context) error {
 	challenge := flags.String("challenge", "", "expected request challenge")
 	ca := flags.String("ca-hash", "", "expected HTTPS CA digest")
 	age := flags.Uint64("max-age-ms", 60000, "maximum live observation age")
+	abiOut := flags.String("abi-out", "", "write verified Ethereum ABI argument bytes to a file")
 	historical := flags.Bool("historical", false, "verify at the signed time")
 	if err := flags.Parse(os.Args[2:]); err != nil {
 		return err
@@ -103,6 +104,9 @@ func run(ctx context.Context) error {
 	}
 	if err != nil {
 		return err
+	}
+	if *abiOut != "" && mode != "verify" {
+		return fmt.Errorf("abi-out requires verify")
 	}
 	if mode == "witness" {
 		_, err = nitro.WriteWitness(os.Stdout, res.Raw)
@@ -220,6 +224,15 @@ func run(ctx context.Context) error {
 		}
 		if !reflect.DeepEqual(supplied, verified) {
 			return fmt.Errorf("observation differs from verified data")
+		}
+		if *abiOut != "" {
+			arguments, err := evm.EncodeArguments(res.Raw.CanonicalPayload, res.Proof, expected)
+			if err != nil {
+				return err
+			}
+			if err := os.WriteFile(*abiOut, arguments, 0600); err != nil {
+				return err
+			}
 		}
 		_, err = os.Stdout.Write(summary)
 		return err

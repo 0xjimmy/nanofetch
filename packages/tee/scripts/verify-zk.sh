@@ -4,7 +4,7 @@ dir=$1
 mode=$2
 extra=()
 case "$mode" in
-  live) ;;
+  live) extra+=(--abi-out "$dir/arguments.bin") ;;
   historical) extra+=(--historical) ;;
   *) echo "Use live or historical verification." >&2; exit 1 ;;
 esac
