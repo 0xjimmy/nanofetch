@@ -7,11 +7,36 @@ stage=${2:-}
 case "$action" in
   up|status|destroy) ;;
   test) stage=${stage:-demo-$(openssl rand -hex 5)} ;;
-  *) echo "Usage: pnpm nitro <up|status|destroy> <stage> or pnpm nitro test [stage]" >&2; exit 1 ;;
+  test-zk) stage=${stage:-zk-$(openssl rand -hex 5)} ;;
+  *) echo "Usage: pnpm nitro <up|status|destroy> <stage> or pnpm nitro <test|test-zk> [stage]" >&2; exit 1 ;;
 esac
 if (( $# > 2 )) || [[ ! "$stage" =~ ^[a-z][a-z0-9-]{0,31}$ || "$stage" == production ]]; then
   echo "Use a temporary stage name of up to 32 lowercase letters, digits and hyphens." >&2
   exit 1
+fi
+
+proof_release=
+if [[ "$action" == test-zk || ( "$action" == up && -n "${NANOFETCH_PROOF_RELEASE:-}" ) ]]; then
+  proof_release=$(realpath -e "${NANOFETCH_PROOF_RELEASE:-../circuits/target/release}")
+  (cd "$proof_release" && sha256sum -c SHA256SUMS)
+  # The cold test proves the observation and all four certificate links.
+  if [[ "$action" == test-zk ]]; then
+    export NANOFETCH_PROOF_MAX_AGE_MS=${NANOFETCH_PROOF_MAX_AGE_MS:-360000}
+  fi
+  [[ ${NANOFETCH_PROOF_MAX_AGE_MS:-60000} =~ ^[1-9][0-9]*$ ]] || {
+    echo 'Invalid NANOFETCH_PROOF_MAX_AGE_MS' >&2; exit 1;
+  }
+  export NANOFETCH_INSTANCE_TYPE=${NANOFETCH_INSTANCE_TYPE:-c6i.2xlarge}
+  export NANOFETCH_ENCLAVE_MEMORY_MIB=${NANOFETCH_ENCLAVE_MEMORY_MIB:-512}
+fi
+
+if [[ "$action" == test-zk ]]; then
+  export PATH="$HOME/.bb:$HOME/.nargo/bin:$PATH"
+  bb_bin=${BB_BIN:-$(command -v bb || true)}
+  if [[ -z "$bb_bin" ]] || [[ "$("$bb_bin" --version)" != "6.0.0" ]]; then
+    echo "Install Barretenberg 6.0.0 (bbup) or set BB_BIN." >&2
+    exit 1
+  fi
 fi
 
 # Give SST the same session and region that the AWS CLI uses. Do not create keys.
@@ -163,10 +188,17 @@ cleanup() {
   local result=$?
   trap - EXIT
   trap '' INT TERM HUP
-  if (( result == 0 )) && [[ "$action" == up || "${NANOFETCH_KEEP_INFRA:-0}" == 1 ]]; then
+  if (( result == 0 )) && [[ "$action" == up || ( "$action" == test && "${NANOFETCH_KEEP_INFRA:-0}" == 1 ) ]]; then
     echo "Stage $stage is running. Remove it with pnpm nitro destroy $stage."
   else
     destroy 2>&1 | tee "$out/teardown.log"
+  fi
+  if [[ "$action" == test-zk ]] && (( result == 0 )); then
+    scripts/verify-zk.sh "$out/zk" historical > "$out/zk/historical.json"
+    diff -u "$out/zk/verified.json" "$out/zk/historical.json"
+    scripts/verify-zk.sh "$out/zk" historical-cached > "$out/zk/historical-cached.json"
+    diff -u "$out/zk/verified-cached.json" "$out/zk/historical-cached.json"
+    echo "Offline proof replay passed (cold + cached chain)."
   fi
   exit "$result"
 }
@@ -198,7 +230,7 @@ while :; do
   sleep 5
 done
 
-params=$(jq -nc --arg sha "$sha" --arg action "$action" '{executionTimeout:["900"],commands:[
+params=$(jq -nc --arg sha "$sha" --arg action "${action/test-zk/test}" '{executionTimeout:["900"],commands:[
   "set -eu", "cloud-init status --wait", "cd /opt/nanofetch", ". ./config.env", "mkdir -p src",
   "aws s3 cp \"s3://$NANOFETCH_ARTIFACT_BUCKET/src/tee-src.tar.gz\" tee-src.tar.gz --only-show-errors",
   ("echo \""+$sha+"  tee-src.tar.gz\" | sha256sum -c -"), "tar -xzf tee-src.tar.gz -C src",
@@ -231,4 +263,11 @@ echo "The enclave matches the release measurements. Parent: $endpoint"
 if [[ "$action" == test ]]; then
   go build -o "$out/nanofetch-verify" ./verify
   scripts/test-observations.sh "$endpoint" "$out" "$out/nanofetch-verify" --measurements "$release"
+fi
+
+if [[ -n "$proof_release" ]]; then
+  scripts/install-proof.sh "$endpoint" "$out" "$instance" "$bucket" "$proof_release"
+fi
+if [[ "$action" == test-zk ]]; then
+  scripts/test-zk.sh "$endpoint" "$out" "$instance" "$proof_release" "$release"
 fi

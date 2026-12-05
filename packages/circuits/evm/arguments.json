@@ -1,0 +1,16 @@
+{
+  "observation": [
+    { "name": "policyHash", "type": "bytes32" },
+    { "name": "observationPayload", "type": "bytes" },
+    { "name": "proof", "type": "bytes" },
+    { "name": "leafBindingHash", "type": "bytes32" }
+  ],
+  "chainLink": [
+    { "name": "inStateHash", "type": "bytes32" },
+    { "name": "outStateHash", "type": "bytes32" },
+    { "name": "isLeaf", "type": "bool" },
+    { "name": "validFromMs", "type": "uint64" },
+    { "name": "validUntilMs", "type": "uint64" },
+    { "name": "linkProof", "type": "bytes" }
+  ]
+}

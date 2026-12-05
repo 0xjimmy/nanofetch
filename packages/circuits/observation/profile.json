@@ -1,0 +1,21 @@
+{
+  "id": "nitro-observation-v2-p384-ultrahonk-evm-1",
+  "protocolVersion": 2,
+  "backend": "barretenberg 6.0.0",
+  "scheme": "UltraHonk (evm/keccak)",
+  "noir": "1.0.0",
+  "signedMessageMaxBytes": 4591,
+  "certificateMaxBytes": 1024,
+  "tbsCertificateMaxBytes": 896,
+  "canonicalPayloadMaxBytes": 384,
+  "chainLinkPublicInputs": ["inStateHashHi", "inStateHashLo", "outStateHashHi", "outStateHashLo", "isLeaf", "validFromMs", "validUntilMs"],
+  "observationPublicInputs": ["policyHashHi", "policyHashLo", "resultHashHi", "resultHashLo", "leafBindingHashHi", "leafBindingHashLo", "observedAtMs"],
+  "dependencies": {
+    "github.com/zkpassport/sha512/v0.2.0": "e92ffb473f3264529a0793770f63a09946df50cc",
+    "github.com/zkpassport/noir-ecdsa/v0.5.1": "83e1cc62d69358f095e84a340d0c2d64b6d0cd9b",
+    "github.com/zkpassport/noir_bigcurve/v0.15.0-1": "72b471296bab0e92e3edf480e7a8e84a88710763",
+    "github.com/zkpassport/noir-bignum/v0.11.0-1": "d177cfb7959f2a0c93555ece9d6764521df1cca3",
+    "github.com/noir-lang/sha256/v0.3.0": "9442e5b6856f98b2ec029882d7e90199ecff91ba",
+    "github.com/noir-lang/poseidon/v0.3.0": "0880c371e88e583d39515fd3f877538657ac41eb"
+  }
+}

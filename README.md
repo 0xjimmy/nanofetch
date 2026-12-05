@@ -9,7 +9,7 @@ NanoFetch turns public HTTPS responses into structured observations that an appl
 - **Direct attestation.** A caller checks a Nitro document for each observation. The Go verifier includes AWS Root-G1 and requires the expected measurements.
 - **Fixed price feeds.** The policy package ships 18 BTC definitions across Binance, Lighter and Hyperliquid. Each definition specifies the request, transformation, output schema and time rules.
 - **Disposable AWS demo.** `pnpm --dir packages/tee nitro test` builds the enclave on EC2, tests restart, checks live feeds, and removes the stage. The [TEE guide](packages/tee/README.md#run-the-checks) also gives a local test that does not use AWS.
-- **Planned proving.** The next milestone wraps the direct Nitro evidence in a ZK proof. EVM, Solana and a hosted gateway are future integrations.
+- **Optional Nitro proofs.** A configured parent returns Barretenberg proofs with the original Nitro evidence. The native verifier checks both. [Proof setup and limits](packages/circuits/README.md)
 
 ## High-level infrastructure map
 
@@ -108,7 +108,7 @@ Package paths marked **TODO** link to their design in the specification.
 | --- | --- | --- |
 | Generate and verify fixed price policies and fetch HTTPS CA roots | [packages/policies/](packages/policies/) | Done (Stage 0) |
 | Fetch and attest an observation in Go | [packages/tee/](packages/tee/) | Done (Stage 1 Verified on AWS Nitro) |
-| Prove direct Nitro observations in ZK | [packages/circuits/](docs/implementation-plan.md#current-implementation) | TODO |
+| Prove direct Nitro observations in ZK | [packages/circuits/](packages/circuits/) | Opt-in Barretenberg backend |
 | Verify an observation (EVM, Solana, off-chain SDK) | [packages/contracts/](docs/spec.md#3-verify-the-result), [packages/service/](docs/spec.md#3-verify-the-result) | TODO |
 | Deploy the Nitro demo on EC2 | [TEE lifecycle](packages/tee/scripts/aws.sh), [SST config](packages/tee/sst.config.ts) | Done |
 | Run a hosted proof gateway | [Gateway design](docs/spec.md#proof-service-and-deployment) | TODO |

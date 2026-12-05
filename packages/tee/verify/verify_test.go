@@ -250,12 +250,39 @@ func TestEndToEndParentEnclaveAndVerify(t *testing.T) {
 	if _, err := VerifyObservation(archive); err != nil {
 		t.Fatalf("valid archived observation: %v", err)
 	}
+	// Inline arbitrary CA PEM without caDate must also verify identically.
+	inlineReqBody, _ := json.Marshal(map[string]any{
+		"feed":      "binance-spot-btcusdt-last",
+		"caPem":     string(caPEM),
+		"challenge": challengeHex,
+	})
+	inlineResp, err := http.Post("http://"+parentHTTPAddr+"/observe", "application/json", bytes.NewReader(inlineReqBody))
+	if err != nil {
+		t.Fatalf("POST /observe with inline caPem: %v", err)
+	}
+	defer inlineResp.Body.Close()
+	if inlineResp.StatusCode != 200 {
+		t.Fatalf("POST /observe with inline caPem status=%d", inlineResp.StatusCode)
+	}
+	var inlineObs protocol.ObserveSuccess
+	if err := json.NewDecoder(inlineResp.Body).Decode(&inlineObs); err != nil {
+		t.Fatalf("decode inline caPem response: %v", err)
+	}
+	inlineOpts := baseOpts
+	inlineOpts.Response = inlineObs
+	inlineOpts.NowMs = uint64(time.Now().UnixMilli())
+	if s2, err := VerifyObservation(inlineOpts); err != nil || !s2.Verified || s2.Decoded["lastPrice"] != "9876543210000" {
+		t.Fatalf("inline caPem verification: %#v %v", s2, err)
+	}
+
 	for _, tc := range []struct {
 		raw    string
 		status int
 	}{
 		{`{"feed":"a","feed":"b"}`, 400}, {`{"Feed":"a"}`, 400}, {`{"feed":"a","params":{}}`, 400},
 		{`{"feed":"a","policy":{}}`, 400}, {`{"feed":"a","evidenceKind":"zk"}`, 501},
+		{`{"feed":"a","evidenceKind":"zk-nitro-v2"}`, 501},
+		{`{"feed":"a","caDate":"2026-12-03","caPem":"-----BEGIN CERTIFICATE-----\n"}`, 400},
 		{`{"feed":"../../binance-spot-btcusdt-last"}`, 400},
 	} {
 		r, err := http.Post("http://"+parentHTTPAddr+"/observe", "application/json", strings.NewReader(tc.raw))
