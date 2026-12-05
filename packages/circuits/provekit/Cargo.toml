@@ -1,0 +1,15 @@
+[package]
+name = "nanofetch-provekit-bench"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+anyhow = "1"
+provekit-common = "=1.0.3"
+provekit-prover = "=1.0.3"
+provekit-verifier = "=1.0.3"
+whir = { version = "=0.2.0", package = "provekit-whir" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"

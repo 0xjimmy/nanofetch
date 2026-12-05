@@ -39,7 +39,7 @@ The feed ID hashes `"nanofetch:feed-id:v1" || name`. The policy hash covers `"na
 - **CA changes.** Optional `--ca-active-from-ms`, `--ca-retire-at-ms` and `--ca-distrust-from-ms` use Unix milliseconds. The entire fetch must fall inside the trusted interval. Live use also requires the bundle to be trusted now. Retirement and distrust cutoffs are exclusive upper bounds.
 - **Archive use.** `--historical` checks the chain and applicable feed and CA rules at observation time. Supply the cutoff that the consumer currently accepts, including a retroactive compromise date. Archive verification makes no claim of present freshness.
 - **Replay and availability.** For a fresh request, generate 32 random bytes and send the lowercase hex as `challenge`. Pass that same value to the verifier. Consume it atomically if the action is single-use. For a latest-value store, compare the verified source or observation timestamp to the stored value. A host can delay, select or withhold valid observations.
-- **Proof scope.** `evidenceKind: "zk"` returns HTTP 501. The sole deferred TEE feature is the host-side ZK proof of the same authenticated statement. The current verifier authenticates Nitro evidence directly. A future circuit must constrain the document signature, trust root, measurements, payload digest and signed time.
+- **Proof scope.** A parent with a ProveKit release accepts `evidenceKind: "zk"` and a nonzero caller challenge. A parent without a proof release returns HTTP 501 for that request.
 
 ## Run the checks
 
@@ -86,3 +86,7 @@ go run ./verify --historical \
 ```
 
 To verify an archived v1 observation, use the verifier, policy and measurements from that run. The original demo saved two files locally under `.tmp/aws-e2e/`. Its source archive was `tee-src.tar.gz` (SHA-256 `b9d702167c86882783b75c085c41af27e466ee69ff6b05a90a0653ba89f5c329`). Its Linux verifier was `nanofetch-verify` (SHA-256 `f0d4e23b1722ff0f848f37704cce857aa2d3e84c2d97eaef77bb982b7f55e811`).
+
+## Request a ProveKit observation
+
+Install a proof release to enable `"evidenceKind": "zk"` on the parent. An arm64 release selects c8g.2xlarge by default. The caller pins the enclave measurements and proof release separately. [Prepare the proof release and verify a response](../circuits/README.md)

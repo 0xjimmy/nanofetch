@@ -178,3 +178,5 @@ type ProxyConnectRequest struct {
 	Host string `json:"host"`
 	Port uint16 `json:"port"`
 }
+
+const MaxZKResponseBytes = 12 << 20 // Base64 JSON envelope with observation and certificate proofs.
