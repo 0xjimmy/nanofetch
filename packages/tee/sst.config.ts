@@ -157,13 +157,17 @@ export default $config({
       tags: { ...tags, Name: `nanofetch-${stage}-nitro-sg` },
     });
 
+    const instanceType = process.env["NANOFETCH_INSTANCE_TYPE"]?.trim() || "c6i.xlarge";
+    const architecture = aws.ec2.getInstanceTypeOutput({ instanceType }).supportedArchitectures.apply(
+      (architectures) => architectures.includes("arm64") ? "arm64" : "x86_64",
+    );
     const ami = aws.ssm.getParameterOutput({
-      name: "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64",
+      name: $interpolate`/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-${architecture}`,
     });
     const bootstrap = readFileSync(join($cli.paths.root, "build/bootstrap-host.sh"), "utf8");
     const host = new aws.ec2.Instance("NitroHost", {
       ami: ami.value,
-      instanceType: process.env["NANOFETCH_INSTANCE_TYPE"]?.trim() || "c6i.xlarge",
+      instanceType,
       subnetId: subnet.id,
       vpcSecurityGroupIds: [firewall.id],
       iamInstanceProfile: profile.name,

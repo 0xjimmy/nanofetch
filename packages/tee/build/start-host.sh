@@ -11,7 +11,7 @@ export NITRO_CLI_BLOBS="${NITRO_CLI_BLOBS:-/usr/share/nitro_enclaves/blobs}"
 mkdir -p "$NITRO_CLI_ARTIFACTS"
 aws s3 sync "s3://$NANOFETCH_ARTIFACT_BUCKET/policies" /opt/nanofetch/policies --only-show-errors
 for target in enclave parent; do
-  if ! docker build --platform linux/amd64 -f build/Dockerfile --target "$target" \
+  if ! docker build -f build/Dockerfile --target "$target" \
      -t "nanofetch-$target:demo" . >"/var/log/nanofetch-build-$target.log" 2>&1; then
     tail -40 "/var/log/nanofetch-build-$target.log" >&2
     exit 1

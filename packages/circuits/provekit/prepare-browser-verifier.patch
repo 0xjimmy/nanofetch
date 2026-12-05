@@ -1,0 +1,154 @@
+--- a/provekit/common/src/utils/sumcheck.rs
++++ b/provekit/common/src/utils/sumcheck.rs
+@@ -191,6 +191,8 @@
+         })
+ }
+
++pub type TransposedMatrices = (SparseMatrix, SparseMatrix, SparseMatrix);
++
+ /// Transpose all three R1CS matrices in parallel.
+ ///
+ /// This depends only on the R1CS structure (from the verifier key), not on any
+--- a/provekit/verifier/src/lib.rs
++++ b/provekit/verifier/src/lib.rs
+@@ -24,3 +24,26 @@
+         Ok(())
+     }
+ }
++
++/// An immutable verification key and its precomputed matrix transposes.
++pub struct PreparedVerifier {
++    scheme: provekit_common::WhirR1CSScheme,
++    r1cs: provekit_common::R1CS,
++    matrices: provekit_common::utils::sumcheck::TransposedMatrices,
++}
++
++impl PreparedVerifier {
++    pub fn new(key: Verifier) -> Result<Self> {
++        provekit_common::register_ntt();
++        let scheme = key.whir_for_witness.context("missing WHIR scheme")?;
++        anyhow::ensure!(key.r1cs.hash() == scheme.r1cs_hash, "R1CS hash mismatch");
++        let matrices = provekit_common::utils::sumcheck::transpose_r1cs_matrices(&key.r1cs);
++        Ok(Self { scheme, r1cs: key.r1cs, matrices })
++    }
++
++    pub fn verify(&self, proof: &NoirProof) -> Result<()> {
++        self.scheme.verify_with_prepared_matrices(
++            &proof.whir_r1cs_proof, &proof.public_inputs, &self.r1cs, Some(&self.matrices),
++        )
++    }
++}
+--- a/provekit/verifier/src/whir_r1cs.rs
++++ b/provekit/verifier/src/whir_r1cs.rs
+@@ -7,7 +7,7 @@
+             OffsetCovector,
+         },
+         utils::sumcheck::{
+-            calculate_eq, eval_cubic_poly, multiply_transposed_by_eq_alpha, transpose_r1cs_matrices,
++            calculate_eq, eval_cubic_poly, multiply_transposed_by_eq_alpha, transpose_r1cs_matrices, TransposedMatrices,
+         },
+         FieldElement, PublicInputs, TranscriptSponge, WhirR1CSProof, WhirR1CSScheme, R1CS,
+     },
+@@ -32,6 +32,13 @@
+         public_inputs: &PublicInputs,
+         r1cs: &R1CS,
+     ) -> Result<()>;
++    fn verify_with_prepared_matrices(
++        &self,
++        proof: &WhirR1CSProof,
++        public_inputs: &PublicInputs,
++        r1cs: &R1CS,
++        cached: Option<&TransposedMatrices>,
++    ) -> Result<()>;
+ }
+
+ impl WhirR1CSVerifier for WhirR1CSScheme {
+@@ -43,6 +50,16 @@
+         r1cs: &R1CS,
+     ) -> Result<()> {
+         ensure!(r1cs.hash() == self.r1cs_hash, "R1CS hash mismatch");
++        self.verify_with_prepared_matrices(proof, public_inputs, r1cs, None)
++    }
++
++    fn verify_with_prepared_matrices(
++        &self,
++        proof: &WhirR1CSProof,
++        public_inputs: &PublicInputs,
++        r1cs: &R1CS,
++        cached: Option<&TransposedMatrices>,
++    ) -> Result<()> {
+         ensure!(
+             self.has_public_inputs == (r1cs.num_public_inputs > 0),
+             "WHIR scheme public-input declaration does not match R1CS"
+@@ -85,11 +102,11 @@
+         };
+
+         let (transposed, sumcheck_result) = rayon::join(
+-            || transpose_r1cs_matrices(r1cs),
++            || cached.is_none().then(|| transpose_r1cs_matrices(r1cs)),
+             || run_sumcheck_verifier(&mut arthur, self.m_0),
+         );
+         let data_from_sumcheck_verifier = sumcheck_result.context("while verifying sumcheck")?;
+-        let (at, bt, ct) = transposed;
++        let (at, bt, ct) = cached.or(transposed.as_ref()).context("missing transposed matrices")?;
+
+         let public_inputs_hash_buf: FieldElement = arthur
+             .prover_message()
+@@ -104,9 +121,9 @@
+         let x: FieldElement = arthur.verifier_message();
+
+         let alphas = multiply_transposed_by_eq_alpha(
+-            &at,
+-            &bt,
+-            &ct,
++            at,
++            bt,
++            ct,
+             &data_from_sumcheck_verifier.alpha,
+             r1cs,
+         );
+--- a/tooling/provekit-wasm/src/verifier.rs
++++ b/tooling/provekit-wasm/src/verifier.rs
+@@ -1,14 +1,14 @@
+ use {
+     crate::format::parse_binary_verifier,
+     provekit_common::{NoirProof, Verifier as VerifierCore},
+-    provekit_verifier::Verify,
++    provekit_verifier::PreparedVerifier,
+     wasm_bindgen::prelude::*,
+ };
+
+ /// WASM bindings for proof verification. Reusable across multiple proofs.
+ #[wasm_bindgen]
+ pub struct Verifier {
+-    inner: VerifierCore,
++    inner: PreparedVerifier,
+ }
+
+ #[wasm_bindgen]
+@@ -19,12 +19,13 @@
+         let is_binary = verifier_data.len() >= crate::format::HEADER_SIZE
+             && &verifier_data[..8] == crate::format::MAGIC_BYTES;
+
+-        let inner = if is_binary {
++        let inner: VerifierCore = if is_binary {
+             parse_binary_verifier(verifier_data)?
+         } else {
+             serde_json::from_slice(verifier_data)
+                 .map_err(|err| JsError::new(&format!("Failed to parse verifier JSON: {err}")))?
+         };
++        let inner = PreparedVerifier::new(inner).map_err(|err| JsError::new(&format!("{err:#}")))?;
+         Ok(Self { inner })
+     }
+
+@@ -49,9 +50,7 @@
+
+ impl Verifier {
+     fn verify_proof(&self, proof: &NoirProof) -> Result<(), JsError> {
+-        // Clone so the core verifier's .take() consumption doesn't prevent reuse.
+-        let mut verifier = self.inner.clone();
+-        verifier
++        self.inner
+             .verify(proof)
+             .map_err(|err| JsError::new(&format!("{err:#}")))
+     }

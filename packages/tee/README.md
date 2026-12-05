@@ -86,3 +86,7 @@ go run ./verify --historical \
 ```
 
 To verify an archived v1 observation, use the verifier, policy and measurements from that run. The original demo saved two files locally under `.tmp/aws-e2e/`. Its source archive was `tee-src.tar.gz` (SHA-256 `b9d702167c86882783b75c085c41af27e466ee69ff6b05a90a0653ba89f5c329`). Its Linux verifier was `nanofetch-verify` (SHA-256 `f0d4e23b1722ff0f848f37704cce857aa2d3e84c2d97eaef77bb982b7f55e811`).
+
+## Request a ProveKit observation
+
+Install a proof release to enable `"evidenceKind": "zk"` on the parent. An arm64 release selects c8g.2xlarge by default. The caller pins the enclave measurements and proof release separately. [Prepare the proof release and verify a response](../circuits/README.md)

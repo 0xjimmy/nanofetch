@@ -2,8 +2,8 @@
 set -euo pipefail
 exec > >(tee /var/log/nanofetch-bootstrap.log) 2>&1
 
-dnf install -y aws-nitro-enclaves-cli-1.5.3-0.amzn2023.x86_64 \
-  aws-nitro-enclaves-cli-devel-1.5.3-0.amzn2023.x86_64 docker jq
+dnf install -y aws-nitro-enclaves-cli-1.5.3-0.amzn2023."$(uname -m)" \
+  aws-nitro-enclaves-cli-devel-1.5.3-0.amzn2023."$(uname -m)" docker jq
 
 cat > /etc/nitro_enclaves/allocator.yaml <<CONFIG
 ---

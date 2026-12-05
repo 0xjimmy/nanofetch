@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -10,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -19,7 +22,8 @@ import (
 
 const (
 	maxParentFrameBytes = 2 * 1024 * 1024
-	maxHTTPBodyBytes    = 128 * 1024
+	// Allow inline policy (128 KiB) plus arbitrary inline HTTPS CA PEM (up to MaxCABundleBytes).
+	maxHTTPBodyBytes = protocol.MaxCABundleBytes + 128*1024
 )
 
 type ObserveHTTPRequest struct {
@@ -28,17 +32,26 @@ type ObserveHTTPRequest struct {
 	ExpectedPolicyHash string          `json:"expectedPolicyHash,omitempty"`
 	EvidenceKind       string          `json:"evidenceKind,omitempty"`
 	CaDate             string          `json:"caDate,omitempty"`
+	CaPem              string          `json:"caPem,omitempty"`
 	ExpectedCaHash     string          `json:"expectedCaHash,omitempty"`
 	Challenge          string          `json:"challenge,omitempty"`
+	KnownChainStates   []string        `json:"knownChainStates,omitempty"`
 }
 
 type parentServer struct {
-	enclaveCID  uint32
-	enclavePort uint32
-	enclaveTCP  string
-	policiesDir string
-	caDir       string
-	activeJobs  atomic.Int32
+	enclaveCID       uint32
+	enclavePort      uint32
+	enclaveTCP       string
+	policiesDir      string
+	caDir            string
+	activeJobs       atomic.Int32
+	proofJob         atomic.Bool
+	proofDir         string
+	proofReleasePin  string
+	proverSocket     string
+	proofCacheDir    string
+	measurementsPath string
+	proofMaxAge      uint64
 }
 
 func main() {
@@ -51,12 +64,41 @@ func main() {
 	devRemap := flag.String("dev-remap", "", "dev-only (!nitro) host:port=ip:port remap")
 	policiesDir := flag.String("policies-dir", "../policies/feeds", "directory containing feed JSON files")
 	caDir := flag.String("ca-dir", "../../.tmp/ca", "directory containing cacert-YYYY-MM-DD.pem files")
+	proofDir := flag.String("proof-dir", os.Getenv("NANOFETCH_PROOF_DIR"), "installed ProveKit release")
+	proofPin := flag.String("proof-release-sha256", os.Getenv("NANOFETCH_PROOF_RELEASE_SHA256"), "trusted profile.json digest")
+	proverSocket := flag.String("prover-socket", os.Getenv("NANOFETCH_PROVER_SOCKET"), "resident prover socket")
+	proofCacheDir := flag.String("proof-cache-dir", os.Getenv("NANOFETCH_PROOF_CACHE_DIR"), "verified certificate proof cache")
+	measurementsPath := flag.String("measurements", os.Getenv("NANOFETCH_MEASUREMENTS"), "trusted Nitro release measurements file")
+	defaultAge := uint64(60000)
+	if value := os.Getenv("NANOFETCH_PROOF_MAX_AGE_MS"); value != "" {
+		var err error
+		defaultAge, err = strconv.ParseUint(value, 10, 64)
+		if err != nil || defaultAge == 0 {
+			log.Fatal("invalid proof freshness window")
+		}
+	}
+	proofAge := flag.Uint64("proof-max-age-ms", defaultAge, "maximum observation age at proof delivery")
 	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.Parse()
 
 	if *showVersion {
 		fmt.Printf("nanofetch-parent v%d\n", protocol.ProtocolVersion)
 		return
+	}
+
+	if *proofDir != "" {
+		if !filepath.IsAbs(*proofDir) || *proofAge == 0 {
+			log.Fatal("proof-dir must be absolute and proof-max-age-ms must be positive")
+		}
+		if _, err := protocol.ParseHex32(*proofPin, "proof-release-sha256"); err != nil {
+			log.Fatal(err)
+		}
+		if *measurementsPath == "" {
+			*measurementsPath = "/opt/nanofetch/measurements.json"
+		}
+		if err := validateProofArtifacts(*proofDir, *measurementsPath); err != nil {
+			log.Fatalf("invalid proof artifacts: %v", err)
+		}
 	}
 
 	proxyLn, err := listenProxy(*proxyTCP, uint32(*proxyPort))
@@ -73,11 +115,17 @@ func main() {
 	}()
 
 	srv := &parentServer{
-		enclaveCID:  uint32(*enclaveCID),
-		enclavePort: uint32(*enclavePort),
-		enclaveTCP:  *enclaveTCP,
-		policiesDir: *policiesDir,
-		caDir:       *caDir,
+		enclaveCID:       uint32(*enclaveCID),
+		enclavePort:      uint32(*enclavePort),
+		enclaveTCP:       *enclaveTCP,
+		policiesDir:      *policiesDir,
+		caDir:            *caDir,
+		proofDir:         *proofDir,
+		proofReleasePin:  *proofPin,
+		proverSocket:     *proverSocket,
+		proofCacheDir:    *proofCacheDir,
+		measurementsPath: *measurementsPath,
+		proofMaxAge:      *proofAge,
 	}
 
 	mux := http.NewServeMux()
@@ -88,15 +136,31 @@ func main() {
 		Addr:              *listenAddr,
 		Handler:           mux,
 		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       10 * time.Second,
+		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      45 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
 
-	log.Printf("nanofetch-parent v%d listening on http://%s (proxy=%s)", protocol.ProtocolVersion, *listenAddr, proxyLn.Addr().String())
+	log.Printf("nanofetch-parent v%d listening on http://%s (proxy=%s, zk=%v)", protocol.ProtocolVersion, *listenAddr, proxyLn.Addr().String(), srv.proofDir != "")
 	if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatalf("HTTP server error: %v", err)
 	}
+}
+
+func validateProofArtifacts(proofDir, measurementsPath string) error {
+	for _, name := range []string{
+		"nitro-proof", "prove-worker", "verify-proof", "profile.json",
+		"observation.pkp", "observation.pkv", "leaf-feed.pkp", "leaf-feed.pkv", "chain.pkp", "chain.pkv",
+	} {
+		info, err := os.Stat(filepath.Join(proofDir, name))
+		if err != nil || info.IsDir() {
+			return fmt.Errorf("missing proof artifact %q", name)
+		}
+	}
+	if info, err := os.Stat(measurementsPath); err != nil || info.IsDir() {
+		return fmt.Errorf("missing measurements file %q", measurementsPath)
+	}
+	return nil
 }
 
 func (s *parentServer) handleHealth(w http.ResponseWriter, r *http.Request) {
@@ -114,6 +178,8 @@ func (s *parentServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"ok":         true,
 		"version":    protocol.ProtocolVersion,
 		"activeJobs": s.activeJobs.Load(),
+		"zkEnabled":  s.proofDir != "",
+		"proofBusy":  s.proofJob.Load(),
 	})
 }
 
@@ -131,7 +197,7 @@ func (s *parentServer) handleObserve(w http.ResponseWriter, r *http.Request) {
 
 	rawBody, err := protocol.ReadBounded(r.Body, maxHTTPBodyBytes)
 	if err != nil || len(rawBody) == 0 {
-		writeFailure(w, http.StatusBadRequest, "input", "invalid_request", "request body missing or exceeds 128 KiB", nil)
+		writeFailure(w, http.StatusBadRequest, "input", "invalid_request", "request body missing or exceeds size limit", nil)
 		return
 	}
 
@@ -141,14 +207,38 @@ func (s *parentServer) handleObserve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if req.EvidenceKind != "" && req.EvidenceKind != protocol.EvidenceKind {
+	wantsZK := req.EvidenceKind == "zk" || req.EvidenceKind == "zk-nitro-v2"
+	zk := wantsZK && s.proofDir != ""
+	if !zk && req.EvidenceKind != "" && req.EvidenceKind != protocol.EvidenceKind {
 		writeFailure(w, http.StatusNotImplemented, "proof", "unsupported_evidence", "requested evidence format is unavailable", nil)
 		return
+	}
+	if zk {
+		challenge, err := protocol.ParseHex32(req.Challenge, "challenge")
+		if err != nil || challenge == ([32]byte{}) {
+			writeFailure(w, http.StatusBadRequest, "input", "invalid_challenge", "a proof requires a nonzero caller challenge", nil)
+			return
+		}
+		if len(req.KnownChainStates) > 16 {
+			writeFailure(w, http.StatusBadRequest, "input", "invalid_request", "too many knownChainStates entries", nil)
+			return
+		}
+		for _, h := range req.KnownChainStates {
+			if _, err := protocol.ParseHex32(h, "knownChainStates"); err != nil {
+				writeFailure(w, http.StatusBadRequest, "input", "invalid_request", "invalid knownChainStates digest", nil)
+				return
+			}
+		}
 	}
 	if (req.Feed != "") == (len(req.Policy) != 0) {
 		writeFailure(w, http.StatusBadRequest, "input", "invalid_request", "select one feed or inline policy", nil)
 		return
 	}
+	if req.CaDate != "" && req.CaPem != "" {
+		writeFailure(w, http.StatusBadRequest, "input", "invalid_request", "select caDate or inline caPem, not both", nil)
+		return
+	}
+
 	var policyJSON []byte
 	if len(req.Policy) > 0 {
 		policyJSON = req.Policy
@@ -160,13 +250,22 @@ func (s *parentServer) handleObserve(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	caPEM, err := s.loadCaPEM(req.CaDate)
-	if err != nil {
-		writeFailure(w, http.StatusBadRequest, "input", "invalid_ca_bundle", err.Error(), nil)
-		return
+	var caPEM []byte
+	if req.CaPem != "" {
+		caPEM = []byte(req.CaPem)
+		if len(caPEM) > protocol.MaxCABundleBytes {
+			writeFailure(w, http.StatusBadRequest, "input", "invalid_ca_bundle", "inline CA bundle exceeds size limit", nil)
+			return
+		}
+	} else {
+		caPEM, err = s.loadCaPEM(req.CaDate)
+		if err != nil {
+			writeFailure(w, http.StatusBadRequest, "input", "invalid_ca_bundle", err.Error(), nil)
+			return
+		}
 	}
 
-	reply, err := s.callEnclave(protocol.EnclaveJob{
+	reply, err := s.callEnclave(r.Context(), protocol.EnclaveJob{
 		PolicyJSON:         policyJSON,
 		ExpectedPolicyHash: req.ExpectedPolicyHash,
 		CaPEM:              caPEM,
@@ -174,6 +273,9 @@ func (s *parentServer) handleObserve(w http.ResponseWriter, r *http.Request) {
 		ChallengeHex:       req.Challenge,
 	})
 	if err != nil {
+		if r.Context().Err() != nil {
+			return
+		}
 		writeFailure(w, http.StatusBadGateway, "enclave", "enclave_unreachable", err.Error(), nil)
 		return
 	}
@@ -185,8 +287,34 @@ func (s *parentServer) handleObserve(w http.ResponseWriter, r *http.Request) {
 		writeFailure(w, http.StatusInternalServerError, "enclave", "observe_failed", "enclave returned empty reply", nil)
 		return
 	}
-	// TODO(zk): Generate the host-side proof here from the completed observation.
-	// The input check above rejects ZK requests until this step is available.
+	if zk {
+		// Acquire the single-host prover lock only after enclave I/O finishes.
+		if !s.proofJob.CompareAndSwap(false, true) {
+			writeFailure(w, http.StatusTooManyRequests, "proof", "busy", "another proof is running", nil)
+			return
+		}
+		defer s.proofJob.Store(false)
+		if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(6 * time.Minute)); err != nil {
+			writeFailure(w, http.StatusInternalServerError, "proof", "deadline", "cannot set proof response deadline", nil)
+			return
+		}
+
+		result, err := s.prove(r.Context(), reply.Success, policyJSON, caPEM, req.Challenge, req.KnownChainStates)
+		if err != nil {
+			if r.Context().Err() != nil {
+				return
+			}
+			log.Printf("proof job failed: %v", err)
+			if errors.Is(err, context.DeadlineExceeded) {
+				writeFailure(w, http.StatusGatewayTimeout, "proof", "prove_timeout", "observation proof timed out", nil)
+				return
+			}
+			writeFailure(w, http.StatusBadGateway, "proof", "prove_failed", "observation proof failed", nil)
+			return
+		}
+		writeJSON(w, http.StatusOK, result)
+		return
+	}
 	writeJSON(w, http.StatusOK, reply.Success)
 }
 
@@ -238,12 +366,18 @@ func (s *parentServer) openEnclave() (net.Conn, error) {
 	return conn, nil
 }
 
-func (s *parentServer) callEnclave(job protocol.EnclaveJob) (*protocol.EnclaveReply, error) {
+func (s *parentServer) callEnclave(ctx context.Context, job protocol.EnclaveJob) (*protocol.EnclaveReply, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	conn, err := s.openEnclave()
 	if err != nil {
 		return nil, err
 	}
 	defer conn.Close()
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
+
 	_ = conn.SetDeadline(time.Now().Add(35 * time.Second))
 
 	if err := protocol.WriteJSONFrame(conn, job, maxParentFrameBytes); err != nil {
