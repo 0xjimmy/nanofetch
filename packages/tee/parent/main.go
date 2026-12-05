@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -33,12 +34,16 @@ type ObserveHTTPRequest struct {
 }
 
 type parentServer struct {
-	enclaveCID  uint32
-	enclavePort uint32
-	enclaveTCP  string
-	policiesDir string
-	caDir       string
-	activeJobs  atomic.Int32
+	enclaveCID     uint32
+	enclavePort    uint32
+	enclaveTCP     string
+	policiesDir    string
+	caDir          string
+	activeJobs     atomic.Int32
+	proofJob       atomic.Bool
+	proofDir       string
+	proofKeyDigest string
+	proofMaxAge    uint64
 }
 
 func main() {
@@ -51,6 +56,17 @@ func main() {
 	devRemap := flag.String("dev-remap", "", "dev-only (!nitro) host:port=ip:port remap")
 	policiesDir := flag.String("policies-dir", "../policies/feeds", "directory containing feed JSON files")
 	caDir := flag.String("ca-dir", "../../.tmp/ca", "directory containing cacert-YYYY-MM-DD.pem files")
+	proofDir := flag.String("proof-dir", os.Getenv("NANOFETCH_PROOF_DIR"), "installed native observation proof artifacts")
+	proofPin := flag.String("proof-vk-sha256", os.Getenv("NANOFETCH_PROOF_VK_SHA256"), "trusted observation verifier key digest")
+	defaultAge := uint64(60000)
+	if value := os.Getenv("NANOFETCH_PROOF_MAX_AGE_MS"); value != "" {
+		var err error
+		defaultAge, err = strconv.ParseUint(value, 10, 64)
+		if err != nil || defaultAge == 0 {
+			log.Fatal("invalid proof freshness window")
+		}
+	}
+	proofAge := flag.Uint64("proof-max-age-ms", defaultAge, "maximum observation age at proof delivery")
 	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.Parse()
 
@@ -59,6 +75,14 @@ func main() {
 		return
 	}
 
+	if *proofDir != "" {
+		if !filepath.IsAbs(*proofDir) || *proofAge == 0 {
+			log.Fatal("proof-dir must be absolute and proof-max-age-ms must be positive")
+		}
+		if _, err := protocol.ParseHex32(*proofPin, "proof-vk-sha256"); err != nil {
+			log.Fatal(err)
+		}
+	}
 	proxyLn, err := listenProxy(*proxyTCP, uint32(*proxyPort))
 	if err != nil {
 		log.Fatalf("failed binding outbound proxy listener: %v", err)
@@ -78,6 +102,7 @@ func main() {
 		enclaveTCP:  *enclaveTCP,
 		policiesDir: *policiesDir,
 		caDir:       *caDir,
+		proofDir:    *proofDir, proofKeyDigest: *proofPin, proofMaxAge: *proofAge,
 	}
 
 	mux := http.NewServeMux()
@@ -141,9 +166,26 @@ func (s *parentServer) handleObserve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if req.EvidenceKind != "" && req.EvidenceKind != protocol.EvidenceKind {
+	zk := req.EvidenceKind == "zk" && s.proofDir != ""
+	if !zk && req.EvidenceKind != "" && req.EvidenceKind != protocol.EvidenceKind {
 		writeFailure(w, http.StatusNotImplemented, "proof", "unsupported_evidence", "requested evidence format is unavailable", nil)
 		return
+	}
+	if zk {
+		challenge, err := protocol.ParseHex32(req.Challenge, "challenge")
+		if err != nil || challenge == ([32]byte{}) {
+			writeFailure(w, http.StatusBadRequest, "input", "invalid_challenge", "a proof requires a nonzero caller challenge", nil)
+			return
+		}
+		if !s.proofJob.CompareAndSwap(false, true) {
+			writeFailure(w, http.StatusTooManyRequests, "proof", "busy", "another proof is running", nil)
+			return
+		}
+		defer s.proofJob.Store(false)
+		if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(6 * time.Minute)); err != nil {
+			writeFailure(w, http.StatusInternalServerError, "proof", "deadline", "cannot set proof response deadline", nil)
+			return
+		}
 	}
 	if (req.Feed != "") == (len(req.Policy) != 0) {
 		writeFailure(w, http.StatusBadRequest, "input", "invalid_request", "select one feed or inline policy", nil)
@@ -185,8 +227,16 @@ func (s *parentServer) handleObserve(w http.ResponseWriter, r *http.Request) {
 		writeFailure(w, http.StatusInternalServerError, "enclave", "observe_failed", "enclave returned empty reply", nil)
 		return
 	}
-	// TODO(zk): Generate the host-side proof here from the completed observation.
-	// The input check above rejects ZK requests until this step is available.
+	if zk {
+		result, err := s.prove(r.Context(), reply.Success, policyJSON, caPEM, req.Challenge)
+		if err != nil {
+			log.Printf("proof job failed: %v", err)
+			writeFailure(w, http.StatusBadGateway, "proof", "prove_failed", "observation proof failed", nil)
+			return
+		}
+		writeJSON(w, http.StatusOK, result)
+		return
+	}
 	writeJSON(w, http.StatusOK, reply.Success)
 }
 

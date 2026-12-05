@@ -1,0 +1,5 @@
+[
+  { "name": "observation", "type": "bytes" },
+  { "name": "proof", "type": "bytes" },
+  { "name": "publicInputs", "type": "uint256[14]" }
+]
