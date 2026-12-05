@@ -27,9 +27,9 @@ if [[ $mode == witness ]]; then
   fixture equivalent
   fixture invalid
   for form in recorded equivalent; do
-    nargo execute --prover-name "$run/$form.toml"
+    nargo execute --package nitro_es384 --prover-name "$run/$form.toml"
   done
-  if nargo execute --prover-name "$run/invalid.toml" > "$run/invalid.log" 2>&1; then
+  if nargo execute --package nitro_es384 --prover-name "$run/invalid.toml" > "$run/invalid.log" 2>&1; then
     echo 'The circuit accepted the damaged signature.' >&2
     exit 1
   fi
@@ -43,7 +43,7 @@ else
   tools_dir=${PROVEKIT_INSTALL_ROOT:-"${XDG_CACHE_HOME:-$HOME/.cache}/nanofetch/provekit-1.0.3"}
   cargo +nightly-2026-03-04 install --locked --root "$tools_dir" --version '=1.0.3' provekit-cli
   prover="$tools_dir/bin/provekit-cli"
-  "$prover" prepare . --pkp "$run/signature.pkp" --pkv "$run/signature.pkv"
+  "$prover" prepare . --package nitro_es384 --pkp "$run/signature.pkp" --pkv "$run/signature.pkv"
   "$prover" prove -p "$run/signature.pkp" -i "$run/recorded.toml" -o "$run/signature.np"
   "$prover" verify -v "$run/signature.pkv" --proof "$run/signature.np"
   wc -c "$run/signature.np"

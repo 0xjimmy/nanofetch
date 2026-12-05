@@ -1,5 +1,5 @@
-/target/
-/Prover.toml
+target/
+Prover.toml
 *.pkp
 *.pkv
 *.np

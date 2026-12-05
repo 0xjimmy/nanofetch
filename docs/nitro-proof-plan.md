@@ -4,7 +4,7 @@ Deliver one command that starts a Nitro-capable EC2 instance, requests a fresh B
 
 ## 1. Set up the circuit package
 
-Create one native Nargo package at `packages/circuits` with one `Nargo.toml` and one circuit entry point. Pin ProveKit `v1.0.3` and its compatible Noir toolchain, `1.0.0-beta.26`. Use the native Spartan/WHIR zero-knowledge proof and the off-chain verifier. [ProveKit release](https://github.com/worldfnd/provekit/releases/tag/v1.0.3) · [Compiler dependencies](https://github.com/worldfnd/provekit/blob/v1.0.3/Cargo.toml)
+Use the Nargo workspace at `packages/circuits`. The `observation` package contains the single observation circuit. The `qualification` package tests ES384 separately. Pin ProveKit `v1.0.3` and its compatible Noir toolchain, `1.0.0-beta.26`. Use the native Spartan/WHIR zero-knowledge proof and the off-chain verifier. [ProveKit release](https://github.com/worldfnd/provekit/releases/tag/v1.0.3) · [Compiler dependencies](https://github.com/worldfnd/provekit/blob/v1.0.3/Cargo.toml)
 
 Add commands to test the Noir code, prepare the prover and verifier keys, prove a saved observation, and verify the proof. Prepare the keys once per circuit release. Record the compiler, backend, dependency revisions, circuit bounds, public input order, and artifact digests in the release manifest. Give the caller a trusted copy of the verifier key and manifest.
 

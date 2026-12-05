@@ -45,6 +45,8 @@ The feed ID hashes `"nanofetch:feed-id:v1" || name`. The policy hash covers `"na
 
 Run `pnpm install` from the repository root. The scripts use Linux, Go 1.26 or later, Node 24 or later, pnpm, jq, curl, and OpenSSL. `pnpm check` runs the offline checks and verifies a saved AWS observation. It does not need AWS credentials or an SST provider install.
 
+With a prepared circuit release, the parent accepts `evidenceKind: "zk"` on `POST /observe`. Include a nonzero 32-byte caller challenge. The response carries the raw evidence, native proof, public inputs, verifier key digest, and decoded observation. Run the hardware proof test with `pnpm --dir packages/tee nitro test-zk`. [Circuit setup and verification](../circuits/README.md)
+
 Run `pnpm --dir packages/tee test:local` to test the fixed feeds over HTTPS with a synthetic NSM. The local test builds a test-only verifier with `-tags dev_nsm`. The normal verifier pins AWS Root-G1. The enclave for AWS builds with `-tags nitro` and uses `/dev/nsm` and virtual sockets.
 
 Go's standard library handles TLS, hashing, signatures, and X.509. External Go modules handle AWS CBOR, virtual sockets, Linux system calls, and HTTP header validation.

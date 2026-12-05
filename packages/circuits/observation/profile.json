@@ -1,0 +1,19 @@
+{
+  "id": "nitro-observation-v2-p384-whir-1",
+  "backend": "provekit-cli 1.0.3",
+  "scheme": "Spartan/WHIR",
+  "noir": "1.0.0-beta.26",
+  "signedMessageMaxBytes": 4608,
+  "certificateMaxBytes": 1024,
+  "tbsCertificateMaxBytes": 768,
+  "rootDerSha256": "641a0321a3e244efe456463195d606317ed7cdcc3c1756e09893f3c68f79bb5b",
+  "publicInputs": ["digestHi","digestLo","pcr0Hi","pcr0Mid","pcr0Lo","pcr1Hi","pcr1Mid","pcr1Lo","pcr2Hi","pcr2Mid","pcr2Lo","observedAtMs","validFromMs","validUntilMs"],
+  "dependencies": {
+    "github.com/zkpassport/sha512/v0.2.0": "e92ffb473f3264529a0793770f63a09946df50cc",
+    "github.com/zkpassport/noir-ecdsa/v0.5.1": "83e1cc62d69358f095e84a340d0c2d64b6d0cd9b",
+    "github.com/zkpassport/noir_bigcurve/v0.15.0-1": "72b471296bab0e92e3edf480e7a8e84a88710763",
+    "github.com/zkpassport/noir-bignum/v0.11.0-1": "d177cfb7959f2a0c93555ece9d6764521df1cca3",
+    "github.com/noir-lang/sha256/v0.3.0": "9442e5b6856f98b2ec029882d7e90199ecff91ba",
+    "github.com/noir-lang/poseidon/v0.3.0": "0880c371e88e583d39515fd3f877538657ac41eb"
+  }
+}

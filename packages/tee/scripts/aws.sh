@@ -6,12 +6,18 @@ action=${1:-}
 stage=${2:-}
 case "$action" in
   up|status|destroy) ;;
-  test) stage=${stage:-demo-$(openssl rand -hex 5)} ;;
-  *) echo "Usage: pnpm nitro <up|status|destroy> <stage> or pnpm nitro test [stage]" >&2; exit 1 ;;
+  test|test-zk) stage=${stage:-demo-$(openssl rand -hex 5)} ;;
+  *) echo "Usage: pnpm nitro <up|status|destroy> <stage> or pnpm nitro <test|test-zk> [stage]" >&2; exit 1 ;;
 esac
 if (( $# > 2 )) || [[ ! "$stage" =~ ^[a-z][a-z0-9-]{0,31}$ || "$stage" == production ]]; then
   echo "Use a temporary stage name of up to 32 lowercase letters, digits and hyphens." >&2
   exit 1
+fi
+
+if [[ "$action" == test-zk ]]; then
+  proof_release=$(realpath -e "${NANOFETCH_PROOF_RELEASE:-../circuits/target/release}")
+  (cd "$proof_release" && sha256sum -c SHA256SUMS)
+  export NANOFETCH_INSTANCE_TYPE=${NANOFETCH_INSTANCE_TYPE:-r6i.2xlarge}
 fi
 
 # Give SST the same session and region that the AWS CLI uses. Do not create keys.
@@ -167,6 +173,11 @@ cleanup() {
     echo "Stage $stage is running. Remove it with pnpm nitro destroy $stage."
   else
     destroy 2>&1 | tee "$out/teardown.log"
+    if [[ "$action" == test-zk ]] && (( result == 0 )); then
+      scripts/verify-zk.sh "$out/zk" historical > "$out/zk/historical.json"
+      diff -u "$out/zk/verified.json" "$out/zk/historical.json"
+      echo "Offline proof replay passed after teardown."
+    fi
   fi
   exit "$result"
 }
@@ -198,7 +209,7 @@ while :; do
   sleep 5
 done
 
-params=$(jq -nc --arg sha "$sha" --arg action "$action" '{executionTimeout:["900"],commands:[
+params=$(jq -nc --arg sha "$sha" --arg action "${action/test-zk/test}" '{executionTimeout:["900"],commands:[
   "set -eu", "cloud-init status --wait", "cd /opt/nanofetch", ". ./config.env", "mkdir -p src",
   "aws s3 cp \"s3://$NANOFETCH_ARTIFACT_BUCKET/src/tee-src.tar.gz\" tee-src.tar.gz --only-show-errors",
   ("echo \""+$sha+"  tee-src.tar.gz\" | sha256sum -c -"), "tar -xzf tee-src.tar.gz -C src",
@@ -231,4 +242,8 @@ echo "The enclave matches the release measurements. Parent: $endpoint"
 if [[ "$action" == test ]]; then
   go build -o "$out/nanofetch-verify" ./verify
   scripts/test-observations.sh "$endpoint" "$out" "$out/nanofetch-verify" --measurements "$release"
+fi
+
+if [[ "$action" == test-zk ]]; then
+  scripts/test-zk.sh "$endpoint" "$out" "$instance" "$bucket" "$proof_release" "$release"
 fi

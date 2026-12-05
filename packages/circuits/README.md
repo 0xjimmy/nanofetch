@@ -1,6 +1,26 @@
 # Nitro observation proofs
 
-The qualification circuit hashes the 4,485-byte COSE signature input from the saved hardware observation. It checks the ES384 signature against the supplied P-384 key. Its public inputs are the SHA-384 digest and the two key coordinates. Authentication of that key requires the AWS certificate path. The observation circuit and its 14 public inputs are specified in the [implementation plan](../../docs/nitro-proof-plan.md).
+The observation circuit checks one hardware-signed Nitro v2 observation against AWS Nitro Root-G1. It publishes the payload digest, PCR0 through PCR2, the signed time, and the validity interval of the certificate path. The parent runs the native ProveKit prover on EC2. The caller verifies the proof, compares its public inputs, and checks the raw evidence against its own policy, release measurements, challenge, and clock. [Circuit profile](observation/profile.json) · [Proof plan](../../docs/nitro-proof-plan.md)
+
+## Run a hardware proof
+
+Install the repository dependencies, Nargo `1.0.0-beta.26`, Docker with Buildx, and Rust nightly `2026-03-04`. Use an AWS session with access to the existing Nitro test infrastructure. Prepare the keys once on a build machine with enough memory. Run these commands from the repository root.
+
+```sh
+packages/circuits/prepare.sh
+export PROVEKIT_CLI="${XDG_CACHE_HOME:-$HOME/.cache}/nanofetch/provekit-1.0.3/bin/provekit-cli"
+pnpm --dir packages/tee nitro test-zk
+```
+
+The release directory contains the prover and verifier keys, the profile, the EC2 executables, the trusted measurements, and SHA-256 digests. For a previously prepared release, set `NANOFETCH_PROOF_RELEASE` to its absolute path. Set `NANOFETCH_EC2_PROVEKIT` during preparation to use an existing Amazon Linux 2023 x86-64 build of the pinned CLI.
+
+The test starts a temporary Nitro parent, restarts the enclave, and checks its release PCRs. It requests a BTC observation with a fresh challenge. It verifies the response at delivery, removes the stage, and replays the result offline. The run directory contains the full JSON response, request, policy, HTTPS CA, verifier, and keys for replay. The default freshness limit is 60,000 ms. Set `NANOFETCH_PROOF_MAX_AGE_MS` to the maximum observation age the application accepts.
+
+## Supported Nitro documents
+
+The circuit uses the field order and byte forms emitted by the tested NSM. It checks the original ES384 protected header, the indefinite-length payload map, the 16-entry PCR map, a 39-byte module ID, a 32-byte nonce, and a 32-byte payload digest. It accepts a signature input of up to 4,608 bytes.
+
+The certificate path has five entries in order from Root-G1 to the leaf. The circuit checks four ES384 issuer signatures and the document signature. It matches issuer and subject names, P-384 public keys, certificate validity, key usage, CA flags, and path length. It accepts the regional, zonal, instance, and leaf extension layouts seen in the hardware records. It accepts DER UTC times from 2000 through 2049. The raw verifier supports additional valid document layouts. The parent returns a proof error for a document outside the circuit profile.
 
 ## Run the signature test
 
@@ -22,7 +42,7 @@ On a Linux x86-64 workstation, the circuit used 1,141,534 R1CS constraints. The 
 | Prove | 32.68 s | 1.78 GiB |
 | Verify | 0.91 s | 0.50 GiB |
 
-Nargo reported six Brillig constraint diagnostics in the SHA-384 dependency and one in the P-384 scalar multiplication code. Both libraries use witness hints and constrain their results separately. A valid proof establishes that the backend accepts this circuit. The diagnostics still need review before an application can trust it. [Noir constraint checks](https://noir-lang.org/docs/language/unconstrained/) · [P-384 arithmetic library](https://github.com/zkpassport/noir_bigcurve/tree/v0.15.0-1)
+Nargo reported six Brillig constraint diagnostics in the SHA-384 dependency and one in the P-384 scalar multiplication code. Increasing the compiler's constraint search depth to 32 clears the six SHA-384 diagnostics. The P-384 scalar multiplication diagnostic persists with depth 128. The library replays its witness hints through curve equations. The remaining diagnostic needs an independent soundness review before relying on a standalone proof. The caller also verifies the full raw Nitro evidence. [Noir constraint checks](https://noir-lang.org/docs/language/unconstrained/) · [P-384 arithmetic library](https://github.com/zkpassport/noir_bigcurve/tree/v0.15.0-1)
 
 ## Encode the proof arguments
 
