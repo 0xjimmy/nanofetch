@@ -18,7 +18,7 @@ Run the fixed policy in one measured Go program. The caller can use any operator
 2. The enclave serializes the request and records the hash of the exact bytes. It reads and checks a nonce-bound NSM time, then authenticates the HTTPS server and sends those bytes.
 3. The enclave checks HTTP framing and parses the response. It runs the policy, encodes the typed output, and gets a second nonce-bound Nitro document over the observation digest. The document supplies the end time.
 4. The consumer verifies the Nitro PKI signature, release measurements, digest, policy, CA, request, challenge and applicable time rules. It decodes the verified result. Only the origin can vouch for the underlying fact.
-5. The future host-side ZK prover will take this evidence as its witness. It must bind the image, root, content digest and signed timestamp to public values. The consumer still selects its policy and applies its freshness and replay rules.
+5. If the caller requests ZK evidence, the configured parent uses the raw evidence to generate the observation and certificate-link proofs. The consumer still checks the raw evidence and applies its own freshness and replay rules. [Barretenberg proof reference](nitro-proof.md)
 
 ## Acceptance checks
 

@@ -7,7 +7,8 @@ The Go package implements direct Nitro evidence v2. Every fetch produces one att
 1. Generate and validate the fixed policy with the policy package.
 2. Run the enclave and relay. Verify the raw observation with the Go CLI.
 3. Run the [TEE lifecycle](../packages/tee/README.md#run-the-checks) to exercise all feeds, restart the enclave on hardware, and remove the test stage.
-4. Add one host-side ZK proof of the same statement. The proof must bind the AWS root, PCRs, result digest and signed end time. Qualify the proof against the raw verifier before adding chain integrations.
+4. Run the [Barretenberg checks](../packages/circuits/README.md) for the observation proof and its certificate-link proofs. The native verifier also requires the raw verifier to accept the evidence.
+5. Qualify proof-only verification before adding an on-chain consumer. Resolve the [constraint diagnostic and application checks](nitro-proof.md#what-the-solidity-verifiers-check).
 
 The former registration and update design below records the v1 work, including the original service and backend research. For current implementation and acceptance criteria, use the v2 specification and package guide. [Current specification](spec.md) · [Go package](../packages/tee/README.md) · [Direct evidence acceptance plan](signed-observation-plan.md)
 

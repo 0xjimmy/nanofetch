@@ -1,0 +1,6 @@
+target/
+Prover.toml
+*.vk
+*.proof
+*.gz
+*.sol
