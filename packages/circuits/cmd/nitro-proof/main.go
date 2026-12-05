@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/0xjimmy/nanofetch/packages/circuits/evm"
 	"github.com/0xjimmy/nanofetch/packages/circuits/internal/nitro"
@@ -159,12 +160,17 @@ func run(ctx context.Context) error {
 		if closeErr != nil {
 			return closeErr
 		}
-		if err := command("prove", "-p", *pk, "-i", file, "-o", proofPath).Run(); err != nil {
+		prover := command("prove", "-p", *pk, "-i", file, "-o", proofPath)
+		started := time.Now()
+		if err := prover.Run(); err != nil {
 			return err
 		}
 		res.Proof, err = protocol.ReadFileBounded(proofPath, proofLimit)
 		if err != nil {
 			return err
+		}
+		if usage, ok := prover.ProcessState.SysUsage().(*syscall.Rusage); ok {
+			fmt.Fprintf(os.Stderr, "nanofetch proof duration_ms=%d peak_rss_kib=%d proof_bytes=%d\n", time.Since(started).Milliseconds(), usage.Maxrss, len(res.Proof))
 		}
 		res.EvidenceKind = "zk-nitro-v2"
 		res.ProfileID = profile

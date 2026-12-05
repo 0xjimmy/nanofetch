@@ -56,4 +56,10 @@ echo "$http" > "$dir/http-time"
 if [[ ${http%% *} != 200 ]]; then jq -c . "$dir/response.json" >&2; exit 1; fi
 scripts/verify-zk.sh "$dir" live > "$dir/verified.json"
 jq -r '"\(.feed) markPrice=\(.decoded.markPrice) scale=8 observedAtMs=\(.observedAtMs)"' "$dir/verified.json"
+metrics=$(jq -nc --arg logs 'journalctl -u nanofetch-parent --no-pager -o cat | grep -F "nanofetch proof duration_ms=" | tail -1' \
+  --arg enclave "nitro-cli describe-enclaves | jq -c '.[0] | {NumberOfCPUs,MemoryMiB}'" '{commands:["set -eu",$logs,$enclave]}')
+metrics_id=$(aws ssm send-command --instance-ids "$instance" --document-name AWS-RunShellScript --parameters "$metrics" --query Command.CommandId --output text)
+aws ssm wait command-executed --instance-id "$instance" --command-id "$metrics_id"
+aws ssm get-command-invocation --instance-id "$instance" --command-id "$metrics_id" --query StandardOutputContent --output text > "$dir/prover-metrics"
+aws ec2 describe-instances --instance-ids "$instance" --query 'Reservations[0].Instances[0].InstanceType' --output text >> "$dir/prover-metrics"
 echo "Full response and verifier inputs: $dir"
