@@ -1,4 +1,5 @@
 packages:
+  - "packages/circuits"
   - "packages/policies"
   - "packages/tee"
   - "packages/service"

@@ -11,13 +11,13 @@ Any operator can run the same approved enclave image. A caller pins three inputs
 | `enclave/fetch.go` and `enclave/nsm.go` | `ExecuteVerifiedFetch` gets a signed start time from the Nitro Security Module (NSM). Go completes a fresh TLS 1.3 handshake inside the enclave. It verifies the server name and certificate chain at that time with the supplied CA bytes. The enclave reads one bounded, uncompressed HTTP 200 response. |
 | `protocol/extract.go` and `protocol/codec.go` | `ExecuteExtraction` applies the policy to strict JSON and packs the output fields in order. Integers use big-endian encoding. `dec` checks fixed-point precision. `div_half_even` rounds ties to even. Lists apply their item expression to each element. |
 | `enclave/fetch.go` | After extraction the enclave asks Nitro to sign the observation digest. Each NSM call uses a fresh private nonce and checks the returned nonce and user data. The final document supplies the observation time. The enclave checks the duration and source time before returning evidence. |
-| `verify/main.go` and `protocol/cose.go` | `VerifyObservation` checks the original COSE signature bytes, X.509 chain, release measurements, payload digest, fixed request, CA digest, challenge and times. It decodes the result using the caller's policy. |
+| `verifier/verifier.go` and `protocol/cose.go` | `VerifyObservation` checks the original COSE signature bytes, X.509 chain, release measurements, payload digest, fixed request, CA digest, challenge and times. The raw CLI and the proof CLI use this function. |
 
 The policy package ships 18 BTC price feeds. It can generate a new fixed definition or download and check a dated CA bundle. To change the market or selector, generate a new policy. To change the HTTPS roots, give the enclave the new PEM and give the verifier its independently accepted digest. Each change can use the same release image. [Policy examples and commands](../policies/README.md)
 
 ## Evidence and trust
 
-A success has exactly three JSON fields. `evidenceKind` is `raw-nitro-v2`. `canonicalPayload` and `attestationDoc` carry base64-encoded bytes. Failures carry a stage and a code. A rejected upstream HTTP status also carries the numeric status.
+A raw success has exactly three JSON fields. `evidenceKind` is `raw-nitro-v2`. `canonicalPayload` and `attestationDoc` carry base64-encoded bytes. Failures carry a stage and a code. A rejected upstream HTTP status also carries the numeric status.
 
 `user_data = SHA256("nanofetch:observe:v2" || canonicalPayload)`. The domain tag is literal ASCII. Only the final document leaves the enclave. The consumer relies on the measured code for the start-time read, the TLS handshake and the transformation. `observedAtMs` comes from the signed Nitro document. The 181-byte payload header has this order.
 
@@ -39,7 +39,9 @@ The feed ID hashes `"nanofetch:feed-id:v1" || name`. The policy hash covers `"na
 - **CA changes.** Optional `--ca-active-from-ms`, `--ca-retire-at-ms` and `--ca-distrust-from-ms` use Unix milliseconds. The entire fetch must fall inside the trusted interval. Live use also requires the bundle to be trusted now. Retirement and distrust cutoffs are exclusive upper bounds.
 - **Archive use.** `--historical` checks the chain and applicable feed and CA rules at observation time. Supply the cutoff that the consumer currently accepts, including a retroactive compromise date. Archive verification makes no claim of present freshness.
 - **Replay and availability.** For a fresh request, generate 32 random bytes and send the lowercase hex as `challenge`. Pass that same value to the verifier. Consume it atomically if the action is single-use. For a latest-value store, compare the verified source or observation timestamp to the stored value. A host can delay, select or withhold valid observations.
-- **Proof scope.** `evidenceKind: "zk"` returns HTTP 501. The sole deferred TEE feature is the host-side ZK proof of the same authenticated statement. The current verifier authenticates Nitro evidence directly. A future circuit must constrain the document signature, trust root, measurements, payload digest and signed time.
+- **Proof requests.** `evidenceKind: "zk-nitro-v2"` or `"zk"` requires a nonzero caller challenge and an installed proof release. The parent returns HTTP 501 when ZK is disabled. A proof job leaves the raw path available. [Run the ZK checks](../circuits/README.md)
+
+Use `caDate` to select a staged CA bundle or `caPem` to send the PEM bytes inline. Do not send both. The enclave hashes the exact PEM bytes in either case.
 
 ## Run the checks
 
@@ -59,7 +61,7 @@ pnpm --dir packages/tee nitro test
 
 The test starts a fresh EC2 host, builds the enclave, checks its measurements, and verifies an observation for each reachable feed after an enclave restart. It permits inbound traffic from the caller's IPv4 address by default. Only an upstream Binance HTTP 403 or 451 counts as a blocked feed. Other errors fail the test. The test removes the stage and checks AWS for remaining resources. Shared SST account state stays in place. Each run keeps its logs, CA bundle, policies, requests, and evidence under `.tmp/aws-e2e/<stage>/<run>`.
 
-To start a host without running the feed tests, use `pnpm --dir packages/tee nitro up demo`. Use `nitro status demo` with the same package command to inspect the host. Use `nitro destroy demo` to remove it. Use `destroy` also if an interruption prevents automatic cleanup. To keep a successful test stage, set `NANOFETCH_KEEP_INFRA=1`.
+To start a host without running the feed tests, use `pnpm --dir packages/tee nitro up demo`. Use `nitro status demo` with the same package command to inspect the host. Use `nitro destroy demo` to remove it. Use `destroy` also if an interruption prevents automatic cleanup. To keep a successful raw `nitro test` stage, set `NANOFETCH_KEEP_INFRA=1`.
 
 The demo compares all three PCRs with `packages/tee/measurements.json`. To use a different approved release, set `NANOFETCH_MEASUREMENTS` to the absolute path to its release file. The Dockerfile pins the Go builder by digest. The application image has one static binary with a fixed file timestamp. The x86-64 demo uses the Amazon Linux 2023 Nitro CLI and boot files from RPM release `1.5.3-0.amzn2023`.
 
