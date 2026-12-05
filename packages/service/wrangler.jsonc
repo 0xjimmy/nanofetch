@@ -1,0 +1,27 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "nanofetch-service",
+  "main": "src/worker.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "d1_databases": [
+    {
+      "binding": "SERVICE_DB",
+      "database_name": "nanofetch-service",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "EVIDENCE_BUCKET",
+      "bucket_name": "nanofetch-evidence"
+    }
+  ],
+  "vars": {
+    "NANOFETCH_PROVER_URL": "http://127.0.0.1:8080",
+    "X402_FACILITATOR_URL": "https://x402.org/facilitator",
+    "PRICE_RAW_USD": "0.001",
+    "PRICE_ZK_USD": "0.01"
+  }
+}

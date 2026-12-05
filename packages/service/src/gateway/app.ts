@@ -1,0 +1,131 @@
+import { Hono } from "hono";
+import { cors } from "hono/cors";
+
+import type { PaymentGate } from "../payments/index.ts";
+import { parseStrictJson } from "../protocol/index.ts";
+import type { NitroTrustConfig } from "../protocol/index.ts";
+import type { ProverCacheAdapter, ProverClient } from "../prover/index.ts";
+import type { ServiceStore } from "../store/index.ts";
+import type {
+  DecodedObservation, FeedPolicy, ObservationDetail, ProverObserveEnvelope,
+  PurchaseRecord, ServiceHealthResponse,
+} from "../types.ts";
+import { llmsText, openApiDocument } from "./discovery.ts";
+import { registerArchiveRoutes } from "./routes/archive.ts";
+import { registerCacheRoute } from "./routes/cache.ts";
+import { registerHealthRoute } from "./routes/health.ts";
+import { registerJobRoute } from "./routes/jobs.ts";
+import { registerObserveRoute } from "./routes/observe.ts";
+import { registerPoliciesRoute } from "./routes/policies.ts";
+import { registerVerifyRoute } from "./routes/verify.ts";
+
+export const RAW_EVIDENCE = "raw-nitro-v2";
+export const ZK_EVIDENCE = "zk";
+export const JOB_HEADER = "X-NanoFetch-Job-Id";
+export const DEFAULT_PRICING: Record<string, string> = { [RAW_EVIDENCE]: "0.001", [ZK_EVIDENCE]: "0.01" };
+const MAX_INPUT_BYTES = 128 * 1024;
+
+type ClaimPurchase = (purchase: PurchaseRecord) => Promise<boolean>;
+
+export interface GatewayOptions {
+  store: ServiceStore;
+  prover: ProverClient;
+  cacheAdapter: ProverCacheAdapter;
+  paymentGate?: PaymentGate;
+  pricing?: Record<string, string>;
+  runtime: ServiceHealthResponse["runtime"];
+  contracts?: NonNullable<ServiceHealthResponse["contracts"]>;
+  nitroTrust?: NitroTrustConfig;
+  corsOrigins?: string | string[];
+  defaultChallenge?: string;
+  nowMs?: () => number;
+  maxObservationAgeMs?: number;
+  maxClockSkewMs?: number;
+  verifyZkEvidence?: (envelope: ProverObserveEnvelope, decoded: DecodedObservation, policy: FeedPolicy) => Promise<void>;
+  claimPurchase?: ClaimPurchase;
+  recordSettledPurchase?: (purchase: PurchaseRecord, detail: ObservationDetail) => Promise<void>;
+  saveObservationReceipt?: (detail: ObservationDetail) => Promise<void>;
+}
+
+export interface GatewayDependencies extends GatewayOptions {
+  pricing: Record<string, string>;
+  claimPurchase: ClaimPurchase;
+}
+
+export function createApp(options: GatewayOptions): Hono {
+  const claims = new Set<string>();
+  const deps: GatewayDependencies = {
+    ...options,
+    pricing: { ...DEFAULT_PRICING, ...options.pricing },
+    claimPurchase: options.claimPurchase ?? (async (purchase) => {
+      if (claims.has(purchase.purchaseId)) return false;
+      claims.add(purchase.purchaseId);
+      try {
+        const existing = await options.store.getPurchase(purchase.purchaseId);
+        if (existing && existing.status !== "failed") return false;
+        await options.store.upsertPurchase(purchase);
+        return true;
+      } finally {
+        claims.delete(purchase.purchaseId);
+      }
+    }),
+  };
+  const app = new Hono();
+  app.use("*", cors({
+    origin: options.corsOrigins ?? "*",
+    allowMethods: ["GET", "POST", "OPTIONS"],
+    allowHeaders: ["Content-Type", "Authorization", "X-API-Key", "PAYMENT-SIGNATURE"],
+    exposeHeaders: [
+      "WWW-Authenticate", "Payment-Receipt", "PAYMENT-REQUIRED", "PAYMENT-RESPONSE",
+      JOB_HEADER, "X-RateLimit-Remaining", "X-RateLimit-Limit",
+    ],
+  }));
+  registerHealthRoute(app, deps);
+  registerPoliciesRoute(app, deps);
+  registerObserveRoute(app, deps);
+  registerJobRoute(app, deps);
+  registerArchiveRoutes(app, deps);
+  registerCacheRoute(app, deps);
+  registerVerifyRoute(app, deps);
+  app.get("/openapi.json", (c) => c.json(openApiDocument(deps.pricing)));
+  app.get("/llms.txt", (c) => c.text(llmsText(deps.pricing, new URL(c.req.url).origin)));
+  app.onError(() => Response.json({
+    stage: "gateway",
+    code: "internal_error",
+    message: "The gateway could not complete the request.",
+  }, { status: 500 }));
+  return app;
+}
+
+export function isObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+export async function readJsonBody(
+  request: Request,
+  parseOptions?: { integerTokensOnly?: boolean },
+): Promise<{ raw: string; value: unknown }> {
+  if (!request.body) throw new Error("The request body must contain JSON.");
+  const reader = request.body.getReader();
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let size = 0;
+  let raw = "";
+  try {
+    for (let next = await reader.read(); !next.done; next = await reader.read()) {
+      size += next.value.byteLength;
+      if (size > MAX_INPUT_BYTES) throw new Error("The request body exceeds 128 KiB.");
+      raw += decoder.decode(next.value, { stream: true });
+    }
+    raw += decoder.decode();
+  } catch (error) {
+    // Some runtimes wait for the other tee branch before cancel() resolves.
+    void reader.cancel().catch(() => {});
+    throw error;
+  } finally {
+    reader.releaseLock();
+  }
+  return { raw, value: parseStrictJson(raw, parseOptions) };
+}
+
+export const isHash = (value: unknown): value is string =>
+  typeof value === "string" && /^[0-9a-f]{64}$/.test(value);

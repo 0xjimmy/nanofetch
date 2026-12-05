@@ -109,8 +109,8 @@ Package paths marked **TODO** link to their design in the specification.
 | Generate and verify fixed price policies and fetch HTTPS CA roots | [packages/policies/](packages/policies/) | Done (Stage 0) |
 | Fetch and attest an observation in Go | [packages/tee/](packages/tee/) | Done (Stage 1 Verified on AWS Nitro) |
 | Prove direct Nitro observations in ZK | [packages/circuits/](docs/implementation-plan.md#current-implementation) | TODO |
-| Verify an observation (EVM, Solana, off-chain SDK) | [packages/contracts/](docs/spec.md#3-verify-the-result), [packages/service/](docs/spec.md#3-verify-the-result) | TODO |
+| Verify an observation (EVM, Solana, off-chain SDK) | [packages/contracts/](docs/spec.md#3-verify-the-result), [packages/service/](packages/service/) | Off-chain gateway Done; contracts TODO |
 | Deploy the Nitro demo on EC2 | [TEE lifecycle](packages/tee/scripts/aws.sh), [SST config](packages/tee/sst.config.ts) | Done |
-| Run a hosted proof gateway | [Gateway design](docs/spec.md#proof-service-and-deployment) | TODO |
+| Run a hosted proof gateway | [packages/service/](packages/service/), [SST config](packages/service/sst.config.ts) | Done (Cloudflare Worker, D1, R2, Demo UI) |
 
 [Product and technical specification](docs/spec.md) · [Implementation plan](docs/implementation-plan.md) · [Complete package layout](docs/spec.md#planned-codebase)
