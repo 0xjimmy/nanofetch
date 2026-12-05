@@ -1,0 +1,4 @@
+# JS/TS workspace members (non-Node packages like packages/tee, packages/circuits,
+# and packages/contracts/* use their own native toolchains).
+packages:
+  - "packages/policies"

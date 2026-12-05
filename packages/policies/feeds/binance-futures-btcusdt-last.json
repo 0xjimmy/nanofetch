@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "name": "binance-futures-btcusdt-last",
+  "feedId": "fdb05babac41d2ff64415630fbfb38ff7fd6f47931b3b43dc4f18cb231f05e7f",
+  "request": {
+    "method": "GET",
+    "url": "https://fapi.binance.com/fapi/v2/ticker/price?symbol=BTCUSDT"
+  },
+  "output": [
+    {
+      "name": "symbol",
+      "type": "utf8",
+      "maxLen": 16,
+      "expr": "$.symbol"
+    },
+    {
+      "name": "lastPrice",
+      "type": "u128",
+      "scale": 8,
+      "expr": "dec($.price, 8)"
+    }
+  ],
+  "time": {
+    "mode": "event",
+    "sourceTimestampExpr": "$.time",
+    "sourceTimestampUnit": "ms",
+    "maxSourceAgeMs": 60000,
+    "maxRequestDurationMs": 10000
+  }
+}

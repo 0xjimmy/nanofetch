@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "name": "binance-spot-trade",
+  "feedId": "2dd855db875754edb0cf4db72d28f8011110fc12112dd30abb02f8933c824bb9",
+  "description": "Binance spot most recent trade price (scale 8) and event time.",
+  "params": {
+    "symbol": {
+      "type": "utf8",
+      "required": true,
+      "minLen": 2,
+      "maxLen": 20,
+      "pattern": "^[A-Z0-9]+$"
+    }
+  },
+  "request": {
+    "method": "GET",
+    "url": "https://api.binance.com/api/v3/trades?symbol={symbol}&limit=1",
+    "headers": {
+      "accept": ["application/json"]
+    }
+  },
+  "extract": {
+    "trade": "select_one($)"
+  },
+  "output": [
+    { "name": "symbol", "type": "utf8", "maxLen": 20, "expr": "$symbol" },
+    { "name": "price", "type": "u128", "scale": 8, "expr": "dec(trade.price, 8)" }
+  ],
+  "time": {
+    "mode": "event",
+    "sourceTimestampExpr": "trade.time",
+    "sourceTimestampUnit": "ms",
+    "maxSourceAgeMs": 60000,
+    "maxRequestDurationMs": 10000
+  }
+}

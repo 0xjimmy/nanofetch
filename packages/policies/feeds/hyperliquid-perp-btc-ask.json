@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "name": "hyperliquid-perp-btc-ask",
+  "feedId": "2856ae926690318fc4c953c0860a84b3678347e51409f35d8d2ec9ab324f362b",
+  "request": {
+    "method": "POST",
+    "url": "https://api.hyperliquid.xyz/info",
+    "headers": {
+      "content-type": [
+        "application/json"
+      ]
+    },
+    "body": {
+      "type": "l2Book",
+      "coin": "BTC"
+    }
+  },
+  "output": [
+    {
+      "name": "symbol",
+      "type": "utf8",
+      "maxLen": 16,
+      "expr": "$.coin"
+    },
+    {
+      "name": "askPrice",
+      "type": "u128",
+      "scale": 8,
+      "expr": "dec($.levels[1][0].px, 8)"
+    }
+  ],
+  "time": {
+    "mode": "event",
+    "sourceTimestampExpr": "$.time",
+    "sourceTimestampUnit": "ms",
+    "maxSourceAgeMs": 60000,
+    "maxRequestDurationMs": 10000
+  }
+}

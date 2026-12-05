@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "name": "binance-futures-btcusdt-index",
+  "feedId": "55167f9ba24edc91ffb82197a603511140c289a1487cb4444d9015679f469569",
+  "request": {
+    "method": "GET",
+    "url": "https://fapi.binance.com/fapi/v1/premiumIndex?symbol=BTCUSDT"
+  },
+  "output": [
+    {
+      "name": "symbol",
+      "type": "utf8",
+      "maxLen": 16,
+      "expr": "$.symbol"
+    },
+    {
+      "name": "indexPrice",
+      "type": "u128",
+      "scale": 8,
+      "expr": "dec($.indexPrice, 8)"
+    }
+  ],
+  "time": {
+    "mode": "event",
+    "sourceTimestampExpr": "$.time",
+    "sourceTimestampUnit": "ms",
+    "maxSourceAgeMs": 60000,
+    "maxRequestDurationMs": 10000
+  }
+}

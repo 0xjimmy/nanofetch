@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "name": "hyperliquid-perp",
+  "feedId": "a0d1da59160a896b2470838a638d315de3af166dfa96cd13ec976aef78912aac",
+  "description": "Hyperliquid perpetual mark/mid price and funding rate by coin selector.",
+  "params": {
+    "coin": {
+      "type": "utf8",
+      "required": true,
+      "minLen": 1,
+      "maxLen": 16,
+      "pattern": "^[A-Z0-9]+$"
+    }
+  },
+  "request": {
+    "method": "POST",
+    "url": "https://api.hyperliquid.xyz/info",
+    "headers": {
+      "content-type": ["application/json"]
+    },
+    "body": {
+      "type": "metaAndAssetCtxs"
+    }
+  },
+  "extract": {
+    "idx": "find_index($.0.universe, .name == $coin)",
+    "ctx": "$.1[idx]"
+  },
+  "output": [
+    { "name": "coin", "type": "utf8", "maxLen": 16, "expr": "$coin" },
+    { "name": "markPrice", "type": "i128", "scale": 8, "expr": "dec(ctx.markPx, 8)" },
+    { "name": "midPrice", "type": "i128", "scale": 8, "expr": "div_half_even(dec(ctx.impactPxs[0], 8) + dec(ctx.impactPxs[1], 8), 2)" },
+    { "name": "fundingRate", "type": "i128", "scale": 10, "expr": "dec(ctx.funding, 10)" },
+    { "name": "fundingInterval", "type": "u32", "expr": "3600" }
+  ],
+  "time": {
+    "mode": "fetch",
+    "maxRequestDurationMs": 10000
+  }
+}

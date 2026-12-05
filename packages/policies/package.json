@@ -1,0 +1,17 @@
+{
+  "name": "@nanofetch/policies",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "ca": "node scripts/ca.ts",
+    "generate": "node scripts/generate.ts",
+    "check": "pnpm typecheck && pnpm test && node scripts/verify.ts",
+    "verify": "node scripts/verify.ts"
+  },
+  "dependencies": {
+    "ajv": "^8.20.0"
+  }
+}

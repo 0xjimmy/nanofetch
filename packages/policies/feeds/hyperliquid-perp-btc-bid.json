@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "name": "hyperliquid-perp-btc-bid",
+  "feedId": "286b51d4f1772ab9bbf4f03d550f24594ca504addde857aa1c3c3bb39913b9e4",
+  "request": {
+    "method": "POST",
+    "url": "https://api.hyperliquid.xyz/info",
+    "headers": {
+      "content-type": [
+        "application/json"
+      ]
+    },
+    "body": {
+      "type": "l2Book",
+      "coin": "BTC"
+    }
+  },
+  "output": [
+    {
+      "name": "symbol",
+      "type": "utf8",
+      "maxLen": 16,
+      "expr": "$.coin"
+    },
+    {
+      "name": "bidPrice",
+      "type": "u128",
+      "scale": 8,
+      "expr": "dec($.levels[0][0].px, 8)"
+    }
+  ],
+  "time": {
+    "mode": "event",
+    "sourceTimestampExpr": "$.time",
+    "sourceTimestampUnit": "ms",
+    "maxSourceAgeMs": 60000,
+    "maxRequestDurationMs": 10000
+  }
+}
