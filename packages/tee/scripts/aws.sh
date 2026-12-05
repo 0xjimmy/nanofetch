@@ -14,10 +14,16 @@ if (( $# > 2 )) || [[ ! "$stage" =~ ^[a-z][a-z0-9-]{0,31}$ || "$stage" == produc
   exit 1
 fi
 
-if [[ "$action" == test-zk ]]; then
+proof_release=
+if [[ "$action" == test-zk || ( "$action" == up && -n "${NANOFETCH_PROOF_RELEASE:-}" ) ]]; then
   proof_release=$(realpath -e "${NANOFETCH_PROOF_RELEASE:-../circuits/target/release}")
   (cd "$proof_release" && sha256sum -c SHA256SUMS)
   export NANOFETCH_INSTANCE_TYPE=${NANOFETCH_INSTANCE_TYPE:-r6i.2xlarge}
+fi
+
+if [[ "$action" == test-zk ]] && ! command -v "${PROVEKIT_CLI:-provekit-cli}" >/dev/null; then
+  echo "Set PROVEKIT_CLI to the caller's ProveKit CLI 1.0.3 executable." >&2
+  exit 1
 fi
 
 # Give SST the same session and region that the AWS CLI uses. Do not create keys.
@@ -244,6 +250,9 @@ if [[ "$action" == test ]]; then
   scripts/test-observations.sh "$endpoint" "$out" "$out/nanofetch-verify" --measurements "$release"
 fi
 
+if [[ -n "$proof_release" ]]; then
+  scripts/install-proof.sh "$endpoint" "$out" "$instance" "$bucket" "$proof_release" "$release"
+fi
 if [[ "$action" == test-zk ]]; then
-  scripts/test-zk.sh "$endpoint" "$out" "$instance" "$bucket" "$proof_release" "$release"
+  scripts/test-zk.sh "$endpoint" "$out" "$instance" "$proof_release" "$release"
 fi

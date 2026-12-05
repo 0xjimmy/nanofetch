@@ -17,7 +17,7 @@ The policy package ships 18 BTC price feeds. It can generate a new fixed definit
 
 ## Evidence and trust
 
-A success has exactly three JSON fields. `evidenceKind` is `raw-nitro-v2`. `canonicalPayload` and `attestationDoc` carry base64-encoded bytes. Failures carry a stage and a code. A rejected upstream HTTP status also carries the numeric status.
+A raw success has exactly three JSON fields. `evidenceKind` is `raw-nitro-v2`. `canonicalPayload` and `attestationDoc` carry base64-encoded bytes. Failures carry a stage and a code. A rejected upstream HTTP status also carries the numeric status.
 
 `user_data = SHA256("nanofetch:observe:v2" || canonicalPayload)`. The domain tag is literal ASCII. Only the final document leaves the enclave. The consumer relies on the measured code for the start-time read, the TLS handshake and the transformation. `observedAtMs` comes from the signed Nitro document. The 181-byte payload header has this order.
 
@@ -39,7 +39,7 @@ The feed ID hashes `"nanofetch:feed-id:v1" || name`. The policy hash covers `"na
 - **CA changes.** Optional `--ca-active-from-ms`, `--ca-retire-at-ms` and `--ca-distrust-from-ms` use Unix milliseconds. The entire fetch must fall inside the trusted interval. Live use also requires the bundle to be trusted now. Retirement and distrust cutoffs are exclusive upper bounds.
 - **Archive use.** `--historical` checks the chain and applicable feed and CA rules at observation time. Supply the cutoff that the consumer currently accepts, including a retroactive compromise date. Archive verification makes no claim of present freshness.
 - **Replay and availability.** For a fresh request, generate 32 random bytes and send the lowercase hex as `challenge`. Pass that same value to the verifier. Consume it atomically if the action is single-use. For a latest-value store, compare the verified source or observation timestamp to the stored value. A host can delay, select or withhold valid observations.
-- **Proof scope.** `evidenceKind: "zk"` returns HTTP 501. The sole deferred TEE feature is the host-side ZK proof of the same authenticated statement. The current verifier authenticates Nitro evidence directly. A future circuit must constrain the document signature, trust root, measurements, payload digest and signed time.
+- **Proof scope.** With a prepared release, the parent proves the signed digest, measurements, observation time and certificate validity interval. The caller checks the proof with its pinned verifier key and runs the raw verifier with its own policy, challenge, measurements and clock.
 
 ## Run the checks
 

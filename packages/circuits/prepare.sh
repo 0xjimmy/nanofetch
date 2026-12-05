@@ -20,7 +20,7 @@ done < <(jq -r '.dependencies | to_entries[] | "\(.key) \(.value)"' observation/
 # build of the same version for Amazon Linux 2023 on x86-64.
 tools_dir=${PROVEKIT_INSTALL_ROOT:-"${XDG_CACHE_HOME:-$HOME/.cache}/nanofetch/provekit-1.0.3"}
 cargo +nightly-2026-03-04 install --locked --root "$tools_dir" --version '=1.0.3' provekit-cli
-"$tools_dir/bin/provekit-cli" prepare . --package nitro_observation --pkp "$tmp/observation.pkp" --pkv "$tmp/observation.pkv"
+"$tools_dir/bin/provekit-cli" prepare . --package nitro_observation --force --pkp "$tmp/observation.pkp" --pkv "$tmp/observation.pkv"
 if [[ -n "${NANOFETCH_EC2_PROVEKIT:-}" ]]; then
   install -m 755 "$NANOFETCH_EC2_PROVEKIT" "$tmp/provekit-cli"
 else

@@ -14,7 +14,30 @@ pnpm --dir packages/tee nitro test-zk
 
 The release directory contains the prover and verifier keys, the profile, the EC2 executables, the trusted measurements, and SHA-256 digests. For a previously prepared release, set `NANOFETCH_PROOF_RELEASE` to its absolute path. Set `NANOFETCH_EC2_PROVEKIT` during preparation to use an existing Amazon Linux 2023 x86-64 build of the pinned CLI.
 
-The test starts a temporary Nitro parent, restarts the enclave, and checks its release PCRs. It requests a BTC observation with a fresh challenge. It verifies the response at delivery, removes the stage, and replays the result offline. The run directory contains the full JSON response, request, policy, HTTPS CA, verifier, and keys for replay. The default freshness limit is 60,000 ms. Set `NANOFETCH_PROOF_MAX_AGE_MS` to the maximum observation age the application accepts.
+To run a persistent proof parent, set `NANOFETCH_PROOF_RELEASE` and use `pnpm --dir packages/tee nitro up <stage>`. Stop it with `pnpm --dir packages/tee nitro destroy <stage>`.
+
+The test starts a temporary Nitro parent, restarts the enclave, and checks its release PCRs. It requests a BTC observation with a fresh challenge. It verifies the response at delivery, removes the stage, and replays the result offline. The run directory contains the full response in `zk/response.json`, decoded output in `zk/verified.json`, and Ethereum ABI arguments in `zk/arguments.bin`. It also contains the request, policy, HTTPS CA, measurements, verifier key and executables for replay. The default freshness limit is 60,000 ms. Set `NANOFETCH_PROOF_MAX_AGE_MS` to the maximum observation age the application accepts.
+
+To check a prepared release offline, run the archived observation test from `packages/circuits`. It proves the saved hardware document, verifies all 14 public inputs and rejects a change to the public observation time.
+
+```sh
+go test -tags provekit -count=1 -run TestArchivedObservationProof ./cmd/nitro-proof
+```
+
+## AWS hardware result
+
+On 5 December 2026, an `r6i.2xlarge` parent proved a Hyperliquid BTC mark of 44,174.00000000. The enclave used two vCPUs and 2,048 MiB. The caller checked its fresh challenge and verified the proof and raw evidence 51.76 seconds after the signed time. The configured limit was 60 seconds.
+
+| Measurement | Result |
+| --- | ---: |
+| Prepare the release keys with ProveKit 1.0.3 | 26 min 47 s |
+| Generate the observation proof | 42.24 s |
+| Peak prover process memory | 3.77 GiB |
+| Complete HTTP request | 45.33 s |
+| Native proof | 805,241 bytes |
+| ABI arguments | 806,048 bytes |
+
+Geth, viem and ethers produced identical ABI bytes for this result. The caller pinned verifier key SHA-256 `88ff6929d829c9f9d273723d701777ac6685ca8bd894beb3c92a868bbd4616a8`. Pin the key from the release you use.
 
 ## Supported Nitro documents
 
@@ -56,4 +79,4 @@ Use standard Ethereum ABI encoding, equivalent to `abi.encode(observation, proof
 
 `evm.ExpectedInputs` checks the raw document against AWS Root-G1 and checks the payload commitment. It derives the expected public inputs in order. The application must also check the proof, its verifier key, release measurements, policy, challenge, and freshness. The signature qualification proof uses a different statement.
 
-Use the same parameter list with Geth `evm.EncodeArguments`, viem `encodeAbiParameters`, or ethers `AbiCoder.encode`. The Go test checks the encoded bytes against both JavaScript libraries. The result contains ABI arguments without a function selector. On-chain verification requires a verifier for the proof scheme. [ABI parameters](evm/arguments.json) · [Archived public input vector](testdata/public-inputs.json)
+Use the same parameter list with Geth `evm.EncodeArguments`, viem `encodeAbiParameters`, or ethers `AbiCoder.encode`. The Go test checks a fixed vector from both JavaScript libraries. The result contains ABI arguments without a function selector. On-chain verification requires a verifier for the proof scheme. [ABI parameters](evm/arguments.json) · [Archived public input vector](testdata/public-inputs.json)

@@ -75,7 +75,9 @@ Only the measured fetch path can request an observation document. It validates t
 
 ### 3. Verify the result
 
-The verifier checks the COSE ES384 signature and X.509 chain against its built-in AWS Root-G1. It requires nonzero PCR0, PCR1 and PCR2 that match trusted release measurements. It recomputes the payload digest and verifies the policy, request, CA digest, challenge and output encoding. All three wire fields are mandatory. A request for ZK evidence currently returns HTTP 501. [Wire format and verification commands](../packages/tee/README.md)
+The verifier checks the COSE ES384 signature and X.509 chain against its built-in AWS Root-G1. It requires nonzero PCR0, PCR1 and PCR2 that match trusted release measurements. It recomputes the payload digest and verifies the policy, request, CA digest, challenge and output encoding. All three raw evidence fields are mandatory. [Wire format and verification commands](../packages/tee/README.md)
+
+For a ZK request, the EC2 parent returns the raw evidence, a native Spartan/WHIR proof, 14 public inputs, the key digest, the circuit profile ID and the decoded observation. The caller verifies the proof with its pinned key. It checks the public inputs and decoded observation against its own raw verification. The application can then encode the original payload, proof bytes and public inputs with the Ethereum ABI. [Circuit profile and ABI](../packages/circuits/README.md)
 
 ### CA publication and rotation
 
@@ -116,7 +118,7 @@ The service design includes an AWS-only template and an AWS with Cloudflare temp
 | Job coordination and purchase records | DynamoDB conditional writes | Durable Objects |
 | Hot cache and historical storage | DynamoDB cache and index, S3 proof objects | KV hot cache, R2 proof objects, D1 historical index |
 | Fleet control | AWS controller with a role scoped to the prover fleet | Cloudflare gateway calls the same AWS controller |
-| Proof generation | Planned host-side proof of the direct Nitro document. | Same AWS resources |
+| Proof generation | ProveKit on the Nitro parent EC2 instance. | Same AWS resources |
 
 ## First-release acceptance criteria
 
@@ -124,4 +126,4 @@ Use the fixed policy examples, exact request bytes and signed payload to test th
 
 ## Planned codebase
 
-The policy package contains the feed definitions and the CA tool. The TEE package contains the Go policy validator, enclave, parent, verifier, and SST demo stack. The next proving milestone adds one circuit for direct Nitro evidence. The product roadmap also includes an SDK, on-chain verifiers, and a hosted gateway. [Implementation plan](implementation-plan.md)
+The policy package contains the feed definitions and the CA tool. The TEE package contains the Go policy validator, enclave, parent, verifier, and SST demo stack. The circuit package proves direct Nitro evidence and verifies the result off-chain. The product roadmap also includes an SDK, on-chain verifiers, and a hosted gateway. [Implementation plan](implementation-plan.md)

@@ -29,7 +29,7 @@ Extend the existing [parent handler](../packages/tee/parent/main.go) at `POST /o
 
 Install the Linux prover and prepared artifacts with the parent during host setup. Use the stage's private S3 bucket to distribute them and check their release digests. Keep the prover outside the measured enclave image. Start with one proof job at a time. Give each job a private work directory and a deadline. Cancel the prover and remove witness files on failure, timeout, or disconnect. Return a proof-stage error if proving fails.
 
-The proposed JSON success response carries these fields.
+The JSON success response carries these fields.
 
 | Field | Contents |
 | --- | --- |
@@ -38,7 +38,7 @@ The proposed JSON success response carries these fields.
 | `proof`, `publicInputs` | Base64 native proof and its ordered public elements as decimal strings. Check each element against the verified proof. |
 | `observation` | Feed name and ID, policy hash, request hash, HTTPS CA digest, challenge, start time, signed end time, source time when present, and decoded output. Preserve exact integer strings such as `markPrice`. The caller compares this view with the result it derives from the verified bytes and its policy. |
 
-Size the ZK response limit from the full proof and its base64 encoding. Measure the parent with the enclave's CPU and memory reserved. Use the measurements to set the proof deadline and HTTP timeouts. The current parent write timeout and test client timeout are both 45 seconds. Check live freshness at delivery using the caller's configured maximum age.
+Size the ZK response limit from the full proof and its base64 encoding. Measure the parent with the enclave's CPU and memory reserved. Use the measurements to set the proof deadline and HTTP timeouts. ZK requests have a five-minute proof deadline and a six-minute HTTP timeout. Check live freshness at delivery using the caller's configured maximum age.
 
 ## 4. Verify one request on real AWS hardware
 

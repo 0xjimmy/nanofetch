@@ -7,7 +7,7 @@ The Go package implements direct Nitro evidence v2. Every fetch produces one att
 1. Generate and validate the fixed policy with the policy package.
 2. Run the enclave and relay. Verify the raw observation with the Go CLI.
 3. Run the [TEE lifecycle](../packages/tee/README.md#run-the-checks) to exercise all feeds, restart the enclave on hardware, and remove the test stage.
-4. Add one host-side ZK proof of the same statement. Test the complete result through the EC2 parent's HTTP API on a fresh AWS instance. [Circuit, parent prover, and AWS test plan](nitro-proof-plan.md)
+4. Run `pnpm --dir packages/tee nitro test-zk` with a prepared proof release. The caller verifies a fresh proof from the EC2 parent and verifies it again after teardown. [Circuit setup](../packages/circuits/README.md) · [Proof plan](nitro-proof-plan.md)
 
 The former registration and update design below records the v1 work, including the original service and backend research. For current implementation and acceptance criteria, use the v2 specification and package guide. [Current specification](spec.md) · [Go package](../packages/tee/README.md) · [Direct evidence acceptance plan](signed-observation-plan.md)
 
