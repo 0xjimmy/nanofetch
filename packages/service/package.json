@@ -1,0 +1,38 @@
+{
+  "name": "@nanofetch/service",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "sync:catalog": "node scripts/sync-catalog.ts",
+    "verify:catalog": "node scripts/sync-catalog.ts --check",
+    "dev": "node src/dev.ts",
+    "dev:web": "vite --config web/vite.config.ts",
+    "build:web": "vite build --config web/vite.config.ts",
+    "build:worker": "esbuild src/worker.ts --bundle --format=esm --platform=neutral --conditions=workerd,worker,browser --external:sst --external:node:util --external:@modelcontextprotocol/sdk/types.js --outfile=.tmp/worker.mjs",
+    "test": "vitest run",
+    "check": "pnpm verify:catalog && tsc --noEmit && tsc -p web/tsconfig.json --noEmit && pnpm test && pnpm build:worker && pnpm build:web",
+    "sst:install": "sst install",
+    "check:infra": "tsc -p tsconfig.infra.json --noEmit",
+    "db:migrate:local": "wrangler d1 migrations apply nanofetch-service --local"
+  },
+  "dependencies": {
+    "hono": "^4.13.23",
+    "mppx": "^0.22.7",
+    "viem": "^2.58.10"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20260401.0",
+    "@hono/node-server": "^2.1.11",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "esbuild": "^0.28.2",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "sst": "4.17.2",
+    "typescript": "5.9.3",
+    "vite": "^8.4.1",
+    "vitest": "^5.1.2"
+  }
+}
