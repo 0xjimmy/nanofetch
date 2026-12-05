@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "name": "hyperliquid-perp-btc-last",
+  "feedId": "525e1ed6bb94177c961f0681bde8e5933b3bedb62d9aab8621a4a4b747310564",
+  "request": {
+    "method": "POST",
+    "url": "https://api.hyperliquid.xyz/info",
+    "headers": {
+      "content-type": [
+        "application/json"
+      ]
+    },
+    "body": {
+      "type": "recentTrades",
+      "coin": "BTC"
+    }
+  },
+  "output": [
+    {
+      "name": "symbol",
+      "type": "utf8",
+      "maxLen": 16,
+      "expr": "$[0].coin"
+    },
+    {
+      "name": "lastPrice",
+      "type": "u128",
+      "scale": 8,
+      "expr": "dec($[0].px, 8)"
+    }
+  ],
+  "time": {
+    "mode": "event",
+    "sourceTimestampExpr": "$[0].time",
+    "sourceTimestampUnit": "ms",
+    "maxSourceAgeMs": 60000,
+    "maxRequestDurationMs": 10000
+  }
+}

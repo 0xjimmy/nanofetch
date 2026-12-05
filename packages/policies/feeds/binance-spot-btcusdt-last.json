@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "name": "binance-spot-btcusdt-last",
+  "feedId": "fe9228cee427678df6f9b5f99ed00ce47e88e89cca97add90fce6afe22a83c1a",
+  "request": {
+    "method": "GET",
+    "url": "https://api.binance.com/api/v3/trades?symbol=BTCUSDT&limit=1"
+  },
+  "extract": {
+    "trade": "select_one($)"
+  },
+  "output": [
+    {
+      "name": "lastPrice",
+      "type": "u128",
+      "scale": 8,
+      "expr": "dec(trade.price, 8)"
+    }
+  ],
+  "time": {
+    "mode": "event",
+    "sourceTimestampExpr": "trade.time",
+    "sourceTimestampUnit": "ms",
+    "maxSourceAgeMs": 60000,
+    "maxRequestDurationMs": 10000
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "name": "@nanofetch/policies",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "check": "tsc --noEmit && node --test test/*.test.ts && pnpm verify",
+    "ca": "node scripts/ca.ts",
+    "generate": "go -C ../tee run ./policy generate",
+    "verify": "go -C ../tee run ./policy verify"
+  }
+}

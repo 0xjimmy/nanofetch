@@ -1,0 +1,28 @@
+# Dependencies
+node_modules/
+
+# SST local state and generated types
+.sst/
+sst-env.d.ts
+
+# Build & test outputs
+dist/
+coverage/
+*.tsbuildinfo
+
+# Go / Enclave build artifacts
+packages/tee/bin/
+*.eif
+*.out
+
+# Temp generated policies, schemas, and downloaded CA bundles
+.tmp/
+
+# Environment files
+.env
+.env.*
+!.env.example
+
+# OS / Logs
+.DS_Store
+*.log

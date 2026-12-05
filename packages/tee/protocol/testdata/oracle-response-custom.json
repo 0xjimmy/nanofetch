@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "name": "oracle-response-custom",
+  "feedId": "69d757a30c7406e256bb558a9b8cec15b6c44c33f50d7f1629a6514c154cf206",
+  "description": "Custom unsigned OracleResponse fixed-layout struct (address, bytes12, uint128, uint128).",
+  "params": {
+    "market": {
+      "type": "utf8",
+      "required": true,
+      "minLen": 2,
+      "maxLen": 32,
+      "pattern": "^[A-Za-z0-9_-]+$"
+    },
+    "verifier": {
+      "type": "bytes",
+      "required": true,
+      "byteLen": 20
+    },
+    "marketId": {
+      "type": "bytes",
+      "required": true,
+      "byteLen": 12
+    }
+  },
+  "request": {
+    "method": "GET",
+    "url": "https://api.example.com/v1/markets/{market}/quote",
+    "headers": {
+      "accept": ["application/json"]
+    }
+  },
+  "output": [
+    { "name": "verifier", "type": "address", "expr": "$verifier" },
+    { "name": "marketId", "type": "bytes12", "expr": "$marketId" },
+    { "name": "sourceTimestamp", "type": "u128", "expr": "$.timestamp" },
+    { "name": "price", "type": "u128", "scale": 18, "expr": "dec($.price, 18)" }
+  ],
+  "time": {
+    "mode": "event",
+    "sourceTimestampExpr": "$.timestamp",
+    "sourceTimestampUnit": "ms",
+    "maxSourceAgeMs": 60000,
+    "maxRequestDurationMs": 10000
+  }
+}

@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "name": "lighter-perp-btc-last",
+  "feedId": "323f3997ca352f27b1dbec30b5b1a2ad2706ee7b06ad7ed63b7b4cc722c54a8d",
+  "request": {
+    "method": "GET",
+    "url": "https://mainnet.zklighter.elliot.ai/api/v1/orderBookDetails?market_id=1"
+  },
+  "extract": {
+    "idx": "find_index($.order_book_details, .market_id == 1)",
+    "market": "$.order_book_details[idx]"
+  },
+  "output": [
+    {
+      "name": "symbol",
+      "type": "utf8",
+      "maxLen": 16,
+      "expr": "market.symbol"
+    },
+    {
+      "name": "lastPrice",
+      "type": "u128",
+      "scale": 8,
+      "expr": "dec(market.last_trade_price, 8)"
+    }
+  ],
+  "time": {
+    "mode": "fetch",
+    "maxRequestDurationMs": 10000
+  }
+}

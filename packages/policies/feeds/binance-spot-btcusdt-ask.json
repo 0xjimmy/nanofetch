@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "name": "binance-spot-btcusdt-ask",
+  "feedId": "101ead9181551098156f545e21f83170fb784e417c63172d74a7e4d49449bb26",
+  "request": {
+    "method": "GET",
+    "url": "https://api.binance.com/api/v3/ticker/bookTicker?symbol=BTCUSDT"
+  },
+  "output": [
+    {
+      "name": "symbol",
+      "type": "utf8",
+      "maxLen": 16,
+      "expr": "$.symbol"
+    },
+    {
+      "name": "askPrice",
+      "type": "u128",
+      "scale": 8,
+      "expr": "dec($.askPrice, 8)"
+    }
+  ],
+  "time": {
+    "mode": "fetch",
+    "maxRequestDurationMs": 10000
+  }
+}

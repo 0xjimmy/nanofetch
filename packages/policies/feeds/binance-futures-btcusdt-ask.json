@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "name": "binance-futures-btcusdt-ask",
+  "feedId": "dbbade3b59f5f3562a7c653abdfa09932650a9424fc57389c53585f96e01f31c",
+  "request": {
+    "method": "GET",
+    "url": "https://fapi.binance.com/fapi/v1/ticker/bookTicker?symbol=BTCUSDT"
+  },
+  "output": [
+    {
+      "name": "symbol",
+      "type": "utf8",
+      "maxLen": 16,
+      "expr": "$.symbol"
+    },
+    {
+      "name": "askPrice",
+      "type": "u128",
+      "scale": 8,
+      "expr": "dec($.askPrice, 8)"
+    }
+  ],
+  "time": {
+    "mode": "event",
+    "sourceTimestampExpr": "$.time",
+    "sourceTimestampUnit": "ms",
+    "maxSourceAgeMs": 60000,
+    "maxRequestDurationMs": 10000
+  }
+}

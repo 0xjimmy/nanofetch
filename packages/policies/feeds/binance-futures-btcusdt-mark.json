@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "name": "binance-futures-btcusdt-mark",
+  "feedId": "834bee70be9fee841952283d8b4527d8552884f72510e90751e63e76504a4fb0",
+  "request": {
+    "method": "GET",
+    "url": "https://fapi.binance.com/fapi/v1/premiumIndex?symbol=BTCUSDT"
+  },
+  "output": [
+    {
+      "name": "symbol",
+      "type": "utf8",
+      "maxLen": 16,
+      "expr": "$.symbol"
+    },
+    {
+      "name": "markPrice",
+      "type": "u128",
+      "scale": 8,
+      "expr": "dec($.markPrice, 8)"
+    }
+  ],
+  "time": {
+    "mode": "event",
+    "sourceTimestampExpr": "$.time",
+    "sourceTimestampUnit": "ms",
+    "maxSourceAgeMs": 60000,
+    "maxRequestDurationMs": 10000
+  }
+}

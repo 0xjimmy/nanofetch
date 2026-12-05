@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "name": "hyperliquid-perp-btc-oracle",
+  "feedId": "ab4f090ae187b988dd77a15d54b34082dbf2d8fa512c0fd9a070e47009f3f19e",
+  "request": {
+    "method": "POST",
+    "url": "https://api.hyperliquid.xyz/info",
+    "headers": {
+      "content-type": [
+        "application/json"
+      ]
+    },
+    "body": {
+      "type": "metaAndAssetCtxs"
+    }
+  },
+  "extract": {
+    "idx": "find_index($.0.universe, .name == \"BTC\")",
+    "ctx": "$.1[idx]"
+  },
+  "output": [
+    {
+      "name": "oraclePrice",
+      "type": "u128",
+      "scale": 8,
+      "expr": "dec(ctx.oraclePx, 8)"
+    }
+  ],
+  "time": {
+    "mode": "fetch",
+    "maxRequestDurationMs": 10000
+  }
+}

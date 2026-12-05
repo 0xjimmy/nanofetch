@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "name": "hyperliquid-perp-btc-mark",
+  "feedId": "4b59b086ba9c321410b186501d5caeee38a12d5798e7f11889aa08bb662bc256",
+  "request": {
+    "method": "POST",
+    "url": "https://api.hyperliquid.xyz/info",
+    "headers": {
+      "content-type": [
+        "application/json"
+      ]
+    },
+    "body": {
+      "type": "metaAndAssetCtxs"
+    }
+  },
+  "extract": {
+    "idx": "find_index($.0.universe, .name == \"BTC\")",
+    "ctx": "$.1[idx]"
+  },
+  "output": [
+    {
+      "name": "markPrice",
+      "type": "u128",
+      "scale": 8,
+      "expr": "dec(ctx.markPx, 8)"
+    }
+  ],
+  "time": {
+    "mode": "fetch",
+    "maxRequestDurationMs": 10000
+  }
+}

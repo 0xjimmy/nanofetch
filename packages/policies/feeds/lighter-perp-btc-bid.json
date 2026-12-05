@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "name": "lighter-perp-btc-bid",
+  "feedId": "f43971bea9564075c24d5d4eca1442d945925ef8bde8d2797fbf0cda20fb909f",
+  "request": {
+    "method": "GET",
+    "url": "https://mainnet.zklighter.elliot.ai/api/v1/orderBookOrders?market_id=1&limit=1"
+  },
+  "output": [
+    {
+      "name": "bidPrice",
+      "type": "u128",
+      "scale": 8,
+      "expr": "dec(select_one($.bids).price, 8)"
+    }
+  ],
+  "time": {
+    "mode": "fetch",
+    "maxRequestDurationMs": 10000
+  }
+}

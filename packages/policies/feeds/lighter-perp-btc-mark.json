@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "name": "lighter-perp-btc-mark",
+  "feedId": "f054af8d713a5b5caeb6e0d19ee64038d616daf6f866a472a0e1cdb7e1a8b463",
+  "request": {
+    "method": "GET",
+    "url": "https://mainnet.zklighter.elliot.ai/api/v1/orderBookDetails?market_id=1"
+  },
+  "extract": {
+    "idx": "find_index($.order_book_details, .market_id == 1)",
+    "market": "$.order_book_details[idx]"
+  },
+  "output": [
+    {
+      "name": "symbol",
+      "type": "utf8",
+      "maxLen": 16,
+      "expr": "market.symbol"
+    },
+    {
+      "name": "markPrice",
+      "type": "u128",
+      "scale": 8,
+      "expr": "dec(market.mark_price, 8)"
+    }
+  ],
+  "time": {
+    "mode": "fetch",
+    "maxRequestDurationMs": 10000
+  }
+}
