@@ -74,6 +74,6 @@ Use the returned observation. Supply the policy object, three trusted hex PCRs, 
 
 ## Timing and on-chain limits
 
-Earlier c8g.2xlarge worker tests measured a 5.94 s median for the specialized observation and 9.49 s for the generic observation across three samples each. These times exclude the HTTPS request, certificate proofs, verifier work and transfer. See the samples for CPU allocation, proof sizes and browser measurements. [Measurements](provekit/README.md) · [Worker samples](provekit/worker-results.csv)
+On c8g.2xlarge, the integrated warm prove command took 6.46–6.52 s across three runs with a verified caller cache. This includes native verification and response encoding. The test replayed a hardware-signed observation. HTTPS collection and network transfer add to live latency. [Measurements](provekit/README.md) · [Worker samples](provekit/worker-results.csv)
 
 The release provides a native verifier and a browser verifier. Direct Ethereum settlement remains open. Even the smaller binary encoding of the measured specialized proof needed about 29.6 million gas for calldata alone. The service returns base64-encoded ProveKit JSON so the browser can consume it directly. The CLI's optional ABI export only encodes arguments. This release has no EVM verifier for them. [Calldata measurements](provekit/README.md#ethereum-and-post-quantum-security)

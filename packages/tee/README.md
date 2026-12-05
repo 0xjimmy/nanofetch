@@ -39,7 +39,7 @@ The feed ID hashes `"nanofetch:feed-id:v1" || name`. The policy hash covers `"na
 - **CA changes.** Optional `--ca-active-from-ms`, `--ca-retire-at-ms` and `--ca-distrust-from-ms` use Unix milliseconds. The entire fetch must fall inside the trusted interval. Live use also requires the bundle to be trusted now. Retirement and distrust cutoffs are exclusive upper bounds.
 - **Archive use.** `--historical` checks the chain and applicable feed and CA rules at observation time. Supply the cutoff that the consumer currently accepts, including a retroactive compromise date. Archive verification makes no claim of present freshness.
 - **Replay and availability.** For a fresh request, generate 32 random bytes and send the lowercase hex as `challenge`. Pass that same value to the verifier. Consume it atomically if the action is single-use. For a latest-value store, compare the verified source or observation timestamp to the stored value. A host can delay, select or withhold valid observations.
-- **Proof scope.** `evidenceKind: "zk"` returns HTTP 501. The sole deferred TEE feature is the host-side ZK proof of the same authenticated statement. The current verifier authenticates Nitro evidence directly. A future circuit must constrain the document signature, trust root, measurements, payload digest and signed time.
+- **Proof scope.** A parent with a ProveKit release accepts `evidenceKind: "zk"` and a nonzero caller challenge. A parent without a proof release returns HTTP 501 for that request.
 
 ## Run the checks
 

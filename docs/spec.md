@@ -75,7 +75,7 @@ Only the measured fetch path can request an observation document. It validates t
 
 ### 3. Verify the result
 
-The verifier checks the COSE ES384 signature and X.509 chain against its built-in AWS Root-G1. It requires nonzero PCR0, PCR1 and PCR2 that match trusted release measurements. It recomputes the payload digest and verifies the policy, request, CA digest, challenge and output encoding. All three wire fields are mandatory. A request for ZK evidence currently returns HTTP 501. [Wire format and verification commands](../packages/tee/README.md)
+The verifier checks the COSE ES384 signature and X.509 chain against its built-in AWS Root-G1. It requires nonzero PCR0, PCR1 and PCR2 that match trusted release measurements. It recomputes the payload digest and verifies the policy, request, CA digest, challenge and output encoding. All three raw evidence fields are mandatory. A parent with a ProveKit release can also return a fresh observation proof and certificate link proofs. Callers can reuse previously verified links. [Wire format](../packages/tee/README.md) · [Proof verification](../packages/circuits/README.md)
 
 ### CA publication and rotation
 

@@ -2,6 +2,12 @@
 
 A prepared prover can produce a native Spartan/WHIR proof for a NanoFetch observation in under 10 seconds on EC2. Use one feed and leaf key for the smallest host. Use the generic circuit when the same verification key must accept new Nitro leaf keys. It accepted three different leaf keys in the tests. The Nitro parent uses these circuits when a caller requests ZK evidence.
 
+## Integrated prove command on c8g.2xlarge
+
+Three runs of the warm prove command took **6.520, 6.507 and 6.461 seconds**. The test replayed the archived hardware signature at the signed time. The worker ran on seven Graviton cores. The caller already had all four certificate links. Each run made a new proof, checked its public inputs, verified it and encoded the response. The responses were 1,329,972–1,335,772 bytes. These times exclude the upstream HTTPS fetch, HTTP transport and independent consumer verification.
+
+With no prepared or cached links, proving and verifying all four certificates took another 22.02 seconds. Release preparation does this work for the template chain. For the generic fallback test, loading the generic proving key, proving and verifying one observation took 12.06–12.16 seconds. Returning four already stored link proofs added 1.58–1.60 seconds for their checks. The generic test used a new worker process each time. All three test runs verified the full and cached responses and rejected a changed observation proof.
+
 ## Smallest tested host under 10 seconds
 
 **Use c8g.xlarge for the leaf-and-feed profile.** It has four Graviton vCPUs and 8 GiB of memory. The worker used three cores. Its 12 separately verified proofs took **8.601 s median**, ranging from 8.290 to 8.673 s. The test replayed one hardware-signed document. At the Sydney on-demand price of $0.2076/hour, median request plus key copy costs about **$0.50 per 1,000 proofs** at full utilization. A continuously running instance costs $4.98/day before storage or network charges.

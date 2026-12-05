@@ -9,7 +9,7 @@ NanoFetch turns public HTTPS responses into structured observations that an appl
 - **Direct attestation.** A caller checks a Nitro document for each observation. The Go verifier includes AWS Root-G1 and requires the expected measurements.
 - **Fixed price feeds.** The policy package ships 18 BTC definitions across Binance, Lighter and Hyperliquid. Each definition specifies the request, transformation, output schema and time rules.
 - **Disposable AWS demo.** `pnpm --dir packages/tee nitro test` builds the enclave on EC2, tests restart, checks live feeds, and removes the stage. The [TEE guide](packages/tee/README.md#run-the-checks) also gives a local test that does not use AWS.
-- **Planned proving.** The next milestone wraps the direct Nitro evidence in a ZK proof. EVM, Solana and a hosted gateway are future integrations.
+- **ProveKit proofs.** The Nitro host can prove a fresh observation and reuse verified certificate proofs. Verify the result with the native CLI or in a browser. Contract verification remains open. [Proof guide](packages/circuits/README.md)
 
 ## High-level infrastructure map
 
