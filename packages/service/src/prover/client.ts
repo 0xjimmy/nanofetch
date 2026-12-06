@@ -1,13 +1,20 @@
 import type { ObserveFailure, ProverHealth, ProverObserveEnvelope, ProverObserveRequest } from "../types.ts";
+import { ZK_EVIDENCE, ZK_UPSTREAM_TIMEOUT_MS } from "./zk.ts";
 
 export type ProverObserveResult =
-  | { ok: true; envelope: ProverObserveEnvelope; durationMs: number }
+  | { ok: true; envelope: ProverObserveEnvelope; durationMs: number; stages?: { enclaveMs: number; proofMs: number } }
   | { ok: false; httpStatus: number; failure: ObserveFailure; durationMs: number };
+
+export type ProverStageEvent = {
+  name: "fetched";
+  enclaveMs: number;
+};
 
 export interface ProverObserveOptions {
   signal?: AbortSignal;
   timeoutMs?: number;
   health?: ProverHealth;
+  onStage?: (stage: ProverStageEvent) => void | Promise<void>;
 }
 
 export interface ProverClient {
@@ -19,6 +26,7 @@ export interface ProverClient {
 export interface HttpProverClientOptions {
   baseUrl?: string;
   token?: string;
+  access?: { clientId: string; clientSecret: string };
   timeoutMs?: number;
   healthTimeoutMs?: number;
   maxResponseBytes?: number;
@@ -71,14 +79,13 @@ function isObject(value: unknown): value is Record<string, unknown> {
 }
 
 function isEnvelope(value: unknown): value is ProverObserveEnvelope {
-  if (!isObject(value) || typeof value.evidenceKind !== "string" || !value.evidenceKind) return false;
+  if (!isObject(value) || value.evidenceKind !== ZK_EVIDENCE) return false;
   if (value.protocolVersion !== undefined && !Number.isSafeInteger(value.protocolVersion)) return false;
   for (const key of ["canonicalPayload", "attestationDoc", "profileId", "evmCalldata"]) {
     if (value[key] !== undefined && typeof value[key] !== "string") return false;
   }
   const raw = value.rawEvidence;
-  return raw === undefined || (isObject(raw) && ["evidenceKind", "canonicalPayload", "attestationDoc"]
-    .every((key) => raw[key] === undefined || typeof raw[key] === "string"));
+  return isObject(raw) && typeof raw.canonicalPayload === "string" && typeof raw.attestationDoc === "string";
 }
 
 function parseFailure(value: unknown, httpStatus: number): ObserveFailure {
@@ -96,18 +103,12 @@ function parseFailure(value: unknown, httpStatus: number): ObserveFailure {
 }
 
 function parseHealth(value: unknown, httpOk: boolean): ProverHealth {
-  const kinds = new Set(["raw-nitro-v2"]);
-  if (!isObject(value)) return { ok: false, supportedEvidenceKinds: [...kinds] };
+  if (!isObject(value)) return { ok: false, supportedEvidenceKinds: [] };
   const { version, activeJobs, zkEnabled, profileId, supportedEvidenceKinds } = value;
-  if (zkEnabled === true) kinds.add("zk");
-  if (Array.isArray(supportedEvidenceKinds)) {
-    for (const kind of supportedEvidenceKinds) {
-      if (typeof kind === "string" && kind) kinds.add(kind);
-    }
-  }
+  const ready = zkEnabled === true || (Array.isArray(supportedEvidenceKinds) && supportedEvidenceKinds.includes(ZK_EVIDENCE));
   return {
-    ok: httpOk && value.ok === true,
-    supportedEvidenceKinds: [...kinds],
+    ok: httpOk && value.ok === true && ready,
+    supportedEvidenceKinds: ready ? [ZK_EVIDENCE] : [],
     raw: value,
     ...(typeof version === "number" && Number.isSafeInteger(version) ? { version } : {}),
     ...(typeof activeJobs === "number" && Number.isSafeInteger(activeJobs) ? { activeJobs } : {}),
@@ -127,16 +128,26 @@ export class HttpProverClient implements ProverClient {
     this.configured = this.baseUrl.length > 0;
   }
 
-  private async request(path: string, method: "GET" | "POST", signal: AbortSignal, body?: ProverObserveRequest) {
-    const headers = new Headers({ Accept: "application/json" });
+  private async request(
+    path: string,
+    method: "GET" | "POST",
+    signal: AbortSignal,
+    body?: ProverObserveRequest,
+    accept = "application/json",
+  ) {
+    const headers = new Headers({ Accept: accept });
     if (this.options.token) headers.set("Authorization", `Bearer ${this.options.token}`);
+    if (this.options.access) {
+      headers.set("CF-Access-Client-Id", this.options.access.clientId);
+      headers.set("CF-Access-Client-Secret", this.options.access.clientSecret);
+    }
     if (body !== undefined) headers.set("Content-Type", "application/json");
     const fetchImpl = this.options.fetch ?? fetch;
     return fetchImpl(this.baseUrl + path, {
       method,
       headers,
       signal,
-      redirect: "error",
+      redirect: "manual",
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
   }
@@ -163,12 +174,17 @@ export class HttpProverClient implements ProverClient {
       return fail(503, { stage: "prover", code: "prover_not_configured", message: "The prover URL is not configured." });
     }
 
-    const timeout = AbortSignal.timeout(options.timeoutMs ?? this.options.timeoutMs ?? 45000);
+    const timeout = AbortSignal.timeout(options.timeoutMs ?? this.options.timeoutMs ?? ZK_UPSTREAM_TIMEOUT_MS);
     const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
     const maxBytes = this.options.maxResponseBytes ?? DEFAULT_MAX_OBSERVE_BYTES;
     try {
       signal.throwIfAborted();
-      const response = await this.request("/observe", "POST", signal, req);
+      const accept = options.onStage ? "application/x-ndjson, application/json" : "application/json";
+      const response = await this.request("/observe", "POST", signal, req, accept);
+      const contentType = response.headers.get("Content-Type") ?? "";
+      if (response.ok && /^application\/x-ndjson(?:\s*;|$)/i.test(contentType)) {
+        return await this.readNdjsonObserve(response, maxBytes, signal, options.onStage, durationMs, fail);
+      }
       let value: unknown;
       try {
         value = await readBoundedJson(response, maxBytes, signal);
@@ -182,11 +198,102 @@ export class HttpProverClient implements ProverClient {
       if (!isEnvelope(value)) {
         return fail(502, { stage: "prover", code: "invalid_prover_response", message: "The prover returned an invalid evidence envelope." });
       }
-      return { ok: true, envelope: value, durationMs: durationMs() };
+      const elapsed = durationMs();
+      const timing = response.headers.get("Server-Timing") ?? "";
+      const enclave = /(?:^|,) *enclave;dur=(\d+)(?=,|$)/.exec(timing)?.[1];
+      const proof = /(?:^|,) *proof;dur=(\d+)(?=,|$)/.exec(timing)?.[1];
+      const stages = enclave !== undefined && proof !== undefined && Number(enclave) + Number(proof) <= elapsed + 2
+        ? { enclaveMs: Number(enclave), proofMs: Number(proof) } : undefined;
+      return { ok: true, envelope: value, durationMs: elapsed, ...(stages ? { stages } : {}) };
     } catch {
       if (timeout.aborted) return fail(504, { stage: "prover", code: "prover_timeout", message: "The prover request timed out." });
       if (signal.aborted) return fail(499, { stage: "prover", code: "prover_aborted", message: "The prover request was canceled." });
       return fail(502, { stage: "prover", code: "prover_unreachable", message: "The prover could not be reached." });
+    }
+  }
+
+  private async readNdjsonObserve(
+    response: Response,
+    maxBytes: number,
+    signal: AbortSignal,
+    onStage: ProverObserveOptions["onStage"],
+    durationMs: () => number,
+    fail: (httpStatus: number, failure: ObserveFailure) => ProverObserveResult,
+  ): Promise<ProverObserveResult> {
+    if (!response.body) {
+      return fail(502, { stage: "prover", code: "invalid_prover_response", message: "The prover returned an empty stream." });
+    }
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder("utf-8", { fatal: true });
+    let total = 0;
+    let buffer = "";
+    const handleLine = async (line: string): Promise<ProverObserveResult | null> => {
+      const trimmed = line.trim();
+      if (!trimmed) return null;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(trimmed);
+      } catch {
+        return fail(502, { stage: "prover", code: "invalid_prover_response", message: "The prover returned malformed NDJSON." });
+      }
+      if (!isObject(parsed) || typeof parsed.event !== "string") {
+        return fail(502, { stage: "prover", code: "invalid_prover_response", message: "The prover returned an invalid stream event." });
+      }
+      if (parsed.event === "fetched") {
+        if (typeof parsed.enclaveMs === "number" && Number.isSafeInteger(parsed.enclaveMs) && parsed.enclaveMs >= 0) {
+          await onStage?.({ name: "fetched", enclaveMs: parsed.enclaveMs });
+        }
+        return null;
+      }
+      if (parsed.event === "error") {
+        const status = typeof parsed.httpStatus === "number" && Number.isInteger(parsed.httpStatus)
+          && parsed.httpStatus >= 400 && parsed.httpStatus <= 599 ? parsed.httpStatus : 502;
+        return fail(status, parseFailure(parsed.failure ?? parsed, status));
+      }
+      if (parsed.event === "result") {
+        if (!isEnvelope(parsed.envelope)) {
+          return fail(502, { stage: "prover", code: "invalid_prover_response", message: "The prover returned an invalid evidence envelope." });
+        }
+        const elapsed = durationMs();
+        const enclaveMs = parsed.enclaveMs;
+        const proofMs = parsed.proofMs;
+        const stages = typeof enclaveMs === "number" && Number.isSafeInteger(enclaveMs) && enclaveMs >= 0
+          && typeof proofMs === "number" && Number.isSafeInteger(proofMs) && proofMs >= 0
+          && enclaveMs + proofMs <= elapsed + 2
+          ? { enclaveMs, proofMs }
+          : undefined;
+        return { ok: true, envelope: parsed.envelope, durationMs: elapsed, ...(stages ? { stages } : {}) };
+      }
+      return null;
+    };
+
+    try {
+      for (let next = await reader.read(); !next.done; next = await reader.read()) {
+        signal.throwIfAborted();
+        total += next.value.byteLength;
+        if (total > maxBytes) {
+          void reader.cancel().catch(() => {});
+          return fail(502, { stage: "prover", code: "prover_response_too_large", message: "The prover response exceeded the configured size limit." });
+        }
+        buffer += decoder.decode(next.value, { stream: true });
+        for (let idx = buffer.indexOf("\n"); idx !== -1; idx = buffer.indexOf("\n")) {
+          const line = buffer.slice(0, idx);
+          buffer = buffer.slice(idx + 1);
+          const done = await handleLine(line);
+          if (done) {
+            void reader.cancel().catch(() => {});
+            return done;
+          }
+        }
+      }
+      buffer += decoder.decode();
+      if (buffer.trim()) {
+        const done = await handleLine(buffer);
+        if (done) return done;
+      }
+      return fail(502, { stage: "prover", code: "invalid_prover_response", message: "The prover stream ended before returning evidence." });
+    } finally {
+      reader.releaseLock();
     }
   }
 }

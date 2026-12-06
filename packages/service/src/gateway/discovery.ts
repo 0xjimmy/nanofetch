@@ -46,6 +46,10 @@ export function openApiDocument(prices: Record<string, string>) {
           operationId: "observe",
           summary: "Request an observation",
           security: [{ ApiKey: [] }, { Bearer: [] }, {}],
+          parameters: [{
+            ...query("jobId"),
+            description: "Optional job ID. For an API key retry, send the same job ID, key, and body.",
+          }],
           "x-payment-info": { required: true, offers },
           requestBody: body("ObserveRequest"),
           responses: {
@@ -58,6 +62,10 @@ export function openApiDocument(prices: Record<string, string>) {
                 "X-RateLimit-Remaining": header("Remaining API key quota."),
                 "X-RateLimit-Limit": header("Total API key quota."),
               },
+            },
+            "202": {
+              ...json("Authorized job accepted. Poll the job until it completes, then read the archive.", "Accepted"),
+              headers: { "X-NanoFetch-Job-Id": header("Job identifier."), "Retry-After": header("Seconds before the next poll.") },
             },
             "400": paymentError,
             "401": paymentError,
@@ -73,6 +81,8 @@ export function openApiDocument(prices: Record<string, string>) {
             "429": paymentError,
             "501": paymentError,
             "502": paymentError,
+            "503": paymentError,
+            "504": paymentError,
           },
         },
       },
@@ -82,7 +92,7 @@ export function openApiDocument(prices: Record<string, string>) {
       } },
       "/v1/archive": { get: {
         operationId: "listArchive",
-        parameters: [query("feed"), query("evidenceKind"), query("limit", "integer"), query("offset", "integer")],
+        parameters: [query("feed"), query("limit", "integer"), query("offset", "integer")],
         responses: { "200": json("Observation summaries.", "ArchiveList"), "400": json("Invalid query.", "Error") },
       } },
       "/v1/archive/{id}": { get: {
@@ -95,10 +105,14 @@ export function openApiDocument(prices: Record<string, string>) {
       } },
       "/v1/verify": { post: {
         operationId: "verify",
-        summary: "Decode a payload, verify commitments, and optionally verify a Nitro attestation",
-        description: "Decodes the canonical payload and checks commitments; when attestationDoc is supplied, verifies COSE_Sign1 ES384, AWS Nitro P-384 chain, PCRs, and observation time.",
+        summary: "Verify a Barretenberg observation and its Nitro evidence",
+        description: "Checks a complete ZK proof bundle against the caller's policy and challenge.",
         requestBody: body("VerifyRequest"),
-        responses: { "200": json("Payload checks.", "Verification"), "400": json("Invalid payload or policy.", "Verification") },
+        responses: {
+          "200": json("Payload checks.", "Verification"),
+          "400": json("Invalid payload or policy.", "Verification"),
+          "503": json("The native proof verifier is unavailable.", "Verification"),
+        },
       } },
       "/openapi.json": { get: { operationId: "openApi", responses: {
         "200": { description: "This OpenAPI document.", content: { "application/json": { schema: record } } },
@@ -120,7 +134,6 @@ export function openApiDocument(prices: Record<string, string>) {
         ObserveRequest: {
           ...object({
             ...selection,
-            evidenceKind: { type: "string", enum: Object.keys(prices), default: "raw-nitro-v2" },
             challenge: hash, expectedPolicyHash: hash, expectedCaHash: hash, caDate: { type: "string", format: "date" },
           }, []),
           ...feedOrPolicy,
@@ -142,10 +155,9 @@ export function openApiDocument(prices: Record<string, string>) {
         VerifyRequest: {
           ...object({
             ...selection,
-            canonicalPayload: { type: "string", contentEncoding: "base64" },
-            attestationDoc: { type: "string", contentEncoding: "base64" },
+            evidence: record,
             expectedPolicyHash: hash, expectedCaHash: hash, expectedChallenge: hash,
-          }, ["canonicalPayload"]),
+          }, ["evidence", "expectedChallenge"]),
           ...feedOrPolicy,
         },
         Verification: object({
@@ -154,14 +166,15 @@ export function openApiDocument(prices: Record<string, string>) {
         }, ["ok", "checks"]),
         Health: object({
           ok: { type: "boolean" }, service: string, runtime: string, storage: record, prover: record,
-          cacheAdapter: record, measurements: record, pricing,
+          verifier: record, cacheAdapter: record, measurements: record, pricing,
         }),
         Cache: object({ adapter: string, activeEntries: count, entries: array(record) }),
         Job: object({
           jobId: string, authMode: string, status: string, steps: array(record),
           observationId: nullable(string), error: nullable(schema("Error")),
         }),
-        Error: object({ stage: string, code: string, message: string, charged: { type: "boolean" } }, ["code", "message"]),
+        Accepted: object({ jobId: string, status: { const: "accepted" } }),
+        Error: object({ stage: string, code: string, message: string, charged: nullable({ type: "boolean" }) }, ["code", "message"]),
       },
     },
   };
@@ -182,7 +195,9 @@ export function llmsText(prices: Record<string, string>, origin: string): string
     "5. Sign the payment terms. Resend the same body with `Authorization: Payment` or `PAYMENT-SIGNATURE`.",
     "6. Save the evidence and the `Payment-Receipt` or `PAYMENT-RESPONSE` header.",
     "",
-    "The gateway settles only after it decodes and saves the observation. Reuse the same body and paid credential to retrieve a settled result.",
+    "The gateway settles only after it verifies and saves the ZK observation. Reuse the same body and paid credential to retrieve a settled result.",
+    "If the gateway returns HTTP 202, poll `GET /v1/jobs/{jobId}`. When the job completes, read `GET /v1/archive/{observationId}`. Resend the same body and paid credential to retrieve the full receipt.",
+    "For an API key retry, send the same key, body, and `?jobId=job_<uuid>`.",
     "",
     ...Object.entries(prices).map(([kind, amount]) => `- \`${kind}\` costs $${amount} in Base Sepolia USDC.`),
     "",
@@ -198,7 +213,7 @@ export function llmsText(prices: Record<string, string>, origin: string): string
     "- `GET /v1/jobs/{id}` returns the status for an `X-NanoFetch-Job-Id`.",
     "- `GET /v1/archive` lists observations. `GET /v1/archive/{id}` returns the evidence.",
     "- `GET /v1/cache` lists active prover cache entries.",
-    "- `POST /v1/verify` decodes a canonical payload and checks its commitments. Use a Nitro or ZK verifier to authenticate the evidence.",
+    "- `POST /v1/verify` checks the complete ZK proof, Nitro attestation, payload commitments, and expected challenge.",
     "- `GET /openapi.json` returns the route schemas.",
     "",
   ].join("\n");

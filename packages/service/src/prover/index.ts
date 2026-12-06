@@ -1,2 +1,2 @@
-export * from "./cache-adapter.ts";
 export * from "./client.ts";
+export * from "./zk.ts";

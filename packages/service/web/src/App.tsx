@@ -8,7 +8,7 @@ import { ResultInspector } from "./components/ResultInspector.tsx";
 import { StatusStrip } from "./components/StatusStrip.tsx";
 import { Workbench } from "./components/Workbench.tsx";
 import type { ObserveMode, Quota } from "./components/Workbench.tsx";
-import { errorMessage, getArchiveDetail, getCache, getFailure, getHealth, getPolicies, isObservation, isRecord, postObserveRaw } from "./lib/api.ts";
+import { createJobId, errorMessage, getArchiveDetail, getCache, getFailure, getHealth, getPolicies, isObservation, isRecord, postObserveRaw } from "./lib/api.ts";
 import type { RawObserveResponse } from "./lib/api.ts";
 import type { InspectorResult } from "./lib/evidence.ts";
 import { loadSavedPaymentAttempt, storeSavedPaymentAttempt } from "./lib/storage.ts";
@@ -22,12 +22,9 @@ const tabs = [
 ] satisfies ReadonlyArray<{ id: string; label: string }>;
 
 export function App() {
-  const [baseUrl, setBaseUrl] = useState(INITIAL_URL);
-  const [url, setUrl] = useState(INITIAL_URL);
   const [revision, setRevision] = useState(0);
 
   function refresh() {
-    setBaseUrl(url.trim());
     setRevision((value) => value + 1);
   }
 
@@ -39,15 +36,13 @@ export function App() {
         <h1>Verifiable HTTPS Oracle</h1>
         <p className="muted">Make an HTTPS observation, inspect the payment terms, or replay saved evidence.</p>
       </header>
-      <Workspace key={baseUrl} {...{ baseUrl, url, setUrl, revision, refresh }} />
+      <Workspace baseUrl={INITIAL_URL} {...{ revision, refresh }} />
     </main>
   );
 }
 
-function Workspace({ baseUrl, url, setUrl, revision, refresh }: {
+function Workspace({ baseUrl, revision, refresh }: {
   baseUrl: string;
-  url: string;
-  setUrl: (url: string) => void;
   revision: number;
   refresh: () => void;
 }) {
@@ -74,10 +69,31 @@ function Workspace({ baseUrl, url, setUrl, revision, refresh }: {
 
   useEffect(() => {
     let active = true;
-    void getHealth(baseUrl).then(
-      (data) => { if (active) { setHealth(data); setGatewayError(undefined); setLoading(false); } },
-      (error: unknown) => { if (active) { setHealth(undefined); setGatewayError(errorMessage(error)); setLoading(false); } },
-    );
+    let fleet = false;
+    let timer: number | undefined;
+    const controller = new AbortController();
+    async function readStatus() {
+      let interval = 10_000;
+      try {
+        const data = await getHealth(baseUrl, controller.signal);
+        if (!active) return;
+        const phase = data.prover.fleetState;
+        fleet = phase !== undefined;
+        if (phase === "starting" || phase === "stopping") interval = 2_000;
+        setHealth(data);
+        setGatewayError(undefined);
+      } catch (error) {
+        if (!active) return;
+        setHealth(undefined);
+        setGatewayError(errorMessage(error));
+      } finally {
+        if (active) {
+          setLoading(false);
+          if (fleet) timer = window.setTimeout(() => void readStatus(), interval);
+        }
+      }
+    }
+    void readStatus();
     void getPolicies(baseUrl).then(
       (data) => { if (active) { setPolicies(data); setPolicyError(undefined); } },
       (error: unknown) => { if (active) { setPolicies([]); setPolicyError(errorMessage(error)); } },
@@ -86,7 +102,11 @@ function Workspace({ baseUrl, url, setUrl, revision, refresh }: {
       (data) => { if (active) setCacheEntries(data.length); },
       () => { if (active) setCacheEntries(undefined); },
     );
-    return () => { active = false; };
+    return () => {
+      active = false;
+      controller.abort();
+      window.clearTimeout(timer);
+    };
   }, [baseUrl, revision]);
 
   useEffect(() => {
@@ -99,21 +119,39 @@ function Workspace({ baseUrl, url, setUrl, revision, refresh }: {
       return;
     }
     const controller = new AbortController();
-    void getArchiveDetail(baseUrl, record.observationId, controller.signal).then(
-      (observation) => {
+    void (async () => {
+      try {
+        const observation = await getArchiveDetail(baseUrl, record.observationId!, controller.signal);
         if (controller.signal.aborted) return;
-        setCurrent({ source: "archive", observation, request });
+        // For settled paid jobs in fleet mode, replay the saved credential once to obtain wire receipt headers.
+        if (observation.receipt?.status === "settled" && lastAttempt) {
+          try {
+            const { replayPaymentAttempt } = await import("./lib/wallet.ts");
+            const replayed = await replayPaymentAttempt(lastAttempt);
+            if (!controller.signal.aborted && replayed.status >= 200 && replayed.status < 300 && isObservation(replayed.body)) {
+              setLastAttempt(undefined);
+              storeSavedPaymentAttempt(undefined);
+              setCurrent({ source: "live", observation: replayed.body, request: request ?? lastAttempt.body, headers: replayed.headers });
+              setRun({ kind: "completed", jobId: record.jobId, steps: record.steps });
+              void getCache(baseUrl).then((data) => setCacheEntries(data.length), () => {});
+              return;
+            }
+          } catch {
+            // Keep lastAttempt saved so the user can manually replay for the wire receipt headers.
+          }
+        }
+        setCurrent({ source: "queued", observation, request });
         setRun({ kind: "completed", jobId: record.jobId, steps: record.steps });
-      },
-      (error: unknown) => {
+        void getCache(baseUrl).then((data) => setCacheEntries(data.length), () => {});
+      } catch (error: unknown) {
         if (controller.signal.aborted) return;
         setRun({ kind: "failed", jobId: record.jobId, failure: {
           stage: "archive", code: "archive_read_failed", message: errorMessage(error), charged: null,
         } });
-      },
-    );
+      }
+    })();
     return () => controller.abort();
-  }, [baseUrl, job?.job, request, run]);
+  }, [baseUrl, job?.job, lastAttempt, request, run]);
 
   function selectArchive(observation: ObservationDetail) {
     setArchived({ source: "archive", observation, request: observation.observationId === current?.observation.observationId ? current.request : undefined });
@@ -141,7 +179,7 @@ function Workspace({ baseUrl, url, setUrl, revision, refresh }: {
       return;
     }
     if (response.status >= 200 && response.status < 300 && isObservation(response.body)) {
-      if (mode === "wallet" || mode === "replay") saveAttempt(undefined);
+      if (mode === "mpp" || mode === "x402" || mode === "replay") saveAttempt(undefined);
       setCurrent({ source: "live", observation: response.body, request: body, headers: response.headers });
       setRun({ kind: "completed", jobId: response.body.jobId, steps: response.body.steps });
       void getCache(baseUrl).then((data) => setCacheEntries(data.length), () => {});
@@ -150,21 +188,22 @@ function Workspace({ baseUrl, url, setUrl, revision, refresh }: {
     const failure = response.status >= 200 && response.status < 300
       ? { stage: "gateway", code: "invalid_response", message: "The response did not include an observation or job ID.", charged: null }
       : getFailure(response.status, response.body);
-    if ((mode === "wallet" || mode === "replay") && failure.charged === false) saveAttempt(undefined);
+    if ((mode === "mpp" || mode === "x402" || mode === "replay") && failure.charged === false) saveAttempt(undefined);
     setRun({ kind: "failed", jobId: responseId, status: response.status, failure });
   }
 
   async function observe(mode: ObserveMode, body: ObserveGatewayRequest, key: string, maxAmount: string) {
     if (busy) return;
-    const proposedId = `job_${crypto.randomUUID()}`;
+    const proposedId = createJobId();
+    const wallet = mode === "mpp" || mode === "x402";
     let submitted = mode === "key";
     setRequest(body);
     setRun({ kind: "running", jobId: mode === "key" ? proposedId : undefined,
-      message: mode === "wallet" ? "Confirm access in your wallet." : "Requesting payment terms." });
+      message: wallet ? "Confirm access in your wallet." : "Requesting payment terms." });
     try {
-      const response = mode === "wallet"
+      const response = wallet
         ? await (await import("./lib/wallet.ts")).payAndObserve({
-          baseUrl, body, maxAmount, requestId: proposedId,
+          baseUrl, body, maxAmount, requestId: proposedId, protocol: mode,
           onAttempt: (attempt) => {
             submitted = true;
             saveAttempt(attempt);
@@ -175,10 +214,10 @@ function Workspace({ baseUrl, url, setUrl, revision, refresh }: {
       handleObserveResponse(mode, body, response);
     } catch (error) {
       setRun({ kind: "failed", failure: {
-        stage: mode === "wallet" && !submitted ? "wallet" : "network",
-        code: mode === "wallet" && !submitted ? "wallet_request_failed" : "request_failed",
+        stage: wallet && !submitted ? "wallet" : "network",
+        code: wallet && !submitted ? "wallet_request_failed" : "request_failed",
         message: errorMessage(error),
-        charged: mode === "wallet" && submitted ? null : false,
+        charged: wallet && submitted ? null : false,
       } });
     }
   }
@@ -205,7 +244,7 @@ function Workspace({ baseUrl, url, setUrl, revision, refresh }: {
 
   return (
     <>
-      <StatusStrip {...{ url, health, loading, cacheEntries }} onUrlChange={setUrl} onRefresh={refreshGateway} error={gatewayError} />
+      <StatusStrip {...{ health, loading, cacheEntries }} onRefresh={refreshGateway} error={gatewayError} />
       <nav className="navigation" aria-label="Console views">
         {tabs.map(({ id, label }) => <button key={id} type="button"
           aria-current={tab === id ? "page" : undefined} onClick={() => setTab(id)}>{label}</button>)}
@@ -219,12 +258,12 @@ function Workspace({ baseUrl, url, setUrl, revision, refresh }: {
             onReplay={() => void replayAttempt()}
             onDismissReplay={() => saveAttempt(undefined)}
           />
-          <ResultInspector result={current} {...{ baseUrl, health, policies }} />
+          <ResultInspector result={current} {...{ health, policies }} />
         </div>
       </div>
       {tab === "archive" && <div className="console-grid archive-grid">
         <ArchivePanel {...{ baseUrl, policies }} selectedId={archived?.observation.observationId} onSelect={selectArchive} />
-        <ResultInspector result={archived} {...{ baseUrl, health, policies }} />
+        <ResultInspector result={archived} {...{ health, policies }} />
       </div>}
       {tab === "discovery" && <DiscoveryPanel baseUrl={baseUrl} />}
       <footer className="footer"><span>NanoFetch</span><span>HTTPS observation console</span></footer>

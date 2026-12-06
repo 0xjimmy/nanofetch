@@ -5,12 +5,15 @@ import type { GatewayFailure, RawObserveResponse } from "../lib/api.ts";
 import { Badge, CodeBlock } from "./Shared.tsx";
 
 const stages: ReadonlyArray<{ name: JobStepName; label: string }> = [
-  { name: "auth_checked", label: "Auth / 402 Pre-Verify" },
-  { name: "cache_checked", label: "Sub-Proof Cache" },
-  { name: "prover_dispatched", label: "EC2 Parent RPC" },
-  { name: "enclave_observed", label: "Nitro Enclave TLS" },
-  { name: "archived_r2", label: "R2 / D1 Archive" },
-  { name: "payment_settled", label: "Payment Settled" },
+  { name: "auth_checked", label: "Authorize request" },
+  { name: "fleet_ready", label: "Wait for Nitro" },
+  { name: "cache_checked", label: "Look up cached proofs" },
+  { name: "prover_dispatched", label: "Wait for EC2 proof" },
+  { name: "nitro_fetched", label: "Fetch and attest" },
+  { name: "proof_generated", label: "Generate ZK proof" },
+  { name: "enclave_observed", label: "Verify ZK evidence" },
+  { name: "archived_r2", label: "Archive verified observation" },
+  { name: "payment_settled", label: "Settle payment or use quota" },
 ];
 
 const tones = {
@@ -62,7 +65,7 @@ export function useJob(baseUrl: string, jobId: string | undefined, live: boolean
           }));
         }
       }
-      if (again) timer = window.setTimeout(() => void poll(id), 900);
+      if (again) timer = window.setTimeout(() => void poll(id), 400);
     }
 
     void poll(jobId);
@@ -113,6 +116,15 @@ export function PipelineSteps({
   onDismissReplay?: () => void;
 }) {
   const steps = run.kind === "completed" && run.steps.length ? run.steps : job?.job?.steps;
+  const parentBreakdownSkipped = steps?.some(
+    (step) => step.name === "proof_generated" && step.status === "skipped",
+  ) === true;
+  const showParentBreakdown = !parentBreakdownSkipped;
+  const visibleStages = stages.filter(({ name }) => {
+    if (name === "prover_dispatched") return !showParentBreakdown;
+    if (name === "nitro_fetched" || name === "proof_generated") return showParentBreakdown;
+    return name !== "fleet_ready" || steps?.some((step) => step.name === name && step.status !== "skipped");
+  });
   const active = run.kind === "running" || run.kind === "waiting";
   const jobId = "jobId" in run ? run.jobId : undefined;
   const status = active ? "Running" : run.kind === "completed" ? "Complete"
@@ -138,7 +150,7 @@ export function PipelineSteps({
         {run.kind === "challenge" && "The gateway returned payment terms. No payment was sent."}
       </div>
       <ol className="pipeline-steps">
-        {stages.map(({ name, label }, index) => {
+        {visibleStages.map(({ name, label }, index) => {
           const step = steps?.find((item) => item.name === name);
           const status = step?.status ?? (index === 0 && active ? "running" : index === 0 && run.kind === "challenge" ? "ok" : "pending");
           return (
@@ -149,7 +161,8 @@ export function PipelineSteps({
                 {step?.detail && <p className="muted">{step.detail}</p>}
               </div>
               <Badge tone={tones[status]}>{status}</Badge>
-              <span className="step-duration">{step?.durationMs === undefined ? "—" : `${step.durationMs} ms`}</span>
+              <span className="step-duration">{step?.durationMs === undefined ? "—" : step.durationMs >= 1_000
+                ? `${(step.durationMs / 1_000).toFixed(2)} s` : `${step.durationMs} ms`}</span>
             </li>
           );
         })}

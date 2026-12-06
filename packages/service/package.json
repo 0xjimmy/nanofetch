@@ -9,14 +9,17 @@
     "dev": "node src/dev.ts",
     "dev:web": "vite --config web/vite.config.ts",
     "build:web": "vite build --config web/vite.config.ts",
-    "build:worker": "esbuild src/worker.ts --bundle --format=esm --platform=neutral --conditions=workerd,worker,browser --external:sst --external:node:util --external:@modelcontextprotocol/sdk/types.js --outfile=.tmp/worker.mjs",
+    "build:worker": "esbuild src/worker.ts --bundle --format=esm --platform=neutral --conditions=workerd,worker,browser --external:sst --external:cloudflare:workers --external:node:util --external:@modelcontextprotocol/sdk/types.js --outfile=.tmp/worker.mjs",
     "test": "vitest run",
+    "test:zk:e2e": "bash scripts/test-zk-e2e.sh",
+    "test:zk:fleet": "bash scripts/test-fleet-e2e.sh",
     "check": "pnpm verify:catalog && tsc --noEmit && tsc -p web/tsconfig.json --noEmit && pnpm test && pnpm build:worker && pnpm build:web",
     "sst:install": "sst install",
     "check:infra": "tsc -p tsconfig.infra.json --noEmit",
     "db:migrate:local": "wrangler d1 migrations apply nanofetch-service --local"
   },
   "dependencies": {
+    "@aztec-foundation/bb.js": "6.0.0",
     "hono": "^4.13.23",
     "mppx": "^0.22.7",
     "viem": "^2.58.10"

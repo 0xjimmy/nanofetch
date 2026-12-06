@@ -1,4 +1,4 @@
-import { Mppx } from "mppx/client/core";
+import { Mppx, Transport } from "mppx/client/core";
 import { evm } from "mppx/evm/client";
 import { createWalletClient, custom, defineChain, isAddress, isHex, parseUnits, toFunctionSelector } from "viem";
 import type { EIP1193Provider } from "viem";
@@ -32,12 +32,14 @@ export async function payAndObserve({
   baseUrl,
   body,
   maxAmount,
+  protocol,
   requestId,
   onAttempt,
 }: {
   baseUrl: string;
   body: ObserveGatewayRequest;
   maxAmount: string;
+  protocol: "mpp" | "x402";
   requestId: string;
   onAttempt: (attempt: SavedPaymentAttempt) => void;
 }) {
@@ -90,7 +92,17 @@ export async function payAndObserve({
     signTransaction: () => Promise.reject(new Error("This payment uses a typed signature, not a wallet transaction.")),
   });
 
+  const transport = Transport.http();
   const client = Mppx.create({
+    transport: {
+      ...transport,
+      getChallenges(response, request) {
+        const headers = new Headers(response.headers);
+        headers.delete(protocol === "mpp" ? "PAYMENT-REQUIRED" : "WWW-Authenticate");
+        // Both protocols publish their offers as HTTP headers. Keep only the selected offer.
+        return transport.getChallenges(new Response(null, { status: response.status, headers }), request);
+      },
+    },
     methods: [evm.charge({
       account,
       maxAmount,

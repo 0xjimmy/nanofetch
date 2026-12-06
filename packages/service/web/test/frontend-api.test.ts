@@ -1,12 +1,11 @@
-import { readFileSync } from "node:fs";
 import { privateKeyToAccount } from "viem/accounts";
 import { afterEach, expect, it, vi } from "vitest";
 import { createApp } from "../../src/gateway/index.ts";
 import { createPaymentGate } from "../../src/payments/index.ts";
 import { sha256Hex } from "../../src/protocol/index.ts";
-import { NoopProverCache } from "../../src/prover/index.ts";
+import { testProofs, zkFixture as fixture } from "../../test/bb-fixture.ts";
 import { MemoryStore } from "../../src/store/index.ts";
-import type { ProverObserveEnvelope } from "../../src/types.ts";
+import type { ProverObserveResult } from "../../src/prover/index.ts";
 import * as api from "../src/lib/api.ts";
 import { archivedCommitments, archivedStartedAtMs } from "../src/lib/evidence.ts";
 import { DEFAULT_VERIFIER_SELECTORS, payAndObserve, replayPaymentAttempt, submitCalldata } from "../src/lib/wallet.ts";
@@ -16,14 +15,9 @@ const gateway = "https://nanofetch.example";
 const apiKey = "nf_demo_local_key";
 const body = {
   feed: "hyperliquid-perp-btc-mark",
-  evidenceKind: "raw-nitro-v2",
   challenge: "39c13fc2ccace33f86ce3d808dc8756cfb34ba032ea368cca32f403d1351308d",
 };
 const account = privateKeyToAccount("0x0000000000000000000000000000000000000000000000000000000000000001");
-const fixture: ProverObserveEnvelope = JSON.parse(readFileSync(
-  new URL("../../../tee/verify/testdata/nitro-v2.json", import.meta.url), "utf8",
-));
-
 async function setup() {
   const store = new MemoryStore();
   await store.seedApiKey({
@@ -33,17 +27,12 @@ async function setup() {
   const settle = vi.fn(async (_payload: unknown, requirements: { network: string }) => ({
     success: true, network: requirements.network, transaction: "0x" + "f".repeat(64),
   }));
-  const observe = vi.fn(async (request: { evidenceKind?: string }) => request.evidenceKind === "raw-nitro-v2"
-    ? { ok: true as const, envelope: fixture, durationMs: 0 }
-    : {
-      ok: false as const, httpStatus: 501, durationMs: 0,
-      failure: { stage: "prover", code: "unsupported_evidence", message: "ZK is disabled." },
-    });
+  const observe = vi.fn<() => Promise<ProverObserveResult>>(async () => ({ ok: true, envelope: fixture, durationMs: 0 }));
   const app = createApp({
-    store, runtime: "node-dev", cacheAdapter: new NoopProverCache(), nowMs: () => 1796434290500,
+    store, runtime: "node-dev", proofs: testProofs(), nowMs: () => 1796434290500,
     prover: {
       configured: true, observe,
-      async health() { return { ok: true, supportedEvidenceKinds: ["raw-nitro-v2"] }; },
+      async health() { return { ok: true, supportedEvidenceKinds: ["zk-nitro-v2"] }; },
     },
     paymentGate: createPaymentGate({
       realm: "nanofetch.example", recipient: "0x0000000000000000000000000000000000000002",
@@ -57,6 +46,11 @@ async function setup() {
 
 afterEach(() => vi.unstubAllGlobals());
 
+it("creates a v4 job ID when randomUUID is not available", () => {
+  vi.stubGlobal("crypto", { getRandomValues: crypto.getRandomValues.bind(crypto) });
+  expect(api.createJobId()).toMatch(/^job_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+});
+
 it("reads discovery and unpaid payment terms without calling the prover", async () => {
   const { observe, settle } = await setup();
   expect((await api.getHealth(gateway)).prover.reachable).toBe(true);
@@ -68,10 +62,10 @@ it("reads discovery and unpaid payment terms without calling the prover", async 
   const unpaid = await api.postObserveRaw(gateway, body);
   expect(unpaid.status).toBe(402);
   expect(api.parsePaymentAuthenticate(unpaid.headers["WWW-Authenticate"] ?? "")).toMatchObject([
-    { request: { amount: "1000" } },
+    { request: { amount: "10000" } },
   ]);
   expect(api.decodeBase64Json(unpaid.headers["PAYMENT-REQUIRED"] ?? "")).toMatchObject({
-    accepts: [{ network: "eip155:84532", amount: "1000" }],
+    accepts: [{ network: "eip155:84532", amount: "10000" }],
   });
   expect(observe).not.toHaveBeenCalled();
   expect(settle).not.toHaveBeenCalled();
@@ -85,24 +79,31 @@ it("tracks the API key quota, reads the job, and verifies the archived payload",
   if (!api.isObservation(live.body)) throw new Error("Missing observation.");
   const job = await api.getJob(gateway, live.body.jobId);
   expect(job.status).toBe("completed");
-  expect(job.steps).toHaveLength(6);
+  expect(job.steps).toEqual(expect.arrayContaining([
+    expect.objectContaining({ name: "prover_dispatched", status: "ok" }),
+    expect.objectContaining({ name: "enclave_observed", status: "ok" }),
+  ]));
   expect(await api.getArchive(gateway)).toHaveLength(1);
 
+  expect(api.createChallenge()).toMatch(/^[0-9a-f]{64}$/);
+  expect(api.createChallenge()).not.toBe("0".repeat(64));
+  expect(api.createChallenge()).not.toBe(api.createChallenge());
+
   const saved = await api.getArchiveDetail(gateway, live.body.observationId);
-  const canonicalPayload = saved.evidence.canonicalPayload;
+  const canonicalPayload = saved.evidence.rawEvidence?.canonicalPayload;
   if (!canonicalPayload) throw new Error("Missing canonical payload.");
   expect(archivedCommitments(canonicalPayload)).toEqual({
     observationDigest: live.body.commitments.observationDigest, challenge: body.challenge,
   });
   expect(archivedStartedAtMs(canonicalPayload)).toBe(1796434289838);
-  const checked = await api.postVerify(gateway, { feed: body.feed, canonicalPayload, expectedChallenge: body.challenge });
+  const checked = await api.postVerify(gateway, { feed: body.feed, evidence: saved.evidence, expectedChallenge: body.challenge });
   expect(checked.ok).toBe(true);
   expect(checked.checks.map((check) => check.ok)).not.toContain(false);
   expect(observe).toHaveBeenCalledTimes(1);
 });
 
-it("signs a wallet payment on Base Sepolia and does not settle a failed ZK request", async () => {
-  const { settle } = await setup();
+it.each(["mpp", "x402"] as const)("signs %s and does not settle a failed ZK request", async (protocol) => {
+  const { settle, observe } = await setup();
   let chainId = "0x1";
   const request = vi.fn(async ({ method, params }: { method: string; params?: unknown[] }) => {
     switch (method) {
@@ -118,11 +119,11 @@ it("signs a wallet payment on Base Sepolia and does not settle a failed ZK reque
   const onAttempt = vi.fn((attempt: SavedPaymentAttempt) => { savedAttempt = attempt; });
   const proposedJobId = `job_${crypto.randomUUID()}`;
   const paid = await payAndObserve({
-    baseUrl: gateway, body, maxAmount: "0.001", requestId: proposedJobId, onAttempt,
+    baseUrl: gateway, body, protocol, maxAmount: "0.01", requestId: proposedJobId, onAttempt,
   });
   expect(paid.status, JSON.stringify(paid.body)).toBe(200);
   expect(paid.headers["X-NanoFetch-Job-Id"]).toBe(proposedJobId);
-  expect(paid.body).toMatchObject({ jobId: proposedJobId });
+  expect(paid.body).toMatchObject({ jobId: proposedJobId, receipt: { protocol } });
   expect(paid.headers["Payment-Receipt"] || paid.headers["PAYMENT-RESPONSE"]).toBeTruthy();
   expect(chainId).toBe("0x14a34");
   expect(onAttempt).toHaveBeenCalledTimes(1);
@@ -135,19 +136,22 @@ it("signs a wallet payment on Base Sepolia and does not settle a failed ZK reque
   expect(replayed.body).toMatchObject({ cachedPurchase: true });
   expect(settle).toHaveBeenCalledTimes(1);
 
+  observe.mockResolvedValueOnce({ ok: false, httpStatus: 502, durationMs: 0,
+    failure: { stage: "proof", code: "prove_failed", message: "Proof failed." } });
   const zk = await payAndObserve({
-    baseUrl: gateway, body: { ...body, evidenceKind: "zk" },
+    baseUrl: gateway, body, protocol,
     maxAmount: "0.01", requestId: `job_${crypto.randomUUID()}`, onAttempt,
   });
-  expect(zk.status, JSON.stringify(zk.body)).toBe(501);
+  expect(zk.status, JSON.stringify(zk.body)).toBe(502);
   expect(api.getFailure(zk.status, zk.body).charged).toBe(false);
   expect(settle).toHaveBeenCalledTimes(1);
 
   // Wallet intent pinning rejects mismatched verifyingContract and unpinned calldata submission.
   const wrongUsd = await payAndObserve({
-    baseUrl: gateway, body, maxAmount: "0.0001", requestId: `job_${crypto.randomUUID()}`, onAttempt,
+    baseUrl: gateway, body, protocol, maxAmount: "0.0001", requestId: `job_${crypto.randomUUID()}`, onAttempt,
   }).then(() => "ok", (err: Error) => err.message);
-  expect(wrongUsd).toMatch(/maxAmount|Exceeds|amount/i);
+  expect(wrongUsd).toMatch(/maxAmount|Exceeds|amount|No method found/i);
+  expect(settle).toHaveBeenCalledTimes(1);
   await expect(submitCalldata({
     chainId: 84532, verifierAddress: "0x0000000000000000000000000000000000000003",
     trustedVerifierAddress: "0x0000000000000000000000000000000000000004", trustedChainId: 1,

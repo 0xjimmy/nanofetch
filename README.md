@@ -2,18 +2,18 @@
 
 **A trust-minimized oracle framework for public HTTPS APIs.**
 
-NanoFetch turns public HTTPS responses into structured observations that an application can verify off-chain. An AWS Nitro enclave authenticates the origin, runs a fixed policy and obtains a Nitro signature over the result. The consumer pins the image measurements, policy and HTTPS CA digest. Any operator can run that image. A compromised host can withhold the data. The upstream remains responsible for its accuracy.
+NanoFetch turns public HTTPS responses into structured observations that an application can verify off-chain. An AWS Nitro enclave authenticates the origin, runs a fixed policy, and obtains a Nitro signature over the result. The EC2 parent generates Barretenberg proofs. The consumer pins the image measurements, policy, HTTPS CA digest, and verification keys. The upstream remains responsible for the accuracy of its data.
 
 ## Features
 
-- **Direct attestation.** A caller checks a Nitro document for each observation. The Go verifier includes AWS Root-G1 and requires the expected measurements.
+- **Verified observations.** Each result includes a Barretenberg observation proof and its Nitro certificate-link proofs. The verifier checks the proofs and the signed Nitro document.
 - **Fixed price feeds.** The policy package ships 18 BTC definitions across Binance, Lighter and Hyperliquid. Each definition specifies the request, transformation, output schema and time rules.
-- **Disposable AWS demo.** `pnpm --dir packages/tee nitro test` builds the enclave on EC2, tests restart, checks live feeds, and removes the stage. The [TEE guide](packages/tee/README.md#run-the-checks) also gives a local test that does not use AWS.
-- **Optional Nitro proofs.** A configured parent returns Barretenberg proofs with the original Nitro evidence. The native verifier checks both. [Proof setup and limits](packages/circuits/README.md)
+- **Disposable AWS demo.** `pnpm --dir packages/tee nitro test-zk` tests cold and cached proofs on a live EC2 stage, then removes it. [TEE guide](packages/tee/README.md#run-the-checks)
+- **Hosted proof gateway.** The service caches verified certificate proofs and supports API key, x402, and MPP access. Each request still generates a fresh observation proof. [Gateway setup](packages/service/README.md)
 
 ## High-level infrastructure map
 
-The current Go verifier runs off-chain. The diagram also shows the planned gateway and contract integrations.
+The gateway and native verifier run off-chain. Contract integrations are planned.
 
 ```mermaid
 flowchart TD
@@ -108,8 +108,8 @@ Package paths marked **TODO** link to their design in the specification.
 | --- | --- | --- |
 | Generate and verify fixed price policies and fetch HTTPS CA roots | [packages/policies/](packages/policies/) | Done (Stage 0) |
 | Fetch and attest an observation in Go | [packages/tee/](packages/tee/) | Done (Stage 1 Verified on AWS Nitro) |
-| Prove direct Nitro observations in ZK | [packages/circuits/](packages/circuits/) | Opt-in Barretenberg backend |
-| Verify an observation | [Native verifier](packages/circuits/), [Gateway](packages/service/), [Contract design](docs/spec.md#3-verify-the-result) | The native verifier checks Barretenberg proofs and raw Nitro evidence. The gateway checks raw Nitro evidence only. On-chain integration is pending. |
+| Prove direct Nitro observations in ZK | [packages/circuits/](packages/circuits/) | Barretenberg on the EC2 parent |
+| Verify an observation | [Native verifier](packages/circuits/), [Gateway](packages/service/), [Contract design](docs/spec.md#3-verify-the-result) | The gateway uses the native verifier to check the proofs and Nitro evidence. On-chain integration is pending. |
 | Deploy the Nitro demo on EC2 | [TEE lifecycle](packages/tee/scripts/aws.sh), [SST config](packages/tee/sst.config.ts) | Done |
 | Run a hosted proof gateway | [packages/service/](packages/service/), [SST config](packages/service/sst.config.ts) | Done (Cloudflare Worker, D1, R2, Demo UI) |
 

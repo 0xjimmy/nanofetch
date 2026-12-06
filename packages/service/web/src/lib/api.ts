@@ -58,6 +58,7 @@ function isPolicy(value: unknown): value is PolicyCatalogEntry {
 function isHealth(value: unknown): value is ServiceHealthResponse {
   return isRecord(value) && value.service === "nanofetch-service" && typeof value.ok === "boolean"
     && isRecord(value.storage) && isRecord(value.prover) && isRecord(value.cacheAdapter)
+    && (value.verifier === undefined || isRecord(value.verifier))
     && Array.isArray(value.prover.supportedEvidenceKinds) && isRecord(value.measurements)
     && isRecord(value.pricing);
 }
@@ -85,6 +86,24 @@ export function isObservation(value: unknown): value is ObserveGatewayResponse {
     && isRecord(value.header) && typeof value.header.startedAtMs === "number"
     && isRecord(value.evidence) && isRecord(value.commitments)
     && isRecord(value.decoded) && isRecord(value.formatted) && Array.isArray(value.steps);
+}
+
+export function createJobId(): string {
+  // Unlike randomUUID, getRandomValues also works over HTTP on a LAN.
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  const view = new DataView(bytes.buffer);
+  view.setUint8(6, (view.getUint8(6) & 0x0f) | 0x40);
+  view.setUint8(8, (view.getUint8(8) & 0x3f) | 0x80);
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return `job_${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+export function createChallenge(): string {
+  const bytes = new Uint8Array(32);
+  do {
+    crypto.getRandomValues(bytes);
+  } while (bytes.every((byte) => byte === 0));
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 export function gatewayUrl(baseUrl: string, path: string) {
@@ -152,8 +171,8 @@ function list<T>(body: unknown, keys: string[], validate: Reader<T>, resource: s
   return read(values, (value): value is T[] => Array.isArray(value) && value.every(validate), resource);
 }
 
-export async function getHealth(baseUrl: string) {
-  return read(await request(baseUrl, "/v1/health"), isHealth, "health");
+export async function getHealth(baseUrl: string, signal?: AbortSignal) {
+  return read(await request(baseUrl, "/v1/health", { signal }), isHealth, "health");
 }
 
 export async function getPolicies(baseUrl: string) {

@@ -10,6 +10,7 @@ import type {
 
 export type InspectorResult =
   | { source: "live"; observation: ObserveGatewayResponse; request: ObserveGatewayRequest; headers: Record<string, string> }
+  | { source: "queued"; observation: ObservationDetail; request?: ObserveGatewayRequest }
   | { source: "archive"; observation: ObservationDetail; request?: ObserveGatewayRequest };
 
 export function canonicalPayload(evidence: ProverObserveEnvelope) {

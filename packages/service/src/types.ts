@@ -124,6 +124,7 @@ export interface ProverObserveRequest {
   caDate?: string;
   expectedCaHash?: string;
   challenge?: string;
+  knownChainStates?: string[];
   [key: string]: unknown;
 }
 
@@ -145,8 +146,11 @@ export interface ProverObserveEnvelope {
 
 export type JobStepName =
   | "auth_checked"
+  | "fleet_ready"
   | "cache_checked"
   | "prover_dispatched"
+  | "nitro_fetched"
+  | "proof_generated"
   | "enclave_observed"
   | "archived_r2"
   | "payment_settled";
@@ -172,7 +176,7 @@ export interface JobRecord {
   status: "running" | "completed" | "failed";
   steps: JobStep[];
   observationId: string | null;
-  error: (ObserveFailure & { charged?: boolean }) | null;
+  error: (ObserveFailure & { charged?: boolean | null }) | null;
   createdAtMs: number;
   updatedAtMs: number;
 }
@@ -225,7 +229,7 @@ export interface PurchaseRecord {
   txHash: string | null;
   receipt: PaymentReceiptSummary | null;
   observationId: string | null;
-  status: "pending" | "settled" | "failed";
+  status: "reserved" | "pending" | "settled" | "failed";
   createdAtMs: number;
 }
 
@@ -256,6 +260,7 @@ export interface ServiceHealthResponse {
     r2Ready: boolean;
   };
   prover: {
+    fleetState?: "unknown" | "stopped" | "starting" | "ready" | "stopping";
     configured: boolean;
     reachable: boolean;
     version?: number;
@@ -263,6 +268,10 @@ export interface ServiceHealthResponse {
     zkEnabled?: boolean;
     profileId?: string;
     supportedEvidenceKinds: string[];
+    error?: string;
+  };
+  verifier: {
+    reachable: boolean;
     error?: string;
   };
   cacheAdapter: {
@@ -342,11 +351,10 @@ export interface VerifyCheck {
 export interface VerifyRequest {
   feed?: string;
   policy?: FeedPolicy;
-  canonicalPayload: string;
-  attestationDoc?: string;
+  evidence: ProverObserveEnvelope;
   expectedPolicyHash?: string;
   expectedCaHash?: string;
-  expectedChallenge?: string;
+  expectedChallenge: string;
 }
 
 export interface VerifyResponse {

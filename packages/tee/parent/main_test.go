@@ -45,13 +45,13 @@ func TestValidateProofArtifacts(t *testing.T) {
 	}
 }
 
-func TestZKIsDisabledWithoutProofRelease(t *testing.T) {
-	for _, kind := range []string{"zk", "zk-nitro-v2"} {
-		req := httptest.NewRequest(http.MethodPost, "/observe", strings.NewReader(`{"evidenceKind":"`+kind+`"}`))
+func TestObserveRequiresAProofRelease(t *testing.T) {
+	for _, body := range []string{`{}`, `{"evidenceKind":"zk"}`, `{"evidenceKind":"zk-nitro-v2"}`} {
+		req := httptest.NewRequest(http.MethodPost, "/observe", strings.NewReader(body))
 		rec := httptest.NewRecorder()
 		(&parentServer{}).handleObserve(rec, req)
-		if rec.Code != http.StatusNotImplemented || !strings.Contains(rec.Body.String(), `"code":"unsupported_evidence"`) {
-			t.Fatalf("%s: status=%d body=%s", kind, rec.Code, rec.Body.String())
+		if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), `"code":"proof_release_unavailable"`) {
+			t.Fatalf("%s: status=%d body=%s", body, rec.Code, rec.Body.String())
 		}
 	}
 }
@@ -73,7 +73,10 @@ func TestObserveZKRequestValidation(t *testing.T) {
 		{"zero_challenge", `{"feed":"hyperliquid-perp-btc-mark","evidenceKind":"zk","challenge":"` + zeroChal + `"}`, http.StatusBadRequest},
 		{"bad_known_state", `{"feed":"hyperliquid-perp-btc-mark","evidenceKind":"zk","challenge":"` + validChal + `","knownChainStates":["not-hex"]}`, http.StatusBadRequest},
 		{"both_ca_date_and_pem", `{"feed":"hyperliquid-perp-btc-mark","evidenceKind":"zk-nitro-v2","challenge":"` + validChal + `","caDate":"2026-12-03","caPem":"pem"}`, http.StatusBadRequest},
-		{"unknown_evidence_kind", `{"feed":"hyperliquid-perp-btc-mark","evidenceKind":"unknown"}`, http.StatusNotImplemented},
+		{"both_feed_and_policy", `{"feed":"a","policy":{},"challenge":"` + validChal + `"}`, http.StatusBadRequest},
+		{"bad_feed_name", `{"feed":"../../binance-spot-btcusdt-last","challenge":"` + validChal + `"}`, http.StatusBadRequest},
+		{"unknown_evidence_kind", `{"feed":"hyperliquid-perp-btc-mark","evidenceKind":"unknown"}`, http.StatusBadRequest},
+		{"raw_evidence_kind", `{"feed":"hyperliquid-perp-btc-mark","evidenceKind":"raw-nitro-v2"}`, http.StatusBadRequest},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -84,5 +87,26 @@ func TestObserveZKRequestValidation(t *testing.T) {
 				t.Fatalf("status=%d, want %d (body=%s)", rec.Code, tc.want, rec.Body.String())
 			}
 		})
+	}
+}
+
+func TestAcceptsNDJSON(t *testing.T) {
+	for _, tc := range []struct {
+		accept string
+		want   bool
+	}{
+		{"", false},
+		{"application/json", false},
+		{"application/x-ndjson", true},
+		{"application/x-ndjson, application/json", true},
+		{"application/json, application/x-ndjson;q=0.9", true},
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/observe", nil)
+		if tc.accept != "" {
+			req.Header.Set("Accept", tc.accept)
+		}
+		if got := acceptsNDJSON(req); got != tc.want {
+			t.Fatalf("Accept=%q: got %v, want %v", tc.accept, got, tc.want)
+		}
 	}
 }

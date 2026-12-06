@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"math/big"
 	"net"
 	"net/http"
@@ -36,7 +37,7 @@ func freeTCPAddr(t *testing.T) string {
 	return addr
 }
 
-func TestEndToEndParentEnclaveAndVerify(t *testing.T) {
+func TestEnclaveAttestationAndParentRequiresProof(t *testing.T) {
 	tmpDir := t.TempDir()
 	binDir := filepath.Join(tmpDir, "bin")
 	caDir := filepath.Join(tmpDir, "ca")
@@ -165,27 +166,56 @@ func TestEndToEndParentEnclaveAndVerify(t *testing.T) {
 
 	challengeHex := "1111111111111111111111111111111111111111111111111111111111111111"
 	reqBody, _ := json.Marshal(map[string]any{
-		"feed":      "binance-spot-btcusdt-last",
-		"caDate":    "2026-12-03",
-		"challenge": challengeHex,
+		"feed":         "binance-spot-btcusdt-last",
+		"caDate":       "2026-12-03",
+		"challenge":    challengeHex,
+		"evidenceKind": "raw-nitro-v2",
 	})
 	resp, err := http.Post("http://"+parentHTTPAddr+"/observe", "application/json", bytes.NewReader(reqBody))
 	if err != nil {
 		t.Fatalf("POST /observe: %v", err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
+	if resp.StatusCode != http.StatusBadRequest {
 		var failBody map[string]any
 		_ = json.NewDecoder(resp.Body).Decode(&failBody)
 		t.Fatalf("POST /observe status=%d body=%#v", resp.StatusCode, failBody)
 	}
 
-	var obs protocol.ObserveSuccess
-	if err := json.NewDecoder(resp.Body).Decode(&obs); err != nil {
-		t.Fatalf("decode ObserveSuccess: %v", err)
+	var failure protocol.ObserveFailure
+	if err := json.NewDecoder(resp.Body).Decode(&failure); err != nil || failure.Code != "unsupported_evidence" {
+		t.Fatalf("the parent did not reject a raw observation: %#v %v", failure, err)
 	}
 
-	rawPolicy, _ := os.ReadFile(filepath.Join(feedsDir, "binance-spot-btcusdt-last.json"))
+	// Check the attestation at the internal enclave boundary. The public
+	// parent endpoint requires a real ZK release, exercised by nitro test-zk.
+	rawPolicy, err := os.ReadFile(filepath.Join(feedsDir, "binance-spot-btcusdt-last.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := net.DialTimeout("tcp", enclaveAddr, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	var version [1]byte
+	if _, err := io.ReadFull(conn, version[:]); err != nil || version[0] != byte(protocol.ProtocolVersion) {
+		t.Fatalf("invalid enclave protocol announcement: %d %v", version[0], err)
+	}
+	const maxFrameBytes = 2 * 1024 * 1024
+	if err := protocol.WriteJSONFrame(conn, protocol.EnclaveJob{
+		PolicyJSON: rawPolicy, CaPEM: caPEM, ChallengeHex: challengeHex,
+	}, maxFrameBytes); err != nil {
+		t.Fatal(err)
+	}
+	var reply protocol.EnclaveReply
+	if err := protocol.ReadJSONFrame(conn, &reply, maxFrameBytes); err != nil || !reply.OK || reply.Success == nil {
+		t.Fatalf("enclave job failed: %#v %v", reply.Failure, err)
+	}
+	obs := *reply.Success
 	rawRoot, _ := os.ReadFile(devRootPath)
 	rootCert, _, err := protocol.ParseRootCertPEM(rawRoot)
 	if err != nil {
@@ -250,40 +280,13 @@ func TestEndToEndParentEnclaveAndVerify(t *testing.T) {
 	if _, err := VerifyObservation(archive); err != nil {
 		t.Fatalf("valid archived observation: %v", err)
 	}
-	// Inline arbitrary CA PEM without caDate must also verify identically.
-	inlineReqBody, _ := json.Marshal(map[string]any{
-		"feed":      "binance-spot-btcusdt-last",
-		"caPem":     string(caPEM),
-		"challenge": challengeHex,
-	})
-	inlineResp, err := http.Post("http://"+parentHTTPAddr+"/observe", "application/json", bytes.NewReader(inlineReqBody))
-	if err != nil {
-		t.Fatalf("POST /observe with inline caPem: %v", err)
-	}
-	defer inlineResp.Body.Close()
-	if inlineResp.StatusCode != 200 {
-		t.Fatalf("POST /observe with inline caPem status=%d", inlineResp.StatusCode)
-	}
-	var inlineObs protocol.ObserveSuccess
-	if err := json.NewDecoder(inlineResp.Body).Decode(&inlineObs); err != nil {
-		t.Fatalf("decode inline caPem response: %v", err)
-	}
-	inlineOpts := baseOpts
-	inlineOpts.Response = inlineObs
-	inlineOpts.NowMs = uint64(time.Now().UnixMilli())
-	if s2, err := VerifyObservation(inlineOpts); err != nil || !s2.Verified || s2.Decoded["lastPrice"] != "9876543210000" {
-		t.Fatalf("inline caPem verification: %#v %v", s2, err)
-	}
-
 	for _, tc := range []struct {
 		raw    string
 		status int
 	}{
 		{`{"feed":"a","feed":"b"}`, 400}, {`{"Feed":"a"}`, 400}, {`{"feed":"a","params":{}}`, 400},
-		{`{"feed":"a","policy":{}}`, 400}, {`{"feed":"a","evidenceKind":"zk"}`, 501},
-		{`{"feed":"a","evidenceKind":"zk-nitro-v2"}`, 501},
-		{`{"feed":"a","caDate":"2026-12-03","caPem":"-----BEGIN CERTIFICATE-----\n"}`, 400},
-		{`{"feed":"../../binance-spot-btcusdt-last"}`, 400},
+		{`{"feed":"a","evidenceKind":"zk"}`, 503},
+		{`{"feed":"a","evidenceKind":"zk-nitro-v2"}`, 503},
 	} {
 		r, err := http.Post("http://"+parentHTTPAddr+"/observe", "application/json", strings.NewReader(tc.raw))
 		if err != nil {

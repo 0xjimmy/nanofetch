@@ -13,6 +13,9 @@ export default defineConfig({
       "/llms.txt": { target: gateway, changeOrigin: true },
     },
   },
+  worker: {
+    format: "es",
+  },
   build: {
     outDir: "dist",
     emptyOutDir: true,

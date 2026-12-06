@@ -1,14 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { HttpProverClient, NoopProverCache } from "../src/prover/index.ts";
-import type { ProverCacheAdapter } from "../src/prover/index.ts";
+import { BbCacheMiss, BbProofRejected, BbVerifierUnavailable, HttpProverClient, ZK_EVIDENCE, httpBbProofs } from "../src/prover/index.ts";
+import { cachedZkFixture, pinnedKeys, testProofs, zkFixture } from "./bb-fixture.ts";
 import { MemoryStore } from "../src/store/index.ts";
-import type { ProverObserveEnvelope } from "../src/types.ts";
-
-const raw: ProverObserveEnvelope = {
-  evidenceKind: "raw-nitro-v2", canonicalPayload: "AQ==", attestationDoc: "Ag==",
-};
-
 describe("HttpProverClient", () => {
   it("reads health and deduplicates the prover's evidence capabilities", async () => {
     const health = {
@@ -19,7 +13,7 @@ describe("HttpProverClient", () => {
     const prover = new HttpProverClient({ baseUrl: "https://prover.example/rpc/", token: "secret", fetch });
     expect(await prover.health()).toEqual({
       ok: true, version: 2, activeJobs: 4, zkEnabled: true, profileId: "custom",
-      supportedEvidenceKinds: ["raw-nitro-v2", "zk", "proof-v3"], raw: health,
+      supportedEvidenceKinds: [ZK_EVIDENCE], raw: health,
     });
     expect(fetch).toHaveBeenCalledOnce();
     const [url, options] = fetch.mock.calls[0] ?? [];
@@ -28,11 +22,11 @@ describe("HttpProverClient", () => {
     expect(new Headers(options?.headers).get("Authorization")).toBe("Bearer secret");
   });
 
-  it("returns the raw envelope as supplied by the prover", async () => {
-    const extra = { ...raw, backendExtension: { marker: true } };
+  it("returns the complete ZK envelope from the prover", async () => {
+    const extra = { ...zkFixture, backendExtension: { marker: true } };
     const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json(extra));
     const prover = new HttpProverClient({ baseUrl: "https://prover.example", fetch });
-    const req = { feed: "binance-spot-btcusdt-last", evidenceKind: "raw-nitro-v2" };
+    const req = { feed: "binance-spot-btcusdt-last", evidenceKind: ZK_EVIDENCE };
     expect(await prover.observe(req)).toEqual({ ok: true, envelope: extra, durationMs: expect.any(Number) });
     const [url, options] = fetch.mock.calls[0] ?? [];
     expect(url).toBe("https://prover.example/observe");
@@ -78,35 +72,100 @@ describe("HttpProverClient", () => {
     expect(await prover.observe({})).toMatchObject({ ok: false, httpStatus: 502, failure: { code: "invalid_prover_response" } });
   });
 
-  it("rejects oversized responses and supports custom ProverCacheAdapter hooks", async () => {
-    const oversized = JSON.stringify({ ...raw, pqProof: "x".repeat(4096) });
+  it("rejects oversized proof responses", async () => {
+    const oversized = JSON.stringify({ ...zkFixture, oversized: "x".repeat(4096) });
     const boundedFetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(new Response(oversized));
     const boundedProver = new HttpProverClient({ baseUrl: "https://prover.example", fetch: boundedFetch, maxResponseBytes: 512 });
     expect(await boundedProver.observe({})).toMatchObject({
       ok: false, httpStatus: 502, failure: { stage: "prover", code: "prover_response_too_large" },
     });
 
+  });
+
+  it("restores verified certificate links and rejects a missing cached proof", async () => {
     const store = new MemoryStore();
-    const entry = { profileId: "custom", cacheKey: "hit", validUntilMs: 500, r2Key: "cache/hit", meta: {} };
-    await store.upsertCacheEntry(entry, "existing");
-    const adapter: ProverCacheAdapter = {
-      name: "example",
-      async enrichObserveRequest(req, health, cache) {
-        const keys = await cache.listCacheEntries(health.profileId, 100);
-        return { ...req, cacheHints: keys.map((key) => key.cacheKey) };
-      },
-      async ingestObserveResponse(envelope, cache) {
-        if (typeof envelope.newProof !== "string") throw new TypeError("Expected a new proof");
-        await cache.upsertCacheEntry({ ...entry, cacheKey: "miss", r2Key: "cache/miss" }, envelope.newProof);
-      },
-    };
-    const enriched = await adapter.enrichObserveRequest({ feed: "example-price" }, { ok: true, profileId: "custom", supportedEvidenceKinds: [] }, store);
-    expect(enriched).toEqual({ feed: "example-price", cacheHints: ["hit"] });
-    await adapter.ingestObserveResponse({ ...raw, newProof: "reusable" }, store);
-    expect(await store.getCacheBlob("cache/miss")).toEqual(new TextEncoder().encode("reusable"));
-    const noop = new NoopProverCache();
-    expect(noop.name).toBe("noop");
-    expect(await noop.enrichObserveRequest(enriched, { ok: true, supportedEvidenceKinds: [] }, store)).toBe(enriched);
-    await expect(noop.ingestObserveResponse(raw, store)).resolves.toBeUndefined();
+    const proofs = testProofs();
+    const now = 1796434290500;
+    expect(await proofs.hints(store, now)).toEqual([]);
+    await expect(proofs.complete(cachedZkFixture(), store, now)).rejects.toBeInstanceOf(BbCacheMiss);
+    await proofs.cacheVerified(zkFixture, store, now);
+    expect(await proofs.hints(store, now)).toContain(zkFixture.leafBindingHash);
+    expect(await proofs.complete(cachedZkFixture(), store, now)).toEqual({ evidence: zkFixture, reused: 4 });
+    await expect(proofs.complete(cachedZkFixture(), store, zkFixture.validUntilMs)).rejects.toBeInstanceOf(BbCacheMiss);
+  });
+
+  it("distinguishes verifier outages from rejected proofs and reports verifier health", async () => {
+    const proofs = httpBbProofs({
+      url: "https://verifier.example/bb/",
+      token: "secret-token",
+      ...pinnedKeys,
+    });
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ ok: true, busy: 0, capacity: 4 }))
+      .mockResolvedValueOnce(new Response("disk full", { status: 503 }))
+      .mockResolvedValueOnce(new Response("bad proof", { status: 422 }))
+      .mockResolvedValueOnce(new Response("busy", { status: 503 }));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      expect(await proofs.health()).toEqual({ ok: true });
+      expect(fetchMock.mock.calls[0]?.[0]?.toString()).toBe("https://verifier.example/bb/health");
+      expect(await proofs.health()).toMatchObject({ ok: false });
+
+      const req = {
+        evidence: zkFixture,
+        policy: { version: 1, name: "t", feedId: "0".repeat(64), request: { method: "GET" as const, url: "https://example.com" }, output: [], time: { mode: "fetch" as const } },
+        caHash: "0".repeat(64),
+        challenge: "1".repeat(64),
+      };
+      await expect(proofs.verify(req)).rejects.toBeInstanceOf(BbProofRejected);
+      await expect(proofs.verify(req)).rejects.toBeInstanceOf(BbVerifierUnavailable);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("streams NDJSON fetched stage events before the final proof arrives and handles stream errors", async () => {
+    let releaseProof!: () => void;
+    const gate = new Promise<void>((resolve) => { releaseProof = resolve; });
+    const encoder = new TextEncoder();
+
+    const fetchMock = vi.fn<typeof globalThis.fetch>()
+      .mockImplementationOnce(async (_url, init) => {
+        expect(new Headers(init?.headers).get("Accept")).toBe("application/x-ndjson, application/json");
+        const stream = new ReadableStream<Uint8Array>({
+          async start(controller) {
+            controller.enqueue(encoder.encode(`${JSON.stringify({ event: "fetched", enclaveMs: 0 })}\n`));
+            await gate;
+            controller.enqueue(encoder.encode(`${JSON.stringify({ event: "result", enclaveMs: 0, proofMs: 0, envelope: zkFixture })}\n`));
+            controller.close();
+          },
+        });
+        return new Response(stream, { status: 200, headers: { "Content-Type": "application/x-ndjson" } });
+      })
+      .mockImplementationOnce(async () => {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(encoder.encode(`${JSON.stringify({ event: "fetched", enclaveMs: 0 })}\n`));
+            controller.enqueue(encoder.encode(`${JSON.stringify({ event: "error", httpStatus: 504, failure: { stage: "proof", code: "prove_timeout", message: "Timed out" } })}\n`));
+            controller.close();
+          },
+        });
+        return new Response(stream, { status: 200, headers: { "Content-Type": "application/x-ndjson" } });
+      });
+
+    const prover = new HttpProverClient({ baseUrl: "https://prover.example", fetch: fetchMock });
+    let sawFetched!: () => void;
+    const fetchedPromise = new Promise<void>((resolve) => { sawFetched = resolve; });
+    const onStage = vi.fn(() => { sawFetched(); });
+
+    const pending = prover.observe({ feed: "hyperliquid-perp-btc-mark" }, { onStage });
+    await fetchedPromise;
+    expect(onStage).toHaveBeenCalledWith({ name: "fetched", enclaveMs: 0 });
+    releaseProof();
+    const ok = await pending;
+    expect(ok).toMatchObject({ ok: true, envelope: zkFixture, stages: { enclaveMs: 0, proofMs: 0 } });
+
+    const errRes = await prover.observe({ feed: "hyperliquid-perp-btc-mark" }, { onStage: vi.fn() });
+    expect(errRes).toMatchObject({ ok: false, httpStatus: 504, failure: { stage: "proof", code: "prove_timeout" } });
   });
 });

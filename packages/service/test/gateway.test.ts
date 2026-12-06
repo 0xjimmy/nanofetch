@@ -7,16 +7,14 @@ import { describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/gateway/index.ts";
 import { createPaymentGate } from "../src/payments/index.ts";
 import { findFeedByName, sha256Hex } from "../src/protocol/index.ts";
-import { NoopProverCache } from "../src/prover/index.ts";
+import { BbProofRejected, BbProofs, BbVerifierUnavailable, ZK_EVIDENCE } from "../src/prover/index.ts";
+import { cachedZkFixture, pinnedKeys, testProofs, zkFixture as fixture } from "./bb-fixture.ts";
 import type { ProverClient, ProverObserveResult } from "../src/prover/index.ts";
 import { D1R2Store, MemoryStore } from "../src/store/index.ts";
 import type { ServiceStore } from "../src/store/index.ts";
-import type { ObserveGatewayResponse, ProverObserveEnvelope } from "../src/types.ts";
-import worker from "../src/worker.ts";
+import type { ObserveGatewayResponse } from "../src/types.ts";
+import worker from "../src/worker-runtime.ts";
 
-const fixture: ProverObserveEnvelope = JSON.parse(readFileSync(
-  new URL("../../tee/verify/testdata/nitro-v2.json", import.meta.url), "utf8",
-));
 const feed = "hyperliquid-perp-btc-mark";
 const challenge = "39c13fc2ccace33f86ce3d808dc8756cfb34ba032ea368cca32f403d1351308d";
 const apiKey = "test-demo-api-key";
@@ -37,12 +35,12 @@ async function setup(
   const observe = vi.fn<ProverClient["observe"]>(async () => result);
   const app = createApp({
     store, runtime: store instanceof MemoryStore ? "node-dev" : "cloudflare-worker",
-    contracts: { chainId: 84532 }, cacheAdapter: new NoopProverCache(),
+    contracts: { chainId: 84532 }, proofs: testProofs(),
     nowMs: () => 1796434290500,
     prover: {
       observe, configured: true,
       async health() {
-        return { ok: true, version: 2, activeJobs: 1, zkEnabled: false, supportedEvidenceKinds: ["raw-nitro-v2"] };
+        return { ok: true, version: 2, activeJobs: 1, zkEnabled: true, supportedEvidenceKinds: [ZK_EVIDENCE] };
       },
     },
     ...extra,
@@ -109,7 +107,7 @@ describe("gateway", () => {
     const { app, observe, store, keyHash } = await setup();
     for (const invalid of [
       {}, { feed, policy: {} }, { feed, challenge: challenge.toUpperCase() }, { feed, caDate: "2026-02-30" },
-      { feed, expectedPolicyHash: "0".repeat(64) }, { feed, expectedCaHash: "no hash" }, { feed, evidenceKind: null },
+      { feed, expectedPolicyHash: "0".repeat(64) }, { feed, expectedCaHash: "no hash" }, { feed, evidenceKind: null }, { feed, evidenceKind: "raw-nitro-v2" }, { feed, knownChainStates: [] },
     ]) {
       const response = await app.request("/v1/observe", post(invalid, { Authorization: "Payment malformed" }));
       expect(response.status).toBe(400);
@@ -126,23 +124,23 @@ describe("gateway", () => {
     expect((await store.getApiKeyByHash(keyHash))?.quotaUsed).toBe(0);
   });
 
-  it("checks payload commitments without claiming to verify the Nitro signature", async () => {
+  it("verifies complete ZK bundles and rejects a raw-only verification request", async () => {
     const { app } = await setup();
-    const canonicalPayload = fixture.canonicalPayload;
-    const good = await app.request("/v1/verify", post({ feed, canonicalPayload, expectedChallenge: challenge }));
+    const good = await app.request("/v1/verify", post({ feed, evidence: fixture, expectedChallenge: challenge }));
     expect(good.status).toBe(200);
-    expect(await good.json()).toMatchObject({ ok: true, decoded: { header: { challenge } } });
-    const wrong = await app.request("/v1/verify", post({ feed, canonicalPayload, expectedChallenge: "0".repeat(64) }));
-    expect(await wrong.json()).toMatchObject({ ok: false, checks: expect.arrayContaining([{ name: "challenge", ok: false, detail: expect.any(String) }]) });
-    const malformed = await app.request("/v1/verify", post({ feed, canonicalPayload: "bad" }));
-    expect(malformed.status).toBe(400);
-    expect(await malformed.json()).toMatchObject({ ok: false });
+    expect(await good.json()).toMatchObject({
+      ok: true, decoded: { header: { challenge } }, checks: expect.arrayContaining([{ name: "barretenberg_proof", ok: true, detail: expect.any(String) }]),
+    });
+    const wrong = await app.request("/v1/verify", post({ feed, evidence: fixture, expectedChallenge: "0".repeat(64) }));
+    expect(wrong.status).toBe(400);
+    const raw = await app.request("/v1/verify", post({ feed, evidence: fixture.rawEvidence, expectedChallenge: challenge }));
+    expect(raw.status).toBe(400);
   });
 
   it("returns the catalog, health, cache and discovery documents", async () => {
     const { app, store } = await setup();
     await store.upsertCacheEntry({
-      profileId: "demo", cacheKey: "entry", r2Key: "cache/value", validUntilMs: Date.now() + 60_000,
+      profileId: testProofs().cacheNamespace, cacheKey: "entry", r2Key: "cache/value", validUntilMs: Date.now() + 60_000,
       meta: { private: true },
     });
     const [health, policies, cache, spec, llms] = await Promise.all(
@@ -154,22 +152,24 @@ describe("gateway", () => {
     );
     expect(health).toMatchObject({
       ok: true, storage: { kind: "memory", d1Ready: true, r2Ready: true },
-      prover: { reachable: true, version: 2 }, cacheAdapter: { name: "noop", activeEntries: 1 },
+      prover: { reachable: true, version: 2 }, cacheAdapter: { name: "barretenberg", activeEntries: 1 },
       measurements: { PCR0: expect.stringMatching(/^[0-9a-f]+$/) }, contracts: { chainId: 84532 },
     });
-    expect(policies).toMatchObject({ count: 18, pricing: { "raw-nitro-v2": "0.001", zk: "0.01" } });
-    expect(cache).toMatchObject({ activeEntries: 1, entries: [{ cacheKey: "entry", profileId: "demo" }] });
+    expect(policies).toMatchObject({ count: 18, pricing: { "zk-nitro-v2": "0.01" } });
+    expect(cache).toMatchObject({ activeEntries: 1, entries: [{ cacheKey: "entry", profileId: testProofs().cacheNamespace }] });
     expect(cache.entries[0]).not.toHaveProperty("r2Key");
     expect(spec).toMatchObject({
       openapi: "3.1.0",
-      paths: { "/v1/observe": { post: { "x-payment-info": { offers: [
-        { price: "$0.001", method: "evm", intent: "charge", protocols: ["mpp", "x402"] },
-        { price: "$0.01", method: "evm", intent: "charge", protocols: ["mpp", "x402"] },
-      ] } } } },
+      paths: { "/v1/observe": { post: {
+        parameters: [{ name: "jobId", in: "query" }],
+        responses: { "202": { headers: { "Retry-After": expect.any(Object) } } },
+        "x-payment-info": { offers: [{ price: "$0.01", method: "evm", intent: "charge", protocols: ["mpp", "x402"] }] },
+      } } },
     });
     expect(llms).toContain("npx mppx");
     expect(llms).toContain("PAYMENT-REQUIRED");
-    expect(llms).toContain("$0.001");
+    expect(llms).toContain("poll `GET /v1/jobs/{jobId}`");
+    expect(llms).toContain("$0.01");
   });
 
   it("uses Wrangler bindings and seeds the Worker demo quota once", async () => {
@@ -180,10 +180,22 @@ describe("gateway", () => {
       const env = {
         SERVICE_DB: d1, EVIDENCE_BUCKET: bucket, DEMO_API_KEY: apiKey,
         NANOFETCH_PROVER_URL: "https://test-prover.example", ProverToken: "test-prover-token",
+        NANOFETCH_BB_VERIFIER_URL: "https://test-verifier.example",
+        NANOFETCH_BB_VERIFIER_TOKEN: "test-verifier-token",
+        NANOFETCH_BB_OBSERVATION_VK_SHA256: pinnedKeys.observationVkSha256,
+        NANOFETCH_BB_CHAIN_VK_SHA256: pinnedKeys.chainVkSha256,
       };
-      const fetchProver = vi.fn<typeof fetch>(async (_input, init) => {
+      const requests: { knownChainStates?: string[] }[] = [];
+      const fetchProver = vi.fn<typeof fetch>(async (input, init) => {
+        const wire = JSON.parse(String(init?.body));
+        if (String(input) === "https://test-verifier.example/verify") {
+          expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer test-verifier-token");
+          expect(wire.evidence).toEqual(fixture);
+          return Response.json({ verified: true, observedAtMs: fixture.observedAtMs });
+        }
         expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer test-prover-token");
-        return Response.json(fixture);
+        requests.push(wire);
+        return Response.json(wire.knownChainStates ? cachedZkFixture() : fixture);
       });
       vi.useFakeTimers();
       vi.setSystemTime(1796434290500);
@@ -208,8 +220,12 @@ describe("gateway", () => {
         expect(response.status, await response.clone().text()).toBe(200);
         expect(response.headers.get("X-RateLimit-Remaining")).toBe(String(remaining));
       }
-      expect(fetchProver).toHaveBeenCalledTimes(2);
-      expect(objects.size).toBe(2);
+      expect(fetchProver.mock.calls.filter(([input]) => String(input) === "https://test-verifier.example/verify")).toHaveLength(2);
+      expect(requests).toHaveLength(2);
+      expect(requests[0]?.knownChainStates).toBeUndefined();
+      expect(requests[1]?.knownChainStates).toContain(fixture.leafBindingHash);
+      expect(db.prepare("SELECT COUNT(*) AS count FROM prover_cache").get()?.["count"]).toBe(4);
+      expect(objects.size).toBe(6);
       expect(db.prepare("SELECT quota_used FROM api_keys").get()?.["quota_used"]).toBe(2);
     } finally {
       vi.useRealTimers();
@@ -224,19 +240,16 @@ describe("gateway", () => {
       db.exec(readFileSync(new URL("../migrations/0001_init.sql", import.meta.url), "utf8"));
       const { d1, bucket, objects } = archiveBindings(db);
       const store = new D1R2Store(d1, bucket);
-      const pqProof = "p".repeat(1_100_000);
-      const opaqueEnvelope = { evidenceKind: "zk", rawEvidence: fixture, pqProof };
+      const opaqueEnvelope = { ...fixture, observationProof: "cHBw".repeat(280_000) };
       const { app } = await setup(
         { ok: true, envelope: opaqueEnvelope, durationMs: 3 },
         store,
-        { verifyZkEvidence: async () => {} },
       );
       const response = await app.request("/v1/observe", post({ feed, challenge, evidenceKind: "zk" }));
       expect(response.status).toBe(200);
       const accepted: ObserveGatewayResponse = await response.json();
-      const [key, archivedBytes] = [...objects][0] ?? [];
-      expect(key).toBe(`observations/${accepted.observationId}.json`);
-      expect(JSON.parse(archivedBytes ?? "")).toEqual({ schemaVersion: 1, evidence: opaqueEnvelope });
+      const archivedBytes = objects.get(`observations/${accepted.observationId}.json`);
+      expect(JSON.parse(new TextDecoder().decode(archivedBytes))).toEqual({ schemaVersion: 1, evidence: opaqueEnvelope });
       const archived = await app.request(`/v1/archive/${accepted.observationId}`);
       expect(archived.status).toBe(200);
       expect(await archived.json()).toMatchObject({ receipt: accepted.receipt });
@@ -303,7 +316,7 @@ describe("gateway", () => {
 
   it("authenticates Nitro evidence before quota deduction and rolls back atomically on DB error", async () => {
     // 1. Forged Nitro attestation is rejected before charging API key quota.
-    const forged = { ...fixture, attestationDoc: "YWJj" };
+    const forged = { ...fixture, rawEvidence: { ...fixture.rawEvidence, attestationDoc: "YWJj" } };
     const s1 = await setup({ ok: true, envelope: forged, durationMs: 1 });
     const res1 = await s1.app.request("/v1/observe", post({ feed, challenge }));
     expect(res1.status).toBe(502);
@@ -311,16 +324,17 @@ describe("gateway", () => {
     expect((await s1.store.getApiKeyByHash(s1.keyHash))?.quotaUsed).toBe(0);
     expect(await s1.store.listObservations()).toHaveLength(0);
 
-    // 2. Paid/API-key ZK without configured ZK verifier returns 501 before calling prover or charging.
-    const s2 = await setup({ ok: true, envelope: { evidenceKind: "zk", rawEvidence: fixture, evmCalldata: "0x1234" }, durationMs: 1 });
-    const res2 = await s2.app.request("/v1/observe", post({ feed, challenge, evidenceKind: "zk" }));
-    expect(res2.status).toBe(501);
-    expect(await res2.json()).toMatchObject({ stage: "proof", code: "unsupported_evidence", charged: false });
-    expect(s2.observe).not.toHaveBeenCalled();
+    const s2 = await setup(undefined, new MemoryStore(), {
+      proofs: new BbProofs(pinnedKeys, async () => { throw new BbProofRejected("Invalid ZK proof."); }),
+    });
+    const res2 = await s2.app.request("/v1/observe", post({ feed, challenge }));
+    expect(res2.status).toBe(502);
+    expect(await res2.json()).toMatchObject({ stage: "proof", code: "invalid_evidence", charged: false });
     expect((await s2.store.getApiKeyByHash(s2.keyHash))?.quotaUsed).toBe(0);
+    expect(await s2.store.listCacheEntries()).toEqual([]);
 
     // 3. Stale historical fixture is rejected when live clock is outside freshness window.
-    const sStale = await setup(undefined, new MemoryStore(), { nowMs: () => 1796434290163 + 120_000 });
+    const sStale = await setup(undefined, new MemoryStore(), { nowMs: () => 1796434290163 + 420_000 });
     const resStale = await sStale.app.request("/v1/observe", post({ feed, challenge }));
     expect(resStale.status).toBe(502);
     expect(await resStale.json()).toMatchObject({ stage: "proof", code: "invalid_evidence", charged: false });
@@ -351,7 +365,7 @@ describe("gateway", () => {
     const resCreateErr = await sCreateErr.app.request("/v1/observe", post({ feed, challenge }));
     expect(resCreateErr.status).toBe(200);
 
-    // 7. Unauthenticated ZK request returns 501 (not 402) even when paymentGate is enabled.
+    // A raw-only request cannot acquire a payment challenge.
     const sPaidZk = await setup(undefined, new MemoryStore(), {
       paymentGate: createPaymentGate({
         recipient: "0x0000000000000000000000000000000000000002",
@@ -363,9 +377,9 @@ describe("gateway", () => {
         },
       }),
     });
-    const unauthZk = await sPaidZk.app.request("/v1/observe", post({ feed, challenge, evidenceKind: "zk" }, {}));
-    expect(unauthZk.status).toBe(501);
-    expect(await unauthZk.json()).toMatchObject({ stage: "proof", code: "unsupported_evidence", charged: false });
+    const unauthZk = await sPaidZk.app.request("/v1/observe", post({ feed, challenge, evidenceKind: "raw-nitro-v2" }, {}));
+    expect(unauthZk.status).toBe(400);
+    expect(await unauthZk.json()).toMatchObject({ stage: "input", charged: false });
     expect(sPaidZk.observe).not.toHaveBeenCalled();
   });
 
@@ -398,7 +412,7 @@ describe("gateway", () => {
         observationId: `obs-pending-${i}`, feedName: feed, feedId: customBody.header.feedId,
         policyHash: customBody.header.policyHash, requestHash: customBody.header.requestHash,
         caBundleHash: customBody.header.caBundleHash, observedAtMs: 9_000_000_000_000 + i,
-        sourceTimestampMs: null, evidenceKind: "raw-nitro-v2", profileId: null, protocolVersion: 2,
+        sourceTimestampMs: null, evidenceKind: ZK_EVIDENCE, profileId: null, protocolVersion: 2,
         decoded: {}, receipt: null, createdAtMs: 1, r2Key: `observations/obs-pending-${i}.json`, evidence: fixture,
       });
     }
@@ -435,24 +449,101 @@ describe("gateway", () => {
       },
     });
     const caCheck = await (await untrusted.app.request("/v1/verify", post({
-      policy: detail.policy, canonicalPayload: fixture.canonicalPayload,
+      policy: detail.policy, evidence: fixture,
       expectedCaHash: customBody.header.caBundleHash, expectedChallenge: challenge,
     }, {}))).json();
     expect(caCheck.ok).toBe(false);
-    expect(caCheck.checks).toEqual(expect.arrayContaining([
-      expect.objectContaining({ name: "ca_bundle_hash", ok: true }),
-      expect.objectContaining({ name: "trusted_ca_bundle", ok: false }),
-    ]));
+    expect(caCheck.error).toMatch(/CA digest is not trusted/);
 
-    // POST /v1/verify verifies attestationDoc when included.
     const verified = await (await app.request("/v1/verify", post({
-      policy: detail.policy, canonicalPayload: fixture.canonicalPayload,
-      attestationDoc: fixture.attestationDoc, expectedChallenge: challenge,
+      policy: detail.policy, evidence: fixture, expectedChallenge: challenge,
     }, {}))).json();
     expect(verified.ok).toBe(true);
     expect(verified.checks).toEqual(expect.arrayContaining([
-      expect.objectContaining({ name: "nitro_attestation", ok: true }),
-      expect.objectContaining({ name: "observation_time", ok: true }),
+      expect.objectContaining({ name: "barretenberg_proof", ok: true }),
+    ]));
+  });
+
+  it("reports verifier outages as unhealthy in /v1/health and HTTP 503 in /v1/verify and /v1/observe", async () => {
+    const downProofs = new BbProofs(
+      pinnedKeys,
+      async () => { throw new BbVerifierUnavailable("The native proof verifier is unavailable."); },
+      async () => ({ ok: false, error: "The native proof verifier is unavailable." }),
+    );
+    const { app, store, keyHash } = await setup(undefined, new MemoryStore(), { proofs: downProofs });
+
+    const healthRes = await app.request("/v1/health");
+    expect(healthRes.status).toBe(200);
+    expect(await healthRes.json()).toMatchObject({
+      ok: false,
+      verifier: { reachable: false, error: "The native proof verifier is unavailable." },
+    });
+
+    const verifyRes = await app.request("/v1/verify", post({
+      feed, evidence: fixture, expectedChallenge: challenge,
+    }, {}));
+    expect(verifyRes.status).toBe(503);
+    expect(await verifyRes.json()).toMatchObject({
+      ok: false,
+      error: "The native proof verifier is unavailable.",
+    });
+
+    const obsRes = await app.request("/v1/observe", post({ feed, challenge }));
+    expect(obsRes.status).toBe(503);
+    expect(await obsRes.json()).toMatchObject({
+      stage: "proof", code: "verifier_unavailable", charged: false,
+    });
+    expect((await store.getApiKeyByHash(keyHash))?.quotaUsed).toBe(0);
+  });
+
+  it("updates GET /v1/jobs/:id with Fetch and attest completion before ZK proving finishes", async () => {
+    let releaseProof!: () => void;
+    const proofGate = new Promise<void>((resolve) => { releaseProof = resolve; });
+    let sawFetchedSaved!: () => void;
+    const fetchedSaved = new Promise<void>((resolve) => { sawFetchedSaved = resolve; });
+
+    const store = new MemoryStore();
+    const keyHash = await sha256Hex(apiKey);
+    await store.seedApiKey({ keyHash, label: "Stream", quotaLimit: 2, quotaUsed: 0, disabled: false, createdAtMs: Date.now() });
+
+    const app = createApp({
+      store,
+      runtime: "node-dev",
+      proofs: testProofs(),
+      nowMs: () => 1796434290500,
+      prover: {
+        configured: true,
+        async health() { return { ok: true, supportedEvidenceKinds: [ZK_EVIDENCE] }; },
+        async observe(_req, options) {
+          await options?.onStage?.({ name: "fetched", enclaveMs: 280 });
+          sawFetchedSaved();
+          await proofGate;
+          return { ok: true, envelope: fixture, durationMs: 18500, stages: { enclaveMs: 280, proofMs: 18220 } };
+        },
+      },
+    });
+
+    const jobId = `job_${crypto.randomUUID()}`;
+    const inFlight = app.request(`/v1/observe?jobId=${jobId}`, post({ feed, challenge }));
+    await fetchedSaved;
+
+    // While ZK proof is still running, GET /v1/jobs/:id must already report Fetch and attest = ok and Generate ZK proof = running.
+    const midRes = await app.request(`/v1/jobs/${jobId}`);
+    expect(midRes.status).toBe(200);
+    const midJob = await midRes.json();
+    expect(midJob.status).toBe("running");
+    expect(midJob.steps).toEqual(expect.arrayContaining([
+      expect.objectContaining({ name: "nitro_fetched", status: "ok", durationMs: 280 }),
+      expect.objectContaining({ name: "proof_generated", status: "running" }),
+    ]));
+
+    releaseProof();
+    const done = await inFlight;
+    expect(done.status).toBe(200);
+    const finalBody: ObserveGatewayResponse = await done.json();
+    expect(finalBody.steps).toEqual(expect.arrayContaining([
+      expect.objectContaining({ name: "nitro_fetched", status: "ok", durationMs: 280 }),
+      expect.objectContaining({ name: "proof_generated", status: "ok", durationMs: 18220 }),
     ]));
   });
 });
@@ -499,15 +590,18 @@ function archiveBindings(db: DatabaseSync) {
     },
   } as unknown as D1Database;
 
-  const objects = new Map<string, string>();
+  const objects = new Map<string, Uint8Array<ArrayBuffer>>();
   const bucket = {
-    async put(key: string, body: string) {
-      objects.set(key, body);
+    async put(key: string, body: string | Uint8Array) {
+      objects.set(key, typeof body === "string" ? new TextEncoder().encode(body) : new Uint8Array(body));
       return null;
     },
     async get(key: string) {
       const body = objects.get(key);
-      return body === undefined ? null : { async text() { return body; } };
+      return body === undefined ? null : {
+        async text() { return new TextDecoder().decode(body); },
+        async arrayBuffer() { return body.slice().buffer; },
+      };
     },
   } as R2Bucket;
   return { d1, bucket, objects };

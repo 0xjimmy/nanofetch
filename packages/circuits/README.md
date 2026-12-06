@@ -1,6 +1,6 @@
 # Build and check Nitro observation proofs
 
-The Barretenberg backend is optional. It runs on the EC2 parent, outside the measured enclave. The native verifier requires the original Nitro attestation as well as the proofs. [Proof format and limits](../../docs/nitro-proof.md)
+The EC2 parent uses Barretenberg to prove Nitro observations outside the measured enclave. The native verifier checks the proofs and the original Nitro attestation. [Proof format and limits](../../docs/nitro-proof.md)
 
 ## Prepare a proof release
 
@@ -36,9 +36,9 @@ Set up the AWS CLI and SST as described in the [TEE guide](../tee/README.md#run-
 pnpm --dir packages/tee nitro test-zk
 ```
 
-The test starts a new `c6i.2xlarge` by default. It restarts the enclave, compares its measurements with the approved release, and installs the proof release. It checks the raw path, verifies a cold proof with four certificate links, and verifies a second observation with the saved links and inline CA bytes. It removes the stage, checks the teardown, and replays both ZK responses in historical mode.
+The test starts a new `c6i.2xlarge` by default. It restarts the enclave, compares its measurements with the approved release, and installs the proof release. It verifies a cold proof with four certificate links, then verifies a fresh observation with the saved links and inline CA bytes. It removes the stage, checks the teardown, and verifies both ZK responses in historical mode.
 
-The test uses a six-minute live age limit for the cold proof. A parent started with `nitro up` uses 60 seconds by default. A cold proof can exceed that limit. Set `NANOFETCH_PROOF_MAX_AGE_MS` to a positive integer to select a different window. The prover still has a five-minute deadline, and the consumer chooses its own maximum age.
+Both `nitro up` and `nitro test-zk` use a six-minute live age limit by default. Set `NANOFETCH_PROOF_MAX_AGE_MS` to a positive integer to change the parent limit. The prover still has a five-minute deadline, and the consumer can enforce a lower maximum age.
 
 The command prints the run directory under `.tmp/aws-e2e/`. Keep the `zk` directory to replay the saved proof and cache with `packages/tee/scripts/verify-zk.sh <absolute-zk-dir> historical` or `historical-cached`. Replay uses local evidence, tools, and key pins. It does not contact the Nitro parent or AWS.
 

@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import { Challenge, Credential, Receipt } from "mppx";
 import { evm, Mppx } from "mppx/client";
 import { Header } from "mppx/x402";
@@ -9,16 +8,13 @@ import { describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/gateway/index.ts";
 import { createPaymentGate, PAYMENT_ASSET } from "../src/payments/index.ts";
 import type { FacilitatorLike, OnChainSettlementCheck, OnChainSettlementResult } from "../src/payments/index.ts";
-import { NoopProverCache } from "../src/prover/index.ts";
+import { testProofs, zkFixture as fixture } from "./bb-fixture.ts";
 import type { ProverObserveResult } from "../src/prover/index.ts";
 import { MemoryStore } from "../src/store/index.ts";
-import type { ObserveGatewayResponse, ProverObserveEnvelope } from "../src/types.ts";
+import type { ObserveGatewayResponse } from "../src/types.ts";
 
 const account = privateKeyToAccount("0x0000000000000000000000000000000000000000000000000000000000000001");
 const recipient = "0x0000000000000000000000000000000000000002";
-const fixture: ProverObserveEnvelope = JSON.parse(readFileSync(
-  new URL("../../tee/verify/testdata/nitro-v2.json", import.meta.url), "utf8",
-));
 const url = "https://nanofetch.example/v1/observe";
 const init = {
   method: "POST",
@@ -43,11 +39,11 @@ function setup(
   }));
   const observe = vi.fn(async () => result);
   const app = createApp({
-    store, cacheAdapter: new NoopProverCache(), runtime: "node-dev", nowMs: () => 1796434290500,
+    store, proofs: testProofs(), runtime: "node-dev", nowMs: () => 1796434290500,
     prover: {
       configured: true, observe,
       async health() {
-        return { ok: true, supportedEvidenceKinds: ["raw-nitro-v2"] };
+        return { ok: true, supportedEvidenceKinds: ["zk-nitro-v2"] };
       },
     },
     paymentGate: createPaymentGate({
@@ -86,9 +82,9 @@ describe("payment gate", () => {
     expect(response.status).toBe(402);
     expect(response.headers.get("X-NanoFetch-Job-Id")).toMatch(/^job_/);
     const challenge = Challenge.fromResponse(response);
-    expect(challenge).toMatchObject({ method: "evm", intent: "charge", request: { amount: "1000", recipient } });
+    expect(challenge).toMatchObject({ method: "evm", intent: "charge", request: { amount: "10000", recipient } });
     const terms = Header.decodePaymentRequired(response.headers.get("PAYMENT-REQUIRED") ?? "");
-    expect(terms.accepts[0]).toMatchObject({ amount: "1000", network: "eip155:84532", payTo: recipient });
+    expect(terms.accepts[0]).toMatchObject({ amount: "10000", network: "eip155:84532", payTo: recipient });
     const exposed = response.headers.get("Access-Control-Expose-Headers") ?? "";
     for (const name of ["WWW-Authenticate", "Payment-Receipt", "PAYMENT-REQUIRED", "PAYMENT-RESPONSE",
       "X-NanoFetch-Job-Id", "X-RateLimit-Remaining", "X-RateLimit-Limit"]) {
@@ -105,7 +101,7 @@ describe("payment gate", () => {
     const response = await client.fetch(url, init);
     expect(response.status, await response.clone().text()).toBe(200);
     const data: ObserveGatewayResponse = await response.json();
-    expect(data.receipt).toMatchObject({ protocol: "mpp", status: "settled", amount: "0.001", payer: account.address });
+    expect(data.receipt).toMatchObject({ protocol: "mpp", status: "settled", amount: "0.01", payer: account.address });
     const header = response.headers.get("Payment-Receipt");
     expect(Receipt.fromResponse(response).reference).toBe(data.receipt?.reference);
     const [verifyAt] = verify.mock.invocationCallOrder;
@@ -229,7 +225,7 @@ describe("payment gate", () => {
   });
 
   it("does not settle when the evidence does not decode or the archive fails", async () => {
-    const malformed = setup({ ...success, envelope: { ...fixture, canonicalPayload: "bad" } });
+    const malformed = setup({ ...success, envelope: { ...fixture, rawEvidence: { ...fixture.rawEvidence, canonicalPayload: "bad" } } });
     const unavailable = setup();
     vi.spyOn(unavailable.store, "saveObservation").mockRejectedValue(new Error("R2 is unavailable"));
     for (const { app, client, settle, store } of [malformed, unavailable]) {
@@ -273,7 +269,7 @@ describe("payment gate", () => {
   });
 
   it("rejects tampered Nitro attestations before settlement and preserves paid 200 on DB blip", async () => {
-    const forged = { ...fixture, attestationDoc: "YWJj" };
+    const forged = { ...fixture, rawEvidence: { ...fixture.rawEvidence, attestationDoc: "YWJj" } };
     const { app: forgedApp, client: forgedClient, settle: forgedSettle, store: forgedStore } = setup({
       ok: true, envelope: forged, durationMs: 1,
     });
@@ -382,7 +378,7 @@ describe("payment gate", () => {
               status: "0x1",
               logs: [
                 { address: PAYMENT_ASSET.address, removed: false, topics: [authUsedTopic, paddedFrom, auth.nonce], data: "0x" },
-                { address: PAYMENT_ASSET.address, removed: false, topics: [transferTopic, paddedFrom, transferTo], data: toHex(1000n, { size: 32 }) },
+                { address: PAYMENT_ASSET.address, removed: false, topics: [transferTopic, paddedFrom, transferTo], data: toHex(10000n, { size: 32 }) },
               ],
             };
           }
@@ -411,5 +407,41 @@ describe("payment gate", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it("resumes a stale pre-settlement reservation without getting stuck at HTTP 409", async () => {
+    let now = 1796434290500;
+    const store = new MemoryStore();
+    const { app, client, settle } = setup(success, store, { nowMs: () => now });
+    const credential = await mppCredential(client);
+    const paidInit = { ...init, headers: { ...init.headers, Authorization: credential } };
+
+    // Simulate a Worker crash right after claiming "reserved" and before transitioning to "pending" / calling settleMppx.
+    const crashSpy = vi.spyOn(store, "saveObservation").mockRejectedValueOnce(new Error("Simulated abrupt termination"));
+    const failed = await app.request(url, paidInit);
+    expect(failed.status).toBe(502);
+    crashSpy.mockRestore();
+
+    // Force the purchase back to "reserved" at `now` as if the isolate died before the catch block ran.
+    const existing = [...((store as unknown as { purchases: Map<string, { purchaseId: string; observationId: string }> }).purchases.values())][0]!;
+    await store.upsertPurchase({
+      purchaseId: existing.purchaseId, payer: account.address, protocol: "mpp", amount: "0.01", asset: "USDC",
+      txHash: null, receipt: null, observationId: existing.observationId, status: "reserved", createdAtMs: now,
+    });
+    expect(settle).not.toHaveBeenCalled();
+
+    // Immediately retrying while the reservation lease is still fresh returns 409 (charged: false).
+    const freshRetry = await app.request(url, paidInit);
+    expect(freshRetry.status).toBe(409);
+    expect(await freshRetry.json()).toMatchObject({ code: "purchase_pending", charged: false });
+    expect(settle).not.toHaveBeenCalled();
+
+    // After the reservation TTL elapses (31s), the retry reclaims the stale reservation, saves, and settles cleanly.
+    now += 31_000;
+    const resumed = await app.request(url, paidInit);
+    expect(resumed.status, await resumed.clone().text()).toBe(200);
+    expect(settle).toHaveBeenCalledTimes(1);
+    const body: ObserveGatewayResponse = await resumed.json();
+    expect(await store.getObservation(body.observationId)).toMatchObject({ receipt: { status: "settled" } });
   });
 });

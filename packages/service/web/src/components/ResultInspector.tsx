@@ -1,11 +1,12 @@
 import { useId, useState } from "react";
-import type { DecodedOutputValue, FeedPolicy, PolicyCatalogEntry, ServiceHealthResponse, VerifyResponse } from "../../../src/types.ts";
-import { decodeBase64Json, errorMessage, isRecord, jsonText, postVerify } from "../lib/api.ts";
+import type { DecodedOutputValue, PolicyCatalogEntry, ServiceHealthResponse } from "../../../src/types.ts";
+import { decodeBase64Json, errorMessage, jsonText } from "../lib/api.ts";
 import { archivedCommitments, archivedStartedAtMs, canonicalPayload, formatArchived } from "../lib/evidence.ts";
 import type { InspectorResult } from "../lib/evidence.ts";
 import { parseCustomSelectors } from "../lib/storage.ts";
+import { verifyObservationInBrowser } from "../lib/verification/client.ts";
+import type { BrowserVerifyResponse } from "../lib/verification/client.ts";
 import { Badge, CodeBlock, formatDate } from "./Shared.tsx";
-import { parsePolicy } from "./Workbench.tsx";
 
 const commitmentNames = ["feedId", "policyHash", "requestHash", "caBundleHash", "observationDigest", "challenge"];
 const TRUSTED_VERIFIER: string = (import.meta.env.VITE_VERIFIER_CONTRACT_ADDRESS || "").trim();
@@ -15,7 +16,7 @@ const TRUSTED_SELECTORS = parseCustomSelectors(import.meta.env.VITE_VERIFIER_SEL
 type Verification =
   | { kind: "idle" }
   | { kind: "running" }
-  | { kind: "complete"; data: VerifyResponse }
+  | { kind: "complete"; data: BrowserVerifyResponse }
   | { kind: "failed"; message: string };
 
 function displayValue(value: unknown) {
@@ -33,20 +34,10 @@ function download(id: string, value: unknown) {
   window.setTimeout(() => URL.revokeObjectURL(href), 1_000);
 }
 
-function savedPolicy(value: unknown): FeedPolicy | undefined {
-  if (!isRecord(value)) return;
-  try {
-    return parsePolicy(JSON.stringify(value));
-  } catch {
-    return;
-  }
-}
-
 export function ResultInspector({
-  result, baseUrl, health, policies,
+  result, health, policies,
 }: {
   result: InspectorResult | undefined;
-  baseUrl: string;
   health: ServiceHealthResponse | undefined;
   policies: PolicyCatalogEntry[];
 }) {
@@ -60,43 +51,39 @@ export function ResultInspector({
         </div>
         {result && <Badge tone={result.source === "archive" ? "neutral" : "good"}>{result.source === "archive" ? "Archive replay" : "Observation received"}</Badge>}
       </header>
-      {result ? <Result key={result.source + result.observation.observationId} {...{ result, baseUrl, health, policies }} />
+      {result ? <Result key={result.source + result.observation.observationId} {...{ result, health, policies }} />
         : <div className="empty-state"><p>No observation selected.</p><p className="muted">Run a request or open a saved observation.</p></div>}
     </section>
   );
 }
 
 function Result({
-  result, baseUrl, health, policies,
+  result, health, policies,
 }: {
   result: InspectorResult;
-  baseUrl: string;
   health: ServiceHealthResponse | undefined;
   policies: PolicyCatalogEntry[];
 }) {
-  const policyInputId = useId();
   const [verification, setVerification] = useState<Verification>({ kind: "idle" });
-  const [policyText, setPolicyText] = useState("");
   const [transaction, setTransaction] = useState<{ kind: "running" } | { kind: "complete" | "failed"; message: string }>();
   const { observation, request } = result;
-  const { observationId, evidenceKind, profileId, feedName, evidence, receipt } = observation;
+  const { observationId, evidenceKind, profileId, evidence, receipt } = observation;
   const payload = canonicalPayload(evidence);
-  const archived = result.source === "archive" ? result.observation : undefined;
+  const detail = result.source === "live" ? undefined : result.observation;
   const live = result.source === "live" ? result.observation : undefined;
-  const policyHash = live?.commitments.policyHash ?? archived?.policyHash;
+  const policyHash = live?.commitments.policyHash ?? detail?.policyHash;
   const catalog = policies.find((item) => item.policyHash === policyHash);
-  const requestPolicy = request?.policy ?? archived?.policy ?? savedPolicy(evidence.policy);
-  const verifyFeed = request?.feed ?? catalog?.name ?? (feedName && !requestPolicy ? feedName : undefined);
+  const requestPolicy = request?.policy ?? detail?.policy;
   const knownPolicy = requestPolicy ?? catalog?.policy;
-  const needPolicy = !verifyFeed && !knownPolicy;
-  const attestationDoc = evidence.attestationDoc ?? evidence.rawEvidence?.attestationDoc;
   const commitments = live?.commitments ?? {
-    feedId: archived?.feedId,
-    policyHash: archived?.policyHash,
-    requestHash: archived?.requestHash,
-    caBundleHash: archived?.caBundleHash,
+    feedId: detail?.feedId,
+    policyHash: detail?.policyHash,
+    requestHash: detail?.requestHash,
+    caBundleHash: detail?.caBundleHash,
     ...archivedCommitments(payload),
   };
+  const clientChallenge = result.source !== "archive" ? request?.challenge : undefined;
+  const expectedChallenge = clientChallenge ?? commitments.challenge;
   const verificationData = verification.kind === "complete" ? verification.data : undefined;
   const values = verificationData?.decoded?.formatted ?? live?.formatted ?? formatArchived(observation.decoded, knownPolicy);
   const entries = Object.entries(values);
@@ -112,17 +99,16 @@ function Result({
     && verifierAddress.toLowerCase() === TRUSTED_VERIFIER.toLowerCase());
 
   async function verify() {
-    if (!payload) return;
+    if (!knownPolicy || !payload || !expectedChallenge) return;
     setVerification({ kind: "running" });
     try {
-      const chosenPolicy = knownPolicy ?? (needPolicy ? parsePolicy(policyText) : undefined);
-      const data = await postVerify(baseUrl, {
-        ...(chosenPolicy && (requestPolicy || !verifyFeed) ? { policy: chosenPolicy } : verifyFeed ? { feed: verifyFeed } : {}),
-        canonicalPayload: payload,
-        ...(attestationDoc ? { attestationDoc } : {}),
-        expectedPolicyHash: commitments.policyHash,
+      const data = await verifyObservationInBrowser({
+        policy: knownPolicy,
+        evidence,
+        expectedPolicyHash: request?.expectedPolicyHash ?? commitments.policyHash,
         expectedCaHash: commitments.caBundleHash,
-        expectedChallenge: commitments.challenge,
+        expectedChallenge,
+        challengeSource: clientChallenge ? "client" : "archive",
       });
       setVerification({ kind: "complete", data });
     } catch (error) {
@@ -152,8 +138,8 @@ function Result({
   const metadata = [
     ["observationId", observationId],
     ["startedAt", formatDate(live?.header.startedAtMs ?? archivedStartedAtMs(payload))],
-    ["observedAt", formatDate(live?.observedAtMs ?? archived?.observedAtMs)],
-    ["sourceTimestamp", formatDate(live?.header.sourceTimestampMs ?? archived?.sourceTimestampMs)],
+    ["observedAt", formatDate(live?.observedAtMs ?? detail?.observedAtMs)],
+    ["sourceTimestamp", formatDate(live?.header.sourceTimestampMs ?? detail?.sourceTimestampMs)],
     ["evidenceKind", evidenceKind],
     ["profileId", profileId],
   ];
@@ -189,17 +175,10 @@ function Result({
           {receipt?.reference && <p className="muted">Reference <code>{receipt.reference}</code></p>}
         </section>
       )}
-      {needPolicy && payload && (
-        <div className="field flow-small">
-          <label htmlFor={policyInputId}>Archived custom policy JSON</label>
-          <textarea id={policyInputId} className="code-input" rows={5} spellCheck={false}
-            value={policyText} onChange={(event) => setPolicyText(event.target.value)} />
-          <p className="muted">Use the policy that produced this observation.</p>
-        </div>
-      )}
+      {!knownPolicy && <p className="muted">The feed policy is missing from this observation.</p>}
       <div className="row wrap">
-        <button className="button button-primary" type="button" disabled={!payload || verification.kind === "running" || (needPolicy && !policyText.trim())}
-          onClick={() => void verify()}>{verification.kind === "running" ? "Checking payload…" : "Verify Payload (/v1/verify)"}</button>
+        <button className="button button-primary" type="button" disabled={!knownPolicy || !payload || !expectedChallenge || verification.kind === "running"}
+          onClick={() => void verify()}>{verification.kind === "running" ? "Verifying in browser…" : "Verify ZK proof (in browser)"}</button>
         <button className="button" type="button" onClick={() => download(observationId, { ...observation, request, commitments })}>
           Download Evidence JSON
         </button>
@@ -212,15 +191,20 @@ function Result({
       {!payload && <p className="muted">This evidence does not include a canonical payload.</p>}
       {verification.kind === "failed" && <p className="inline-error" role="alert">{verification.message}</p>}
       {verificationData && (
-        <section className="verification flow-small" aria-label="Payload verification" aria-live="polite">
+        <section className="verification flow-small" aria-label="Proof verification" aria-live="polite">
           <div className="row split wrap">
-            <h3>Payload checks</h3>
-            <Badge tone={verificationData.ok ? "good" : "bad"}>{verificationData.ok ? "Verified" : "Checks failed"}</Badge>
+            <h3>Browser ZK checks</h3>
+            <div className="row wrap">
+              <Badge tone="neutral">Barretenberg WASM · {verificationData.durationMs} ms</Badge>
+              <Badge tone={verificationData.ok ? "good" : "bad"}>{verificationData.ok ? "Verified locally" : "Checks failed"}</Badge>
+            </div>
           </div>
           <p className="muted">
-            {verificationData.checks.some((check) => check.name === "nitro_attestation" && check.ok)
-              ? "Verified payload commitments and AWS Nitro attestation."
-              : "These checks do not verify a Nitro attestation or ZK proof."}
+            {verificationData.ok
+              ? verificationData.challengeSource === "client"
+                ? "Verified locally in your browser (zero gateway calls) against this browser's challenge, pinned VKs, and AWS Nitro Root-G1."
+                : "Verified locally in your browser (zero gateway calls) as a historical archive replay against the archived challenge, pinned VKs, and AWS Nitro Root-G1."
+              : "Local browser verification rejected this observation."}
           </p>
           {verificationData.error && <p>{verificationData.error}</p>}
           <ul className="check-rows">

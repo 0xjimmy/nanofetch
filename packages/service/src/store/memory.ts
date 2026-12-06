@@ -95,8 +95,11 @@ export class MemoryStore implements ServiceStore {
 
   async upsertPurchase(purchase: PurchaseRecord): Promise<void> {
     const previous = this.purchases.get(purchase.purchaseId);
+    const createdAtMs = purchase.status === "reserved"
+      ? purchase.createdAtMs
+      : previous?.createdAtMs ?? purchase.createdAtMs;
     this.purchases.set(purchase.purchaseId, structuredClone({
-      ...purchase, createdAtMs: previous?.createdAtMs ?? purchase.createdAtMs,
+      ...purchase, createdAtMs,
     }));
   }
 

@@ -1,6 +1,6 @@
 import type { FeedPolicy, PayloadHeader } from "../types.ts";
 import { BUNDLED_MEASUREMENTS } from "./catalog.generated.ts";
-import { bytesToHex, sha256Hex } from "./policy.ts";
+import { bytesToHex, sha256Bytes, sha256Hex } from "./policy.ts";
 
 export const MAX_ATTESTATION_BYTES = 16 << 10;
 export const DEFAULT_TIMEOUT_MS = 10_000;
@@ -35,6 +35,22 @@ export interface VerifiedNitroAttestation {
   nonceHex: string;
   validFromMs: number;
   validUntilMs: number;
+}
+
+type NitroAttestationOptions = {
+  trustedRootPem?: string;
+  expectedPcrs: readonly [string, string, string];
+  expectedUserDataHex: string;
+};
+
+export interface NitroProofCertificate {
+  /** DER subject contents, padded to 191 bytes, followed by the content length. */
+  subject: Uint8Array;
+  /** The 96-byte P-384 point, without the uncompressed point prefix. */
+  key: Uint8Array;
+  notBeforeMs: number;
+  notAfterMs: number;
+  pathLength: number | undefined;
 }
 
 const HASH_384_HEX = /^[0-9a-f]{96}$/;
@@ -499,14 +515,10 @@ async function verifyCertSignature(child: ParsedX509Cert, parent: ParsedX509Cert
   return crypto.subtle.verify({ name: "ECDSA", hash }, key, child.sigBytesP1363, tbs);
 }
 
-export async function verifyNitroAttestationDoc(
+async function authenticateNitroAttestation(
   attestationDocB64: string,
-  options: {
-    trustedRootPem?: string;
-    expectedPcrs: readonly [string, string, string];
-    expectedUserDataHex: string;
-  },
-): Promise<VerifiedNitroAttestation> {
+  options: NitroAttestationOptions,
+) {
   if (options.expectedPcrs.some((pcr) => !HASH_384_HEX.test(pcr)) || !HASH_256_HEX.test(options.expectedUserDataHex)) {
     throw new TypeError("Invalid Nitro verification expectations");
   }
@@ -651,7 +663,7 @@ export async function verifyNitroAttestationDoc(
   const sigValid = await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-384" }, leafKey, signature, sigStructure);
   if (!sigValid) throw new Error("Invalid Nitro COSE signature");
 
-  return {
+  const attestation: VerifiedNitroAttestation = {
     timestampMs,
     pcrs: [actualPcrs[0]!, actualPcrs[1]!, actualPcrs[2]!],
     userDataHex,
@@ -659,6 +671,48 @@ export async function verifyNitroAttestationDoc(
     validFromMs: Math.max(...chain.map((cert) => cert.notBeforeMs)),
     validUntilMs: Math.min(...chain.map((cert) => cert.notAfterMs)),
   };
+  return { attestation, chain, bundleCerts };
+}
+
+export async function verifyNitroAttestationDoc(attestationDocB64: string, options: NitroAttestationOptions) {
+  return (await authenticateNitroAttestation(attestationDocB64, options)).attestation;
+}
+
+// The BB profile proves the four links in cabundle order. Authenticate the path
+// with Web Crypto first, then require that exact path for the public inputs.
+export async function verifyNitroProofAttestation(attestationDocB64: string, options: NitroAttestationOptions) {
+  const { attestation, chain, bundleCerts } = await authenticateNitroAttestation(attestationDocB64, options);
+  const ordered = chain.toReversed();
+  const root = ordered[0];
+  if (!root || ordered.length !== 5 || bundleCerts.length !== 4 ||
+    bundleCerts.some((cert, index) => !bytesEqual(cert.raw, ordered[index]!.raw))) {
+    throw new Error("The ZK profile requires the four authenticated certificate links in order.");
+  }
+  const certificates = ordered.map((cert): NitroProofCertificate => {
+    const subject = readDerNode(cert.subjectRaw, 0);
+    const name = cert.subjectRaw.subarray(subject.contentStart, subject.end);
+    if (subject.tag !== 0x30 || subject.end !== cert.subjectRaw.length || name.length === 0 || name.length >= 192) {
+      throw new Error("The certificate name is outside the ZK profile.");
+    }
+    const subjectInput = new Uint8Array(192);
+    subjectInput.set(name);
+    subjectInput[191] = name.length;
+    const spki = readDerNode(cert.spkiRaw, 0);
+    const keyBits = readDerChildren(cert.spkiRaw, spki)[1];
+    if (!keyBits || keyBits.tag !== 0x03 || keyBits.end - keyBits.contentStart !== 98 ||
+      cert.spkiRaw[keyBits.contentStart] !== 0 || cert.spkiRaw[keyBits.contentStart + 1] !== 4 ||
+      cert.notBeforeMs < 0 || (cert.pathLenConstraint ?? 0) > 127) {
+      throw new Error("The certificate key or validity is outside the ZK profile.");
+    }
+    return {
+      subject: subjectInput,
+      key: cert.spkiRaw.slice(keyBits.contentStart + 2, keyBits.end),
+      notBeforeMs: cert.notBeforeMs,
+      notAfterMs: cert.notAfterMs,
+      pathLength: cert.pathLenConstraint,
+    };
+  });
+  return { attestation, rootHash: await sha256Bytes(root.raw), certificates };
 }
 
 export function checkObservationTime(policy: FeedPolicy, header: PayloadHeader, observedAtMs: number): void {
@@ -690,7 +744,7 @@ export function checkObservationTime(policy: FeedPolicy, header: PayloadHeader, 
 export function checkLiveFreshness(
   policy: FeedPolicy,
   header: PayloadHeader,
-  att: VerifiedNitroAttestation,
+  att: Pick<VerifiedNitroAttestation, "timestampMs" | "validFromMs" | "validUntilMs">,
   options: { nowMs: number; maxAgeMs: number; maxSkewMs: number },
 ): void {
   const { nowMs, maxAgeMs, maxSkewMs } = options;

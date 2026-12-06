@@ -1,29 +1,27 @@
 import type { Hono } from "hono";
 
 import { buildReconciledReceipt, checkAuth, verifyEip3009CredentialSignature } from "../../payments/index.ts";
-import type { PaymentQuote } from "../../payments/index.ts";
+import { ZK_EVIDENCE, ZK_MAX_AGE_MS } from "../../prover/zk.ts";
+import type { BbEvidence } from "../../prover/zk.ts";
 import {
-  AWS_NITRO_ROOT_PEM, bytesToHex, checkLiveFreshness, checkObservationTime, decodeCanonicalPayload,
+  AWS_NITRO_ROOT_PEM, bytesToHex, canonicalJson, checkLiveFreshness, checkObservationTime, decodeCanonicalPayload,
   extractCanonicalPayloadB64, findFeedByName, resolveRequestAndHash, sha256Hex, validateAndHashPolicy,
   verifyNitroAttestationDoc,
 } from "../../protocol/index.ts";
 import { BUNDLED_MEASUREMENTS } from "../../protocol/catalog.generated.ts";
 import type {
   DecodedObservation, FeedPolicy, JobRecord, JobStepName, JobStepStatus, ObservationDetail,
-  ObserveFailure, ObserveGatewayResponse, PaymentReceiptSummary,
-  ProverObserveEnvelope, ProverObserveRequest, PurchaseRecord,
+  ObserveFailure, ObserveGatewayResponse,
+  ProverObserveRequest, PurchaseRecord,
 } from "../../types.ts";
-import { isHash, isObject, JOB_HEADER, RAW_EVIDENCE, readJsonBody } from "../app.ts";
+import { isHash, isObject, JOB_HEADER, readJsonBody } from "../app.ts";
 import type { GatewayDependencies } from "../app.ts";
 
-const steps: ReadonlyArray<readonly [JobStepName, string]> = [
-  ["auth_checked", "Check authorization"],
-  ["cache_checked", "Check prover cache"],
-  ["prover_dispatched", "Send request to the prover"],
-  ["enclave_observed", "Decode observation"],
-  ["archived_r2", "Save observation"],
-  ["payment_settled", "Settle payment or use quota"],
-];
+import {
+  failObservation, finishObservation, markStep, observationSteps, ObservationError, proveObservation,
+  PURCHASE_RESERVATION_TTL_MS,
+} from "../observation-work.ts";
+import type { ObservationBuyer, ObservationWork, SelectedObservation } from "../observation-work.ts";
 
 export async function resolvePolicy(input: Record<string, unknown>) {
   if (input["feed"] !== undefined && input["policy"] === undefined) {
@@ -42,13 +40,14 @@ export async function resolvePolicy(input: Record<string, unknown>) {
   throw new Error("Specify one feed or one inline policy.");
 }
 
-async function parseObserve(value: unknown, pricing: Record<string, string>, defaultChallenge?: string) {
+async function parseObserve(value: unknown, defaultChallenge?: string): Promise<SelectedObservation> {
   if (!isObject(value)) throw new Error("The request must be a JSON object.");
-  const evidenceKind = value["evidenceKind"] === undefined ? RAW_EVIDENCE : value["evidenceKind"];
-  if (typeof evidenceKind !== "string" || !Object.hasOwn(pricing, evidenceKind)) {
-    throw new Error("The evidence kind is not available.");
+  const requestedKind = value["evidenceKind"];
+  if (requestedKind !== undefined && requestedKind !== ZK_EVIDENCE && requestedKind !== "zk") {
+    throw new Error("Observations require a ZK proof.");
   }
-  const parsed: ProverObserveRequest = { evidenceKind };
+  if (value["knownChainStates"] !== undefined) throw new Error("The gateway supplies its own verified cache hints.");
+  const parsed: ProverObserveRequest = { evidenceKind: ZK_EVIDENCE };
   for (const key of ["challenge", "expectedPolicyHash", "expectedCaHash"] as const) {
     const field = value[key];
     if (field === undefined) continue;
@@ -77,7 +76,7 @@ async function parseObserve(value: unknown, pricing: Record<string, string>, def
   else parsed.policy = resolved.policy;
   // Make the prover reject an outdated feed catalog before it starts the observation.
   parsed.expectedPolicyHash = resolved.policyHash;
-  return { ...resolved, request: parsed, evidenceKind };
+  return { ...resolved, request: parsed, evidenceKind: ZK_EVIDENCE };
 }
 
 function generateFreshChallenge(): string {
@@ -88,7 +87,7 @@ function generateFreshChallenge(): string {
   return bytesToHex(random);
 }
 
-function decodeEvidence(envelope: ProverObserveEnvelope, policy: FeedPolicy) {
+export function decodeEvidence(envelope: BbEvidence, policy: FeedPolicy) {
   const payload = extractCanonicalPayloadB64(envelope);
   if (!payload) throw new Error("The evidence does not contain a canonical payload.");
   return decodeCanonicalPayload(payload, policy.output);
@@ -98,11 +97,13 @@ function message(error: unknown): string {
   return error instanceof Error ? error.message : "The request is invalid.";
 }
 
-async function authenticateEvidence(
-  envelope: ProverObserveEnvelope,
+export async function verifyObservationEvidence(
+  envelope: BbEvidence,
   policy: FeedPolicy,
   decoded: DecodedObservation,
   deps: GatewayDependencies,
+  historical = false,
+  signal?: AbortSignal,
 ): Promise<number> {
   const expectedPcrs = deps.nitroTrust?.expectedPcrs ?? [
     BUNDLED_MEASUREMENTS.Measurements.PCR0,
@@ -111,46 +112,31 @@ async function authenticateEvidence(
   ];
   const trustedRootPem = deps.nitroTrust?.rootPem ?? AWS_NITRO_ROOT_PEM;
   const trustedCaHashes = deps.nitroTrust?.trustedCaHashes;
-  if (trustedCaHashes && trustedCaHashes.length > 0 && !trustedCaHashes.includes(decoded.header.caBundleHash)) {
+  if (trustedCaHashes?.length && !trustedCaHashes.includes(decoded.header.caBundleHash)) {
     throw new Error("The observation HTTPS CA digest is not trusted.");
   }
-  const freshness = {
-    nowMs: (deps.nowMs ?? Date.now)(),
-    maxAgeMs: deps.maxObservationAgeMs ?? 60_000,
-    maxSkewMs: deps.maxClockSkewMs ?? 5_000,
-  };
-
-  const attestationDoc = envelope.attestationDoc ?? envelope.rawEvidence?.attestationDoc;
-  if (envelope.evidenceKind === RAW_EVIDENCE) {
-    if (!attestationDoc) throw new Error("The Nitro evidence has no attestation document.");
-    const verified = await verifyNitroAttestationDoc(attestationDoc, {
-      trustedRootPem,
-      expectedPcrs,
-      expectedUserDataHex: decoded.observationDigest,
+  const verified = await verifyNitroAttestationDoc(envelope.rawEvidence.attestationDoc, {
+    trustedRootPem,
+    expectedPcrs,
+    expectedUserDataHex: decoded.observationDigest,
+  });
+  if (verified.timestampMs !== envelope.observedAtMs) throw new Error("Proof and attestation times differ.");
+  checkObservationTime(policy, decoded.header, verified.timestampMs);
+  if (!historical) {
+    checkLiveFreshness(policy, decoded.header, verified, {
+      nowMs: (deps.nowMs ?? Date.now)(),
+      maxAgeMs: deps.maxObservationAgeMs ?? ZK_MAX_AGE_MS,
+      maxSkewMs: deps.maxClockSkewMs ?? 5_000,
     });
-    checkObservationTime(policy, decoded.header, verified.timestampMs);
-    checkLiveFreshness(policy, decoded.header, verified, freshness);
-    return verified.timestampMs;
   }
-
-  if (!deps.verifyZkEvidence) {
-    throw new Error("ZK evidence verification is not configured on this gateway.");
-  }
-  await deps.verifyZkEvidence(envelope, decoded, policy);
-  if (attestationDoc) {
-    const verified = await verifyNitroAttestationDoc(attestationDoc, {
-      trustedRootPem,
-      expectedPcrs,
-      expectedUserDataHex: decoded.observationDigest,
-    });
-    checkObservationTime(policy, decoded.header, verified.timestampMs);
-    checkLiveFreshness(policy, decoded.header, verified, freshness);
-    return verified.timestampMs;
-  }
-  return freshness.nowMs;
+  await deps.proofs.verify({
+    evidence: envelope, policy, caHash: decoded.header.caBundleHash,
+    challenge: decoded.header.challenge, historical,
+  }, signal);
+  return verified.timestampMs;
 }
 
-function makeResponse(
+export function makeResponse(
   job: JobRecord,
   observation: ObservationDetail,
   decoded: DecodedObservation,
@@ -199,14 +185,19 @@ export function registerObserveRoute(app: Hono, deps: GatewayDependencies): void
       authMode: "unauthenticated",
       feedName: null,
       policyHash: null,
-      evidenceKind: RAW_EVIDENCE,
+      evidenceKind: ZK_EVIDENCE,
       status: "running",
-      steps: steps.map(([name, label]) => ({ name, label, status: "pending" })),
+      steps: observationSteps.map(([name, label]) => ({ name, label, status: "pending" })),
       observationId: null,
       error: null,
     };
     c.header(JOB_HEADER, job.jobId);
     c.header("Cache-Control", "no-store");
+    function replyAccepted(jobId: string) {
+      c.header(JOB_HEADER, jobId);
+      c.header("Retry-After", "2");
+      return c.json({ jobId, status: "accepted" }, 202);
+    }
 
     let adoptedClientJobId = false;
     let jobIdLocked = false;
@@ -240,31 +231,13 @@ export function registerObserveRoute(app: Hono, deps: GatewayDependencies): void
       }
     }
 
-    function setStep(name: JobStepName, status: JobStepStatus, detail?: string) {
-      const step = job.steps.find((item) => item.name === name);
-      if (!step) return;
-      const now = Date.now();
-      step.status = status;
-      step.startedAtMs ??= now;
-      if (status !== "running") {
-        step.finishedAtMs = now;
-        step.durationMs = now - step.startedAtMs;
-      }
-      if (detail !== undefined) step.detail = detail;
-    }
-
-    let activeStep: JobStepName = "auth_checked";
+    const setStep = (name: JobStepName, status: JobStepStatus, detail?: string) => markStep(job, name, status, detail);
     let charged: boolean | undefined = false;
-    async function startStep(name: JobStepName) {
-      activeStep = name;
-      setStep(name, "running");
-      await saveJob().catch(() => {});
-    }
 
     async function fail(error: ObserveFailure, status: 400 | 401 | 402 | 409 | 429 | 501 | 502 | 503 | 504, response?: Response) {
       job.status = "failed";
       job.error = { ...error, ...(charged === undefined ? {} : { charged }) };
-      setStep(activeStep, "failed");
+      setStep("auth_checked", "failed");
       for (const step of job.steps) {
         if (step.status === "pending") step.status = "skipped";
       }
@@ -279,7 +252,7 @@ export function registerObserveRoute(app: Hono, deps: GatewayDependencies): void
       try {
         const body = await readJsonBody(c.req.raw, { integerTokensOnly: true });
         raw = body.raw;
-        selected = await parseObserve(body.value, deps.pricing, deps.defaultChallenge);
+        selected = await parseObserve(body.value, deps.defaultChallenge);
       } catch (error) {
         return await fail({ stage: "input", code: "invalid_request", message: message(error) }, 400);
       }
@@ -287,16 +260,8 @@ export function registerObserveRoute(app: Hono, deps: GatewayDependencies): void
       job.feedName = selected.feedName;
       job.policyHash = selected.policyHash;
       job.evidenceKind = selected.evidenceKind;
-      if (selected.evidenceKind !== RAW_EVIDENCE && !deps.verifyZkEvidence) {
-        return await fail({
-          stage: "proof",
-          code: "unsupported_evidence",
-          message: "ZK evidence verification is not configured on this gateway.",
-        }, 501);
-      }
-      activeStep = "auth_checked";
       setStep("auth_checked", "running");
-      const result = await checkAuth(c.req.raw, deps.store);
+      const result = await checkAuth(c.req.raw, deps.store, deps.queue !== undefined);
       if (!result.ok) {
         job.authMode = "api-key";
         return await fail(result.error, result.status);
@@ -304,18 +269,25 @@ export function registerObserveRoute(app: Hono, deps: GatewayDependencies): void
       const auth = result.auth;
       job.authMode = auth.mode;
 
-      let paid: (PaymentQuote & { payer: string; protocol: "mpp" | "x402"; purchaseId: string; request: Request }) | undefined;
+      let buyer: ObservationBuyer;
       let observationId = "obs_" + crypto.randomUUID();
+      const bodyHash = await sha256Hex(raw);
+      const makeRequestKey = (owner: string) => sha256Hex("nanofetch:queued-request:v1", owner, bodyHash);
       if (auth.mode === "api-key") {
-        await adoptProposedJobId();
-        await saveJob().catch(() => {});
+        buyer = { mode: "api-key", keyHash: auth.key.keyHash, quotaLimit: auth.key.quotaLimit };
+        if (auth.key.quotaUsed >= auth.key.quotaLimit) {
+          if (deps.queue && proposedJobId && CLIENT_JOB_ID_RE.test(proposedJobId)) {
+            const pending = await deps.queue.lookup(await makeRequestKey(buyer.keyHash + ":" + proposedJobId), true);
+            if (pending) return replyAccepted(pending);
+          }
+          return await fail({ stage: "auth", code: "quota_exceeded", message: "The API key has no remaining quota." }, 429);
+        }
       } else {
         if (!deps.paymentGate) {
           return await fail({ stage: "auth", code: "payments_unavailable", message: "Use a valid API key." }, 401);
         }
-        const amount = deps.pricing[selected.evidenceKind];
-        if (amount === undefined) throw new Error("The evidence kind has no price.");
-        const quote = { amount, requestHash: await sha256Hex(raw) };
+        const amount = deps.pricing[ZK_EVIDENCE];
+        const quote = { amount, requestHash: bodyHash };
         const headers = new Headers(c.req.raw.headers);
         if (auth.mode === "x402") headers.delete("Authorization");
         const paymentRequest = new Request(c.req.url, { method: c.req.method, headers });
@@ -323,7 +295,7 @@ export function registerObserveRoute(app: Hono, deps: GatewayDependencies): void
         if (auth.mode !== "unauthenticated") {
           observationId = "obs_" + await sha256Hex(auth.purchaseId + ":" + quote.requestHash);
           const purchase = await deps.store.getPurchase(auth.purchaseId);
-          const validSignature = purchase !== null && (purchase.status === "settled" || purchase.status === "pending")
+          const validSignature = purchase !== null && (purchase.status === "settled" || purchase.status === "pending" || purchase.status === "reserved")
             ? Boolean(auth.authorization && auth.signature &&
                 await verifyEip3009CredentialSignature(auth.authorization, auth.signature))
             : false;
@@ -338,8 +310,8 @@ export function registerObserveRoute(app: Hono, deps: GatewayDependencies): void
             charged = true;
             await adoptProposedJobId();
             const archived = await deps.store.getObservation(observationId);
-            if (!archived) throw new Error("The archive could not load the paid observation.");
-            const decoded = await decodeEvidence(archived.evidence, selected.policy);
+            if (archived?.evidenceKind !== ZK_EVIDENCE) throw new Error("The archive could not load the paid ZK observation.");
+            const decoded = await decodeEvidence(deps.proofs.parse(archived.evidence), selected.policy);
             const restored = { ...archived, receipt: purchase.receipt };
             if (!archived.receipt) {
               await (deps.recordSettledPurchase
@@ -361,12 +333,37 @@ export function registerObserveRoute(app: Hono, deps: GatewayDependencies): void
             return c.json(makeResponse(job, restored, decoded, 0, true));
           }
 
+          if (purchase && validSignature && purchase.status === "reserved") {
+            if (purchase.observationId !== observationId) {
+              return await fail({
+                stage: "payment", code: "purchase_conflict",
+                message: "The paid credential belongs to a different request.",
+              }, 409);
+            }
+            if (deps.queue) {
+              const pending = await deps.queue.lookup(await makeRequestKey(auth.purchaseId), false);
+              if (pending) return replyAccepted(pending);
+            }
+            const nowMs = (deps.nowMs ?? Date.now)();
+            if (nowMs - purchase.createdAtMs < PURCHASE_RESERVATION_TTL_MS) {
+              return await fail({
+                stage: "payment", code: "purchase_pending",
+                message: "A request is currently archiving this paid observation. Retry shortly.",
+              }, 409);
+            }
+            // A stale pre-settlement reservation never submitted an on-chain transfer; allow resuming.
+          }
+
           if (purchase && validSignature && purchase.status === "pending") {
             if (purchase.observationId !== observationId) {
               return await fail({
                 stage: "payment", code: "purchase_conflict",
                 message: "The paid credential belongs to a different request.",
               }, 409);
+            }
+            if (deps.queue) {
+              const pending = await deps.queue.lookup(await makeRequestKey(auth.purchaseId), false);
+              if (pending) return replyAccepted(pending);
             }
             if (deps.paymentGate.checkSettled && auth.authorization) {
               const settledOnChain = await deps.paymentGate
@@ -380,7 +377,7 @@ export function registerObserveRoute(app: Hono, deps: GatewayDependencies): void
                 .catch(() => null);
               if (settledOnChain) {
                 const archived = await deps.store.getObservation(observationId);
-                if (archived) {
+                if (archived?.evidenceKind === ZK_EVIDENCE) {
                   const reconciledReceipt = buildReconciledReceipt({
                     protocol: auth.mode,
                     amount: purchase.amount,
@@ -411,7 +408,7 @@ export function registerObserveRoute(app: Hono, deps: GatewayDependencies): void
                     }, 502);
                   }
                   await adoptProposedJobId();
-                  const decoded = await decodeEvidence(archived.evidence, selected.policy);
+                  const decoded = await decodeEvidence(deps.proofs.parse(archived.evidence), selected.policy);
                   job.observationId = archived.observationId;
                   job.status = "completed";
                   setStep("auth_checked", "ok");
@@ -445,189 +442,48 @@ export function registerObserveRoute(app: Hono, deps: GatewayDependencies): void
         if (auth.mode === "unauthenticated") {
           throw new Error("The payment did not identify a credential.");
         }
-        paid = {
-          ...quote, protocol: auth.mode, purchaseId: auth.purchaseId,
-          payer: precheck.payer, request: paymentRequest,
+        const credential = headers.get(auth.mode === "x402" ? "PAYMENT-SIGNATURE" : "Authorization");
+        if (!credential) throw new Error("The payment credential is missing.");
+        buyer = {
+          ...quote, mode: auth.mode, purchaseId: auth.purchaseId, payer: precheck.payer,
+          url: paymentRequest.url, credential,
+          ...(auth.authorization ? { validBefore: auth.authorization.validBefore } : {}),
         };
-        await adoptProposedJobId();
-        await saveJob().catch(() => {});
       }
+      await adoptProposedJobId();
       setStep("auth_checked", "ok");
-
-      await startStep("cache_checked");
-      let request = selected.request;
-      if (deps.cacheAdapter.name === "noop") {
-        setStep("cache_checked", "skipped", "No prover cache is configured.");
-      } else {
+      const work: ObservationWork = { job, selected, observationId, buyer };
+      if (deps.queue) {
+        const owner = buyer.mode === "api-key"
+          ? buyer.keyHash + ":" + (proposedJobId && CLIENT_JOB_ID_RE.test(proposedJobId) ? proposedJobId : observationId)
+          : buyer.purchaseId;
+        const requestKey = await makeRequestKey(owner);
+        const proofKey = await sha256Hex("nanofetch:queued-proof:v1", canonicalJson({
+          request: selected.request, policyHash: selected.policyHash, requestHash: selected.requestHash,
+        }));
         try {
-          const health = await deps.prover.health();
-          request = await deps.cacheAdapter.enrichObserveRequest({ ...request }, health, deps.store);
-          setStep("cache_checked", "ok");
-        } catch {
-          setStep("cache_checked", "skipped", "The prover cache is unavailable.");
-        }
-      }
-
-      await startStep("prover_dispatched");
-      const proverResult = await deps.prover.observe(request, { signal: c.req.raw.signal });
-      const proverMs = proverResult.durationMs;
-      if (!proverResult.ok) {
-        const { httpStatus, failure } = proverResult;
-        switch (httpStatus) {
-          case 400: case 429: case 501: case 502: case 503: case 504:
-            return await fail(failure, httpStatus);
-          default:
-            return await fail({ ...failure, upstreamStatus: failure.upstreamStatus ?? httpStatus }, 502);
-        }
-      }
-      setStep("prover_dispatched", "ok");
-      await startStep("enclave_observed");
-
-      const envelope = proverResult.envelope;
-      let decoded: DecodedObservation;
-      let observedAtMs: number;
-      try {
-        if (envelope.evidenceKind !== selected.evidenceKind) throw new Error("The evidence kind does not match.");
-        decoded = await decodeEvidence(envelope, selected.policy);
-        const { header } = decoded;
-        if (envelope.protocolVersion !== undefined && envelope.protocolVersion !== header.version) {
-          throw new Error("The evidence version does not match the payload.");
-        }
-        if (header.feedId !== selected.policy.feedId || header.policyHash !== selected.policyHash ||
-          header.requestHash !== selected.requestHash ||
-          header.challenge !== (selected.request.challenge ?? "0".repeat(64)) ||
-          (selected.request.expectedCaHash !== undefined && header.caBundleHash !== selected.request.expectedCaHash)) {
-          throw new Error("The payload commitments do not match the request.");
-        }
-        observedAtMs = await authenticateEvidence(envelope, selected.policy, decoded, deps);
-      } catch (error) {
-        return await fail({ stage: "proof", code: "invalid_evidence", message: message(error) }, 502);
-      }
-      setStep("enclave_observed", "ok");
-
-      const { header } = decoded;
-      const observation: ObservationDetail = {
-        observationId,
-        feedName: selected.feedName,
-        feedId: header.feedId,
-        policyHash: header.policyHash,
-        requestHash: header.requestHash,
-        caBundleHash: header.caBundleHash,
-        observedAtMs,
-        sourceTimestampMs: header.sourceTimestampMs,
-        evidenceKind: envelope.evidenceKind,
-        profileId: typeof envelope.profileId === "string" ? envelope.profileId : null,
-        protocolVersion: envelope.protocolVersion ?? header.version,
-        decoded: decoded.values,
-        receipt: null,
-        createdAtMs: Date.now(),
-        r2Key: `observations/${observationId}.json`,
-        evidence: envelope,
-        ...(selected.feedName === null ? { policy: selected.policy } : {}),
-      };
-
-      let withReceipt: ((response: Response) => Response) | undefined;
-      if (auth.mode === "api-key") {
-        const receipt: PaymentReceiptSummary = { protocol: "api-key", status: "quota_used" };
-        observation.receipt = receipt;
-        let remaining: number | null;
-        try {
-          await startStep("archived_r2");
-          remaining = await deps.store.completeApiKeyObservation(auth.key.keyHash, observation);
-        } catch {
-          return await fail({ stage: "archive", code: "archive_failed", message: "The gateway could not save the evidence." }, 502);
-        }
-        if (remaining === null) {
-          return await fail({ stage: "auth", code: "quota_exceeded", message: "The API key has no remaining quota." }, 429);
-        }
-        charged = true;
-        job.observationId = observation.observationId;
-        setStep("archived_r2", "ok");
-        setStep("payment_settled", "ok");
-        c.header("X-RateLimit-Remaining", String(remaining));
-        c.header("X-RateLimit-Limit", String(auth.key.quotaLimit));
-        await deps.cacheAdapter.ingestObserveResponse(envelope, deps.store).catch(() => {});
-        job.status = "completed";
-        await saveJob().catch(() => {});
-        return c.json(makeResponse(job, observation, decoded, proverMs));
-      }
-
-      // Acquire the purchase before using its deterministic archive ID. Otherwise a
-      // concurrent retry could overwrite the observation just before settlement.
-      const provisional: PurchaseRecord | undefined = paid ? {
-        purchaseId: paid.purchaseId,
-        payer: paid.payer,
-        protocol: paid.protocol,
-        amount: paid.amount,
-        asset: "USDC",
-        txHash: null,
-        receipt: null,
-        observationId,
-        status: "pending",
-        createdAtMs: Date.now(),
-      } : undefined;
-      if (provisional && !await deps.claimPurchase(provisional)) {
-        charged = undefined;
-        return await fail({
-          stage: "payment", code: "purchase_pending", message: "A request already uses this paid credential.",
-        }, 409);
-      }
-
-      try {
-        await startStep("archived_r2");
-        await deps.store.saveObservation(observation);
-      } catch {
-        if (provisional) await deps.store.upsertPurchase({ ...provisional, status: "failed" }).catch(() => {});
-        return await fail({ stage: "archive", code: "archive_failed", message: "The gateway could not save the evidence." }, 502);
-      }
-      job.observationId = observation.observationId;
-      setStep("archived_r2", "ok");
-      // A cache update is optional. The archive and the payment do not depend on it.
-      await deps.cacheAdapter.ingestObserveResponse(envelope, deps.store).catch(() => {});
-
-      await startStep("payment_settled");
-      if (paid && provisional && deps.paymentGate) {
-        charged = undefined;
-        const settlement = await deps.paymentGate.settleMppx(paid.request, paid, paid);
-        if (!settlement.ok) {
-          if (settlement.outcome === "unknown") {
-            return await fail({
-              stage: "payment", code: "settlement_unknown",
-              message: "The gateway could not confirm whether the payment settled.",
-            }, 502);
+          const accepted = await deps.queue.submit({ ...work, requestKey, proofKey });
+          if ("full" in accepted) {
+            return c.json({ stage: "prover", code: "queue_full", message: "The proof queue is full.", charged: false }, 429);
           }
-          charged = false;
-          await deps.store.upsertPurchase({ ...provisional, status: "failed" });
-          return await fail({ stage: "payment", code: "settlement_rejected", message: "The payment did not settle." },
-            402, settlement.response);
-        }
-        charged = true;
-        observation.receipt = settlement.receipt;
-        withReceipt = settlement.withReceipt;
-        const settledPurchase: PurchaseRecord = {
-          ...provisional,
-          txHash: settlement.receipt.reference ?? null,
-          receipt: settlement.receipt,
-          status: "settled",
-        };
-        const persistSettled = () => deps.recordSettledPurchase
-          ? deps.recordSettledPurchase(settledPurchase, observation)
-          : deps.saveObservationReceipt
-            ? deps.store.upsertPurchase(settledPurchase).then(() => deps.saveObservationReceipt!(observation))
-            : deps.store.recordSettledPurchase(settledPurchase, observation);
-        try {
-          await persistSettled();
+          return replyAccepted(accepted.jobId);
         } catch {
-          await persistSettled().catch((err) => {
-            console.error("Failed persisting settled purchase after facilitator success:", settledPurchase.purchaseId, err);
-          });
+          return c.json({ stage: "prover", code: "queue_unavailable", message: "The proof queue is unavailable. Retry the same request.", charged: false }, 503);
         }
       }
-      setStep("payment_settled", "ok");
-      job.status = "completed";
+      markStep(job, "fleet_ready", "skipped");
       await saveJob().catch(() => {});
-      const response = c.json(makeResponse(job, observation, decoded, proverMs));
-      return withReceipt ? withReceipt(response) : response;
+      const save = async () => { await saveJob().catch(() => {}); };
+      let response: Response;
+      try {
+        const verified = await proveObservation(deps, work, save, c.req.raw.signal);
+        response = await finishObservation(deps, work, verified, save);
+      } catch (error) {
+        response = error instanceof ObservationError
+          ? await failObservation(job, save, error.failure, error.status)
+          : await failObservation(job, save, { stage: "gateway", code: "observe_failed", message: "The gateway could not complete the observation." }, 502);
+      }
+      return c.newResponse(response.body, response);
     } catch {
       return await fail({
         stage: "gateway", code: "observe_failed", message: "The gateway could not complete the observation.",

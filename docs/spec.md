@@ -66,7 +66,8 @@ sequenceDiagram
     E->>N: Observation digest and fresh nonce
     N-->>E: Signed digest, measurements and end time
     E-->>P: Canonical payload and Nitro document
-    P-->>C: Raw Nitro v2 evidence
+    P->>P: Prove the observation and uncached certificate links
+    P-->>C: Barretenberg proofs and Nitro evidence
 ```
 
 ### Fetch and attest
@@ -77,7 +78,7 @@ Only the measured fetch path can request an observation document. It validates t
 
 The verifier checks the COSE ES384 signature and X.509 chain against its built-in AWS Root-G1. It requires nonzero PCR0, PCR1 and PCR2 that match trusted release measurements. It recomputes the payload digest and verifies the policy, request, CA digest, challenge and output encoding. All three raw evidence fields are mandatory. [Wire format and verification commands](../packages/tee/README.md)
 
-Raw evidence remains the default. A caller with a nonzero challenge can request `zk-nitro-v2` from a parent with a configured proof release. The parent proves the signed observation and each uncached certificate link. The native verifier checks all proofs against pinned verification keys and applies the same raw Nitro checks. Without a proof release, the parent returns HTTP 501 for ZK requests. [Proof format and verification limits](nitro-proof.md)
+The parent serves only `zk-nitro-v2` and requires a nonzero challenge. It proves the signed observation and each uncached certificate link. The native verifier checks all proofs against pinned verification keys and applies the Nitro checks. The parent returns HTTP 503 until a proof release is installed. [Proof format and verification limits](nitro-proof.md)
 
 ### CA publication and rotation
 
@@ -87,38 +88,38 @@ The consumer selects the allowed CA digest and trust interval for the entire req
 
 - The signed end time must be at or after the signed start time committed by the enclave. The duration must fit the policy.
 - Live checks require a finite maximum age and cap future skew. Event-time policies also check the source timestamp against the observed time and the caller's clock. Fetch-time policies establish when the enclave read the response.
-- A challenge is optional. A consumer that requires a fresh action supplies a nonzero, unpredictable 32-byte challenge and consumes it atomically. A latest-value store compares timestamps before applying an update.
+- The gateway generates a challenge when the caller omits it. For a one-time action, the caller supplies a nonzero, unpredictable 32-byte challenge and consumes it atomically. A latest-value store compares timestamps before applying an update.
 - Historical verification authenticates an observation at its signed time under the supplied release and CA rules. It applies event age at observation and the retroactive CA cutoff.
 
 ## Proof service and deployment
 
-The demo exposes `GET /health` and `POST /observe` on the Go parent. The parent and enclave run on one EC2 host. The planned gateway adds a policy catalog, fresh observations, and archived proofs. Callers can also reach an independent operator directly.
+The Go parent and enclave run on one EC2 host. The Cloudflare gateway offers a policy catalog, fresh observations, and archived proofs. Its native verifier runs independently of the proof host. Callers can also reach an operator directly. [Gateway setup](../packages/service/README.md)
 
 ### Cache and archive
 
-A future gateway can share work only when the image, policy, request, CA hash, evidence kind and challenge match. Save the payload and its Nitro document together with the release inputs. An archive consumer can verify them after the fleet shuts down. A lookup with no recorded observation returns a miss.
+The gateway sends known chain-state digests to the proof host. It restores any omitted link proofs from R2 using the D1 index, then verifies the complete proof. It archives the payload, Nitro document, and all proof bytes. An archive consumer can verify the result without contacting the proof host.
 
 ### Per-request payments
 
-The gateway supports free access, API keys with quotas, and paid delivery. The operator configures the price, payment network, and recipient. The release includes an x402 adapter and a common interface for other machine-payment libraries. The adapter quotes the price and verifies authorization. When a fresh or cached result passes verification, the gateway settles payment once and returns the result and receipt. If delivery fails, the same purchase ID retrieves both without a second charge. Pending and failed jobs incur no proof fee. [x402 authorization and settlement](https://github.com/x402-foundation/x402/blob/main/specs/x402-specification-v2.md)
+The gateway accepts API keys with quotas, x402, and MPP. The operator configures the price and payment recipient. The gateway archives the verified proof before it settles payment or uses quota. A repeat of a settled payment authorization retrieves the result and receipt without another charge. Pending and failed proof jobs incur no proof fee. [x402 authorization and settlement](https://github.com/x402-foundation/x402/blob/main/specs/x402-specification-v2.md)
 
 ### On-demand compute
 
-If a fresh proof needs a host, the controller starts a Nitro-capable EC2 instance and its enclave. The new host can serve a request as soon as its measured enclave is ready. The demo uses systemd to restore the enclave after exit.
+When fleet control is enabled, the gateway queues authorized proof requests in a Durable Object. An AWS controller starts the configured Nitro host when the first job needs it. The gateway waits for ZK readiness, then dispatches one proof at a time. The host uses systemd to start the enclave at boot and restart it after exit.
 
-The operator sets an idle timeout and a maximum fleet size. A minimum of zero lets the controller stop all idle hosts after active jobs finish. A higher minimum keeps capacity ready for live requests. Stopping the EC2 parent saves on-demand compute charges. Storage can still incur charges. [EC2 billing by instance state](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-instance-lifecycle.html)
+The gateway stops the host after five minutes with no queued or active proofs. The operator can change the idle timeout. Archive reads and verification do not start the host. Stopping the EC2 parent saves on-demand compute charges. Storage can still incur charges. [EC2 billing by instance state](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-instance-lifecycle.html)
 
 ### Deployment templates
 
-The service design includes an AWS-only template and an AWS with Cloudflare template. Both run the enclave on Nitro-capable EC2. Each supports paid requests, durable history, on-demand startup, and a configurable pool of warm hosts.
+The current template uses AWS with Cloudflare. It supports one on-demand Nitro host. The AWS-only template and multi-host fleet scaling are planned.
 
-| Function | AWS only | AWS with Cloudflare |
+| Function | AWS only (planned) | AWS with Cloudflare |
 | --- | --- | --- |
 | Gateway and payment adapters | API Gateway and Lambda | Workers |
-| Job coordination and purchase records | DynamoDB conditional writes | Durable Objects |
-| Hot cache and historical storage | DynamoDB cache and index, S3 proof objects | KV hot cache, R2 proof objects, D1 historical index |
-| Fleet control | AWS controller with a role scoped to the prover fleet | Cloudflare gateway calls the same AWS controller |
-| Proof generation | Optional Barretenberg prover on the Nitro parent. | Same AWS resources |
+| Job and purchase records | DynamoDB conditional writes | D1 |
+| Cache and archive | DynamoDB cache and index, S3 proof objects | R2 proof bytes and D1 index |
+| Fleet control | AWS controller scoped to the prover fleet | Optional Worker queue with one tag-scoped AWS host controller |
+| Proof generation | Barretenberg on the Nitro parent | Barretenberg on the Nitro parent |
 
 ## First-release acceptance criteria
 

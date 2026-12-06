@@ -136,7 +136,7 @@ async function parsePaidCredential(
   };
 }
 
-export async function checkAuth(request: Request, store: ServiceStore): Promise<AuthResult> {
+export async function checkAuth(request: Request, store: ServiceStore, allowExhausted = false): Promise<AuthResult> {
   const authorization = request.headers.get("Authorization");
   const bearer = /^Bearer\s+(.+)$/i.exec(authorization ?? "")?.[1];
   const apiKey = request.headers.get("x-api-key") ?? bearer;
@@ -149,7 +149,7 @@ export async function checkAuth(request: Request, store: ServiceStore): Promise<
         error: { stage: "auth", code: "invalid_api_key", message: "The API key is invalid or disabled." },
       };
     }
-    if (key.quotaUsed >= key.quotaLimit) {
+    if (!allowExhausted && key.quotaUsed >= key.quotaLimit) {
       return {
         ok: false,
         status: 429,

@@ -1,6 +1,7 @@
 import type { Hono } from "hono";
 
 import type { PaymentReceiptSummary } from "../../types.ts";
+import { ZK_EVIDENCE } from "../../prover/zk.ts";
 import type { GatewayDependencies } from "../app.ts";
 
 function publicReceipt(receipt: PaymentReceiptSummary | null): PaymentReceiptSummary | null {
@@ -20,7 +21,6 @@ function publicReceipt(receipt: PaymentReceiptSummary | null): PaymentReceiptSum
 export function registerArchiveRoutes(app: Hono, deps: GatewayDependencies): void {
   app.get("/v1/archive", async (c) => {
     const feed = c.req.query("feed");
-    const evidenceKind = c.req.query("evidenceKind");
     const offset = Number(c.req.query("offset") ?? "0");
     const limit = parseLimit(c.req.query("limit"));
     if (limit === null || !Number.isSafeInteger(offset) || offset < 0) {
@@ -28,7 +28,7 @@ export function registerArchiveRoutes(app: Hono, deps: GatewayDependencies): voi
     }
     const page = await deps.store.listObservations({
       ...(feed === undefined ? {} : { feedName: feed }),
-      ...(evidenceKind === undefined ? {} : { evidenceKind }),
+      evidenceKind: ZK_EVIDENCE,
       settledOnly: true,
       limit,
       offset,
@@ -42,7 +42,7 @@ export function registerArchiveRoutes(app: Hono, deps: GatewayDependencies): voi
 
   app.get("/v1/archive/:id", async (c) => {
     const observation = await deps.store.getObservation(c.req.param("id"));
-    if (!observation?.receipt) {
+    if (!observation?.receipt || observation.evidenceKind !== ZK_EVIDENCE) {
       return c.json({ code: "observation_not_found", message: "The observation does not exist." }, 404);
     }
     return c.json({ ...observation, receipt: publicReceipt(observation.receipt) });

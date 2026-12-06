@@ -14,16 +14,16 @@ Run the fixed policy in one measured Go program. The caller can use any operator
 
 ## Execution and verification order
 
-1. The parent sends the policy, CA bundle and optional challenge to the running enclave. The host relays TCP. A service starts the enclave on boot and restarts it after exit.
+1. The parent sends the policy, CA bundle, and nonzero challenge to the running enclave. The host relays TCP. A service starts the enclave on boot and restarts it after exit.
 2. The enclave serializes the request and records the hash of the exact bytes. It reads and checks a nonce-bound NSM time, then authenticates the HTTPS server and sends those bytes.
 3. The enclave checks HTTP framing and parses the response. It runs the policy, encodes the typed output, and gets a second nonce-bound Nitro document over the observation digest. The document supplies the end time.
-4. The consumer verifies the Nitro PKI signature, release measurements, digest, policy, CA, request, challenge and applicable time rules. It decodes the verified result. Only the origin can vouch for the underlying fact.
-5. If the caller requests ZK evidence, the configured parent uses the raw evidence to generate the observation and certificate-link proofs. The consumer still checks the raw evidence and applies its own freshness and replay rules. [Barretenberg proof reference](nitro-proof.md)
+4. The parent proves the signed observation and any certificate links the caller does not have.
+5. The consumer verifies the Barretenberg proofs, Nitro signature, measurements, digest, policy, CA, request, challenge, and time rules. The proof authenticates the result from the origin. It does not establish that the data is accurate. [Barretenberg proof reference](nitro-proof.md)
 
 ## Acceptance checks
 
 - Run the Go tests and the policy package checks. Cover every shipped feed, the wire request, extraction, exact decimals, malformed inputs, root and measurement substitutions, stale evidence and CA rotation.
-- Run `pnpm --dir packages/tee test:local` for live HTTPS with the test NSM. Run `pnpm --dir packages/tee nitro test` for hardware evidence. Match the PCRs against an approved release built separately from the observation host.
+- Run `pnpm --dir packages/tee test:local` to prove and verify a saved observation. Run `pnpm --dir packages/tee nitro test-zk` for cold and cached proofs on hardware. Match the PCRs against an approved release built separately from the observation host.
 - Restart a non-debug enclave. Verify an observation from the replacement, then remove the stage. Confirm the instance, volume, VPC, network resources, bucket and IAM resources are gone. Retain the evidence locally for archive verification.
 
 [Go package and run commands](../packages/tee/README.md) · [AWS Nitro trust model](https://docs.aws.amazon.com/enclaves/latest/user/verify-root.html)

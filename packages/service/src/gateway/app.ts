@@ -4,13 +4,15 @@ import { cors } from "hono/cors";
 import type { PaymentGate } from "../payments/index.ts";
 import { parseStrictJson } from "../protocol/index.ts";
 import type { NitroTrustConfig } from "../protocol/index.ts";
-import type { ProverCacheAdapter, ProverClient } from "../prover/index.ts";
+import { ZK_EVIDENCE } from "../prover/zk.ts";
+import type { BbProofs, ProverClient } from "../prover/index.ts";
 import type { ServiceStore } from "../store/index.ts";
 import type {
-  DecodedObservation, FeedPolicy, ObservationDetail, ProverObserveEnvelope,
+  ObservationDetail,
   PurchaseRecord, ServiceHealthResponse,
 } from "../types.ts";
 import { llmsText, openApiDocument } from "./discovery.ts";
+import type { ObservationQueue } from "./observation-work.ts";
 import { registerArchiveRoutes } from "./routes/archive.ts";
 import { registerCacheRoute } from "./routes/cache.ts";
 import { registerHealthRoute } from "./routes/health.ts";
@@ -19,20 +21,24 @@ import { registerObserveRoute } from "./routes/observe.ts";
 import { registerPoliciesRoute } from "./routes/policies.ts";
 import { registerVerifyRoute } from "./routes/verify.ts";
 
-export const RAW_EVIDENCE = "raw-nitro-v2";
-export const ZK_EVIDENCE = "zk";
 export const JOB_HEADER = "X-NanoFetch-Job-Id";
-export const DEFAULT_PRICING: Record<string, string> = { [RAW_EVIDENCE]: "0.001", [ZK_EVIDENCE]: "0.01" };
+export const DEFAULT_PRICING = { [ZK_EVIDENCE]: "0.01" };
 const MAX_INPUT_BYTES = 128 * 1024;
 
-type ClaimPurchase = (purchase: PurchaseRecord) => Promise<boolean>;
+export type ClaimPurchaseOptions = {
+  staleBeforeMs?: number;
+  reclaimReserved?: boolean;
+};
+
+type ClaimPurchase = (purchase: PurchaseRecord, options?: ClaimPurchaseOptions) => Promise<boolean>;
 
 export interface GatewayOptions {
   store: ServiceStore;
   prover: ProverClient;
-  cacheAdapter: ProverCacheAdapter;
+  proofs: BbProofs;
   paymentGate?: PaymentGate;
-  pricing?: Record<string, string>;
+  queue?: ObservationQueue;
+  pricing?: typeof DEFAULT_PRICING;
   runtime: ServiceHealthResponse["runtime"];
   contracts?: NonNullable<ServiceHealthResponse["contracts"]>;
   nitroTrust?: NitroTrustConfig;
@@ -41,14 +47,13 @@ export interface GatewayOptions {
   nowMs?: () => number;
   maxObservationAgeMs?: number;
   maxClockSkewMs?: number;
-  verifyZkEvidence?: (envelope: ProverObserveEnvelope, decoded: DecodedObservation, policy: FeedPolicy) => Promise<void>;
   claimPurchase?: ClaimPurchase;
   recordSettledPurchase?: (purchase: PurchaseRecord, detail: ObservationDetail) => Promise<void>;
   saveObservationReceipt?: (detail: ObservationDetail) => Promise<void>;
 }
 
 export interface GatewayDependencies extends GatewayOptions {
-  pricing: Record<string, string>;
+  pricing: typeof DEFAULT_PRICING;
   claimPurchase: ClaimPurchase;
 }
 
@@ -57,12 +62,18 @@ export function createApp(options: GatewayOptions): Hono {
   const deps: GatewayDependencies = {
     ...options,
     pricing: { ...DEFAULT_PRICING, ...options.pricing },
-    claimPurchase: options.claimPurchase ?? (async (purchase) => {
+    claimPurchase: options.claimPurchase ?? (async (purchase, claimOptions) => {
       if (claims.has(purchase.purchaseId)) return false;
       claims.add(purchase.purchaseId);
       try {
         const existing = await options.store.getPurchase(purchase.purchaseId);
-        if (existing && existing.status !== "failed") return false;
+        const reclaimable = existing === null
+          || existing.status === "failed"
+          || (existing.status === "reserved" && (
+            claimOptions?.reclaimReserved === true
+            || (claimOptions?.staleBeforeMs !== undefined && existing.createdAtMs <= claimOptions.staleBeforeMs)
+          ));
+        if (!reclaimable) return false;
         await options.store.upsertPurchase(purchase);
         return true;
       } finally {
@@ -77,7 +88,7 @@ export function createApp(options: GatewayOptions): Hono {
     allowHeaders: ["Content-Type", "Authorization", "X-API-Key", "PAYMENT-SIGNATURE"],
     exposeHeaders: [
       "WWW-Authenticate", "Payment-Receipt", "PAYMENT-REQUIRED", "PAYMENT-RESPONSE",
-      JOB_HEADER, "X-RateLimit-Remaining", "X-RateLimit-Limit",
+      JOB_HEADER, "X-RateLimit-Remaining", "X-RateLimit-Limit", "Retry-After",
     ],
   }));
   registerHealthRoute(app, deps);
@@ -104,6 +115,7 @@ export function isObject(value: unknown): value is Record<string, unknown> {
 export async function readJsonBody(
   request: Request,
   parseOptions?: { integerTokensOnly?: boolean },
+  limit = MAX_INPUT_BYTES,
 ): Promise<{ raw: string; value: unknown }> {
   if (!request.body) throw new Error("The request body must contain JSON.");
   const reader = request.body.getReader();
@@ -113,7 +125,7 @@ export async function readJsonBody(
   try {
     for (let next = await reader.read(); !next.done; next = await reader.read()) {
       size += next.value.byteLength;
-      if (size > MAX_INPUT_BYTES) throw new Error("The request body exceeds 128 KiB.");
+      if (size > limit) throw new Error("The request body exceeds the size limit.");
       raw += decoder.decode(next.value, { stream: true });
     }
     raw += decoder.decode();

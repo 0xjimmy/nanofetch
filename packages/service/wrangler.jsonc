@@ -4,6 +4,10 @@
   "main": "src/worker.ts",
   "compatibility_date": "2026-12-01",
   "compatibility_flags": ["nodejs_compat"],
+  "durable_objects": {
+    "bindings": [{ "name": "NITRO_FLEET", "class_name": "NitroFleet" }]
+  },
+  "migrations": [{ "tag": "nitro-fleet-v1", "new_sqlite_classes": ["NitroFleet"] }],
   "d1_databases": [
     {
       "binding": "SERVICE_DB",
@@ -21,7 +25,6 @@
   "vars": {
     "NANOFETCH_PROVER_URL": "http://127.0.0.1:8080",
     "X402_FACILITATOR_URL": "https://x402.org/facilitator",
-    "PRICE_RAW_USD": "0.001",
     "PRICE_ZK_USD": "0.01"
   }
 }
