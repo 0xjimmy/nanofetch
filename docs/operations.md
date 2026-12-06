@@ -97,3 +97,5 @@ Archive verification uses the expected policy and challenge, the signed observat
 ## Measure a temporary host
 
 Run `pnpm nf verify-deploy --stage qualification --mode full-zk --benchmark --json` on an isolated deployment. It stops and starts the host five times and submits 100 sequential requests. Each sample uses fresh HTTPS data and a new challenge. It records the time to readiness, time through first verification, fetch and proof durations, and peak worker RSS. The command stops the host when the measurements finish. Check the Spot quote for the host's actual zone and interval. EBS storage and applicable public address charges are separate from running-instance time.
+
+A merge to `main` starts CI. After all checks pass, deployment uses the checked commit and the web assets from that run. The deploy job authenticates the published prover bundle against the release pins. A manual hosted deployment builds its web assets from the selected revision.

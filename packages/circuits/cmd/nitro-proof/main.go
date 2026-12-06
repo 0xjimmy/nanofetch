@@ -24,7 +24,9 @@ import (
 	"github.com/0xjimmy/nanofetch/packages/tee/protocol"
 	"github.com/0xjimmy/nanofetch/packages/tee/verifier"
 	"github.com/consensys/gnark-crypto/ecc"
+	g16 "github.com/consensys/gnark/backend/groth16/bn254"
 	"github.com/consensys/gnark/constraint"
+	cs "github.com/consensys/gnark/constraint/bn254"
 	"github.com/consensys/gnark/frontend"
 	"github.com/consensys/gnark/frontend/cs/r1cs"
 	"github.com/consensys/gnark/logger"
@@ -147,13 +149,17 @@ func worker(args []string) error {
 	if err != nil {
 		return err
 	}
+	return serveWorker(*sock, system, pk, key, start)
+}
+
+func serveWorker(socket string, system *cs.R1CS, pk *g16.ProvingKey, key *proof.Key, start time.Time) error {
 	// systemd owns the private runtime directory and removes stale sockets on restart.
-	ln, err := net.Listen("unix", *sock)
+	ln, err := net.Listen("unix", socket)
 	if err != nil {
 		return err
 	}
 	defer ln.Close()
-	if err := os.Chmod(*sock, 0600); err != nil {
+	if err := os.Chmod(socket, 0600); err != nil {
 		return err
 	}
 	var busy atomic.Bool

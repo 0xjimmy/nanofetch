@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	compactvk "github.com/0xjimmy/nanofetch/packages/circuits/compact"
 	"github.com/0xjimmy/nanofetch/packages/circuits/proof"
 	"github.com/0xjimmy/nanofetch/packages/circuits/relation"
@@ -39,6 +40,15 @@ func TestFullProof(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("compile=%s constraints=%d commitments=%d", time.Since(start), system.GetNbConstraints(), len(system.GetCommitments().(constraint.Groth16Commitments)))
+	if dir := os.Getenv("NANOFETCH_HARDWARE_TEST_DIR"); dir != "" {
+		digest := sha256.New()
+		if _, err := system.WriteTo(digest); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "circuit.sha256"), []byte(fmt.Sprintf("%x\n", digest.Sum(nil))), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
 	var pk *g16.ProvingKey
 	var serialized bytes.Buffer
 	if dir := os.Getenv("NANOFETCH_QUALIFICATION_RELEASE"); dir != "" {
@@ -134,19 +144,7 @@ func TestFullProof(t *testing.T) {
 				t.Fatalf("compact verification: %v", err)
 			}
 			if dir := os.Getenv("NANOFETCH_HARDWARE_TEST_DIR"); dir != "" && filepath.Base(path) == "nitro-v2.json" {
-				envelope, err := json.Marshal(e)
-				if err != nil {
-					t.Fatal(err)
-				}
-				data := binary.BigEndian.AppendUint64(nil, e.ValidFrom)
-				data = binary.BigEndian.AppendUint64(data, e.ValidUntil)
-				data = append(data, e.Payload...)
-				data = append(data, e.Proof...)
-				for name, contents := range map[string][]byte{"Verifier.sol": contract.Bytes(), "compact.key": compact.Bytes(), "observation.vk": serialized.Bytes(), "input.bin": data, "digest.bin": digest[:], "envelope.json": envelope, "pins.bin": append(policy[:], feed[:]...), "policy.json": rawPolicy} {
-					if err = os.WriteFile(filepath.Join(dir, name), contents, 0644); err != nil {
-						t.Fatal(err)
-					}
-				}
+				writeHardwareFixture(t, dir, *e, rawPolicy, policy, feed, digest, serialized.Bytes(), contract.Bytes(), compact.Bytes())
 				t.Logf("qualification VK sha256=%x", sha256.Sum256(serialized.Bytes()))
 			}
 			e.Proof[0] ^= 1

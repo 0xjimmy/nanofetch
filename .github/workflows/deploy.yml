@@ -1,7 +1,9 @@
 name: Deploy
 
 on:
-  push:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
     branches: [main]
   workflow_dispatch:
     inputs:
@@ -37,21 +39,47 @@ permissions:
   id-token: write
   contents: read
 
-concurrency:
-  group: deploy-${{ github.event_name == 'push' && 'production' || inputs.stage }}
-  cancel-in-progress: false
-
 jobs:
+  revision:
+    runs-on: ubuntu-latest
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_repository.full_name == github.repository &&
+       github.event.workflow_run.conclusion == 'success')
+    permissions:
+      contents: read
+    outputs:
+      deploy: ${{ steps.revision.outputs.deploy }}
+    steps:
+      - id: revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERIFIED_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch || "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$VERIFIED_SHA" ]]; then
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
+          fi
+
   deploy:
-    name: Deploy (${{ github.event_name == 'push' && 'production' || inputs.stage }})
+    needs: revision
+    concurrency:
+      group: deploy-${{ github.event_name == 'workflow_run' && 'production' || inputs.stage }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    if: needs.revision.outputs.deploy == 'true'
+    name: Deploy (${{ github.event_name == 'workflow_run' && 'production' || inputs.stage }})
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    environment: ${{ github.event_name == 'push' && 'production' || inputs.stage }}
+    environment: ${{ github.event_name == 'workflow_run' && 'production' || inputs.stage }}
     env:
-      STAGE: ${{ github.event_name == 'push' && 'production' || inputs.stage }}
-      TIER: ${{ github.event_name == 'push' && 'hosted' || inputs.tier }}
-      VERIFY_MODE: ${{ github.event_name == 'push' && 'full-zk' || inputs.verify_mode }}
-      STOP_AFTER_VERIFY: ${{ github.event_name == 'push' && 'true' || inputs.stop_after_verify }}
+      STAGE: ${{ github.event_name == 'workflow_run' && 'production' || inputs.stage }}
+      TIER: ${{ github.event_name == 'workflow_run' && 'hosted' || inputs.tier }}
+      VERIFY_MODE: ${{ github.event_name == 'workflow_run' && 'full-zk' || inputs.verify_mode }}
+      STOP_AFTER_VERIFY: ${{ github.event_name == 'workflow_run' && 'true' || inputs.stop_after_verify }}
       AWS_RUNTIME_PERMISSIONS_BOUNDARY: ${{ vars.AWS_RUNTIME_PERMISSIONS_BOUNDARY }}
       AWS_DEPLOY_ROLE: ${{ secrets.AWS_ROLE_ARN || vars.AWS_ROLE_ARN }}
       HAS_AWS_KEYS: ${{ secrets.AWS_ACCESS_KEY_ID != '' }}
@@ -67,6 +95,8 @@ jobs:
       NANOFETCH_DOMAIN: ${{ vars.NANOFETCH_DOMAIN }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
 
       - uses: actions/setup-node@v4
         with:
@@ -104,8 +134,17 @@ jobs:
       - name: Authenticate production parameters
         run: pnpm nf proof fetch
 
-      - name: Build hosted assets
-        if: env.TIER == 'hosted'
+      - name: Load the web build from the successful main CI run
+        if: env.TIER == 'hosted' && github.event_name == 'workflow_run'
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ github.event.workflow_run.id }}
+          name: web-${{ github.event.workflow_run.head_sha }}
+          path: packages/service/web/dist
+
+      - name: Build hosted assets for a manual deployment
+        if: env.TIER == 'hosted' && github.event_name == 'workflow_dispatch'
         run: pnpm --dir packages/service build:web
 
       - name: Preflight doctor check (AWS + Cloudflare auth, config & pins)

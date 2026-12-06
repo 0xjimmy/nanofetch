@@ -12,7 +12,7 @@ NanoFetch uses Go for the measured enclave, EC2 parent and gnark circuit. The So
 - Autonomous agent deployment runbook: [`docs/self-hosting-agent.md`](docs/self-hosting-agent.md)
 
 ## Required Verification Commands
-Before completing code or config changes, run:
+Install the local hook with `pnpm hooks:install`. It runs `pnpm check:local` on the staged files before each commit. The command runs these checks:
 ```bash
 pnpm check                 # All package tests, builds, scripts typecheck/tests, and variant sync --check
 pnpm check:infra           # Root SST v4 TypeScript check (requires prior 'pnpm sst:install')

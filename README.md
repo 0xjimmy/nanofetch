@@ -8,10 +8,11 @@ This branch defines the proof format and consumer implementations. Production pa
 
 ```sh
 pnpm install --frozen-lockfile
-pnpm nf variant sync
-pnpm check
-pnpm nf sandbox --smoke-test
+pnpm hooks:install
+pnpm check:local
 ```
+
+The hook runs the package tests, builds, infrastructure check and sandbox smoke test on the staged files. If you have other changes, it checks a separate copy of the index. Install it once per clone. Run `pnpm build:local` to build the web app, gateway worker, Linux parent, enclave executable, native proof tool and browser verifier. The command prints the output directory and writes SHA-256 checksums. Use `pnpm proof:qualify` on a build machine for a circuit change. [Circuit qualification](packages/circuits/README.md)
 
 The local sandbox exercises the gateway, archive and UI with simulated evidence. Use the hardware fixtures in the circuit package to test the relation.
 

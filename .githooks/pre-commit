@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root=$(git rev-parse --show-toplevel)
+cd "$root"
+# Keep the constraint evaluator within a developer machine's memory budget.
+export GOMEMLIMIT=${GOMEMLIMIT:-3GiB}
+if git diff --quiet && [[ -z $(git ls-files --others --exclude-standard) ]]; then
+  pnpm install --frozen-lockfile --prefer-offline
+  exec pnpm check:local
+fi
+tree=$(git write-tree)
+mkdir -p "$root/.tmp"
+snapshot=$(mktemp -d "$root/.tmp/pre-commit.XXXXXXXX")
+trap 'rm -rf -- "$snapshot"' EXIT
+git archive "$tree" | tar -x -C "$snapshot"
+unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE GIT_COMMON_DIR
+cd "$snapshot"
+mkdir .tmp
+export TMPDIR="$snapshot/.tmp"
+pnpm install --frozen-lockfile --prefer-offline
+pnpm check:local

@@ -11,11 +11,13 @@ concurrency:
 
 jobs:
   verify:
-    name: Build, Test, Infra Check & Sandbox Smoke
+    name: Check release pins and build main web assets
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-node@v4
         with:
@@ -33,54 +35,61 @@ jobs:
       - name: Install workspace dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Run full offline check suite
-        run: pnpm check
-
-      - name: Install SST providers & typecheck infra
+      - name: Check the circuit digest when its sources or pins change
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          GOMEMLIMIT: 8GiB
         run: |
-          pnpm sst:install
-          pnpm check:infra
+          set -euo pipefail
+          fixture=packages/circuits/proof/testdata/circuit.sha256
+          read -r expected < "$fixture"
+          if jq -e '.trust.proofRelease | [.vkSha256, .manifestSha256, .url] | any(. != "")' nanofetch.config.json >/dev/null; then
+            release=$(pnpm nf proof fetch --verifier-only --json)
+            manifest="$(jq -er .dir <<<"$release")/manifest.json"
+            test "$(jq -er '.sha256["observation.r1cs"]' "$manifest")" = "$expected"
+          fi
+          if git rev-parse --verify "$BASE^{commit}" >/dev/null 2>&1 &&
+             git diff --quiet "$BASE" HEAD -- "$fixture" nanofetch.config.json \
+               packages/circuits/{relation,statement,go.mod,go.sum} packages/tee/{protocol,go.mod,go.sum}; then
+            exit 0
+          fi
+          cd packages/circuits
+          CGO_ENABLED=0 go run -trimpath ./cmd/nitro-proof compile "$RUNNER_TEMP/observation.r1cs"
+          echo "$expected  $RUNNER_TEMP/observation.r1cs" | sha256sum -c -
 
-      - name: Run local sandbox end-to-end smoke test
-        run: pnpm nf sandbox --smoke-test
+      - name: Check the generated trust configuration
+        run: pnpm nf variant sync --check
+
+      - name: Build the web app for main
+        if: github.event_name == 'push'
+        run: pnpm --dir packages/service build:web
+
+      - name: Save the checked web build for deployment
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-${{ github.sha }}
+          path: packages/service/web/dist
+          if-no-files-found: error
+          retention-days: 3
 
   proof:
-    name: Prove and verify the hardware fixtures
+    name: Verify the archived proof on Go, EVM and Solana
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version-file: packages/circuits/go.mod
           cache-dependency-path: packages/circuits/go.sum
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-      - uses: pnpm/action-setup@v4
-      - name: Load published parameters when the reviewed pins are present
-        run: |
-          set -euo pipefail
-          pin=$(jq -r .trust.proofRelease.manifestSha256 nanofetch.config.json)
-          if [[ -n "$pin" ]]; then
-            pnpm install --frozen-lockfile
-            pnpm nf proof fetch --json > "$RUNNER_TEMP/proof-release.json"
-            echo "NANOFETCH_QUALIFICATION_RELEASE=$(jq -er .dir "$RUNNER_TEMP/proof-release.json")" >> "$GITHUB_ENV"
-            echo "NANOFETCH_MANIFEST_SHA256=$pin" >> "$GITHUB_ENV"
-          fi
-      - name: Prove the full statement
+      - name: Verify the public fixture and export consumer inputs
         working-directory: packages/circuits
         env:
-          GOMEMLIMIT: 9GiB
-          NANOFETCH_HARDWARE_TEST_DIR: ${{ runner.temp }}/hardware-proof
+          NANOFETCH_ARCHIVED_TEST_DIR: ${{ runner.temp }}/hardware-proof
         run: |
-          mkdir -p "$NANOFETCH_HARDWARE_TEST_DIR"
-          /usr/bin/time -v go test -v -timeout 115m -tags qualification ./proof
-      - uses: actions/upload-artifact@v4
-        with:
-          name: hardware-proof-test-only
-          path: ${{ runner.temp }}/hardware-proof
-          retention-days: 7
+          mkdir "$NANOFETCH_ARCHIVED_TEST_DIR"
+          go test -count=1 -v -run '^TestArchivedHardwareProof$' ./proof
 
       - name: Verify the same hardware proof on EVM and Solana
         working-directory: packages/circuits/consumers

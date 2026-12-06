@@ -1,7 +1,5 @@
 import { httpFleetControl } from "../../packages/service/src/fleet/control.ts";
-import { qualifyHardware, wakeQualificationHost, stopQualificationHost } from "./qualification.ts";
-import { randomBytes } from "node:crypto";
-import { BUNDLED_FEEDS } from "../../packages/service/src/protocol/catalog.generated.ts";
+import { verifiedObservation, qualifyHardware, wakeQualificationHost, stopQualificationHost } from "./qualification.ts";
 import { HttpProverClient } from "../../packages/service/src/prover/client.ts";
 import { httpProofs } from "../../packages/service/src/prover/zk.ts";
 import { readFileSync } from "node:fs";
@@ -181,29 +179,9 @@ export async function runVerifyDeploy(options: {
     }
 
     if (options.mode !== "health") {
-      const policy = options.cfg.feeds.defaultFeed
-        ? BUNDLED_FEEDS.find((p) => p.name === options.cfg.feeds.defaultFeed)
-        : BUNDLED_FEEDS[0];
-      const observe = async () => {
-        if (!policy || !options.manifest.verifierUrl) throw new Error("Missing feed policy or verifier URL.");
-        const proofs = httpProofs({ url: options.manifest.verifierUrl, token: verifierToken });
-        const challenge = randomBytes(32).toString("hex"),
-          caHash = options.cfg.trust.ca.sha256;
-        let sawFetch = false;
-        const observed = await prover.observe(
-          { policy, challenge, expectedCaHash: caHash, caDate: options.cfg.trust.ca.date },
-          {
-            onStage: () => {
-              sawFetch = true;
-            },
-          },
-        );
-        if (!observed.ok) throw new Error(observed.failure.message);
-        if (!sawFetch || !observed.stages) throw new Error("Missing enclave or proof timing.");
-        const evidence = proofs.parse(observed.envelope);
-        await proofs.verify({ evidence, policy, caHash, challenge });
-        return observed.stages;
-      };
+      if (!options.manifest.verifierUrl) throw new Error("Missing verifier URL.");
+      const proofs = httpProofs({ url: options.manifest.verifierUrl, token: verifierToken });
+      const observe = verifiedObservation(options.cfg, prover, proofs);
       for (const run of ["first", "second"]) {
         const timing = await observe();
         checks.push({

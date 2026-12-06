@@ -1,3 +1,7 @@
+import { randomBytes } from "node:crypto";
+import { BUNDLED_FEEDS } from "../../packages/service/src/protocol/catalog.generated.ts";
+import type { Proofs } from "../../packages/service/src/prover/zk.ts";
+import type { NanoFetchConfig } from "./config.ts";
 import type { FleetControl } from "../../packages/service/src/fleet/control.ts";
 import type { ProverClient } from "../../packages/service/src/prover/client.ts";
 
@@ -45,8 +49,7 @@ export async function qualifyHardware(
   prover: ProverClient,
   observe: () => Promise<ProofTiming>,
 ) {
-  const wakes = [],
-    warm: ProofTiming[] = [];
+  const wakes = [];
   try {
     for (let i = 0; i < 5; i++) {
       await stopQualificationHost(fleet);
@@ -55,22 +58,48 @@ export async function qualifyHardware(
       const first = await observe();
       wakes.push({ readyMs, firstVerifiedMs: Math.round(performance.now() - start), ...first });
     }
-    const start = performance.now();
-    for (let i = 0; i < 100; i++) warm.push(await observe());
-    const busyMs = Math.round(performance.now() - start);
-    const health = await prover.health();
-    const peakRssKiB = health.raw?.["workerPeakRssKiB"];
-    if (typeof peakRssKiB !== "number" || !Number.isSafeInteger(peakRssKiB) || peakRssKiB <= 0)
-      throw new Error("Missing worker peak RSS.");
-    return {
-      wakes,
-      warm,
-      busyMs,
-      peakRssKiB,
-      proofMs: distribution(warm.map((v) => v.proofMs)),
-      enclaveMs: distribution(warm.map((v) => v.enclaveMs)),
-    };
+    return { wakes, ...(await measureWarmProofs(prover, observe, 100)) };
   } finally {
     await stopQualificationHost(fleet);
   }
+}
+
+export async function measureWarmProofs(prover: ProverClient, observe: () => Promise<ProofTiming>, count: number) {
+  if (!Number.isSafeInteger(count) || count < 1) throw new Error("Expected a positive proof count.");
+  const warm: ProofTiming[] = [];
+  const start = performance.now();
+  for (let i = 0; i < count; i++) warm.push(await observe());
+  const busyMs = Math.round(performance.now() - start);
+  const health = await prover.health();
+  const peakRssKiB = health.raw?.["workerPeakRssKiB"];
+  if (typeof peakRssKiB !== "number" || !Number.isSafeInteger(peakRssKiB) || peakRssKiB <= 0)
+    throw new Error("Missing worker peak RSS.");
+  return {
+    warm,
+    busyMs,
+    peakRssKiB,
+    proofMs: distribution(warm.map((v) => v.proofMs)),
+    enclaveMs: distribution(warm.map((v) => v.enclaveMs)),
+  };
+}
+
+export function verifiedObservation(cfg: NanoFetchConfig, prover: ProverClient, proofs: Proofs) {
+  const policy = cfg.feeds.defaultFeed
+    ? BUNDLED_FEEDS.find((p) => p.name === cfg.feeds.defaultFeed)
+    : BUNDLED_FEEDS[0];
+  if (!policy) throw new Error("Missing feed policy.");
+  return async () => {
+    const challenge = randomBytes(32).toString("hex");
+    const caHash = cfg.trust.ca.sha256;
+    let sawFetch = false;
+    const observed = await prover.observe(
+      { policy, challenge, expectedCaHash: caHash, caDate: cfg.trust.ca.date },
+      { onStage: () => { sawFetch = true; } },
+    );
+    if (!observed.ok) throw new Error(observed.failure.message);
+    if (!sawFetch || !observed.stages) throw new Error("Missing enclave or proof timing.");
+    const evidence = proofs.parse(observed.envelope);
+    await proofs.verify({ evidence, policy, caHash, challenge });
+    return observed.stages;
+  };
 }
