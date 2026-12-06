@@ -3,7 +3,7 @@ import { GlassInput } from "@/components/liquid-glass/glass-input";
 import { GlassSelect } from "@/components/liquid-glass/glass-select";
 import { GlassSlideToConfirm } from "@/components/liquid-glass/glass-slide-to-confirm";
 import { GlassTabs } from "@/components/liquid-glass/glass-tabs";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ChangeEvent } from "react";
 import { VARIANT_CONFIG } from "../../../src/config/variant.generated.ts";
 import { computeFeedId, validateAndHashPolicy } from "../../../src/protocol/policy.ts";
@@ -75,7 +75,8 @@ export function Workbench({
   onRun: (mode: ObserveMode, body: ObserveGatewayRequest, key: string, maxAmount: string) => Promise<boolean>;
 }) {
   const options = accessOptions(health?.auth);
-  const demoKey = health?.auth?.demoKeyEnabled ? (health.sandbox ? "nf_demo_local_key" : PUBLIC_DEMO_KEY) : "";
+  const demoKey = health?.auth?.demoKey ?? (health?.auth?.demoKeyEnabled ? (health.sandbox ? "nf_demo_local_key" : PUBLIC_DEMO_KEY) : "");
+  const publicNoAuth = Boolean(health?.auth?.publicDemoNoAuth ?? (health?.auth?.demoKeyEnabled && !health?.auth?.paymentsConfigured));
   const paymentNetwork = health?.auth?.paymentNetwork;
   const noWalletPayments = health?.auth?.paymentsConfigured === false;
   const inlineAllowed = health?.auth?.allowInlinePolicies ?? VARIANT_CONFIG.defaults.allowInlinePolicies;
@@ -86,7 +87,15 @@ export function Workbench({
   const [lastMode, setLastMode] = useState<ObserveMode>();
   const [selection, setSelection] = useState<ResolvedMarketSelection>();
   const [key, setKey] = useState("");
+  const autoFilledDemoRef = useRef(false);
   const [inputError, setInputError] = useState<string>();
+
+  useEffect(() => {
+    if (demoKey && !autoFilledDemoRef.current && !key) {
+      autoFilledDemoRef.current = true;
+      setKey(demoKey);
+    }
+  }, [demoKey, key]);
 
   // Custom API policy builder state
   const [customInputKind, setCustomInputKind] = useState<"builder" | "json">("builder");
@@ -254,7 +263,7 @@ export function Workbench({
     if (!body) return false;
     setInputError(undefined);
     try {
-      if (mode === "key" && !key.trim()) throw new Error("Enter an API key.");
+      if (mode === "key" && !key.trim() && !publicNoAuth) throw new Error("Enter an API key.");
       if (caMode === "custom" && !parsedCustomCa) throw new Error(customCaError ?? "Upload or paste a valid CA .pem bundle.");
       const requestBody = mode === "inspect" ? body : { ...body, challenge: createChallenge() };
       setLastMode(mode);
@@ -480,10 +489,14 @@ export function Workbench({
             {access === "key" ? (
               <div className="grid min-w-0 gap-2.5">
                 <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-                  <Label htmlFor="api-key">API key</Label>
-                  <Badge tone={quota?.remaining === "0" ? "bad" : quota?.remaining !== undefined ? "good" : "neutral"}>
-                    Quota {quota?.remaining ?? "—"} / {quota?.limit ?? "—"}
-                  </Badge>
+                  <Label htmlFor="api-key">{publicNoAuth ? "API key (optional in public demo)" : "API key"}</Label>
+                  {publicNoAuth || (demoKey && key === demoKey) ? (
+                    <Badge tone="good">Public demo · Unrestricted</Badge>
+                  ) : (
+                    <Badge tone={quota?.remaining === "0" ? "bad" : quota?.remaining !== undefined ? "good" : "neutral"}>
+                      Quota {quota?.remaining ?? "—"} / {quota?.limit ?? "—"}
+                    </Badge>
+                  )}
                 </div>
                 <div className="flex min-w-0 flex-wrap items-center gap-2 sm:flex-nowrap">
                   <GlassInput
@@ -491,7 +504,7 @@ export function Workbench({
                     type="password"
                     size="lg"
                     start={<KeyIcon className="size-4" />}
-                    placeholder="Enter API key"
+                    placeholder={publicNoAuth ? "Optional — public demo works without a key" : "Enter API key"}
                     clearLabel="Clear API key"
                     disabled={busy}
                     value={key}
@@ -501,7 +514,7 @@ export function Workbench({
                   />
                   {demoKey && (
                     <GlassButton size="lg" material="clear" type="button" onClick={() => updateKey(demoKey)} disabled={busy}>
-                      Use demo key
+                      Fill demo key
                     </GlassButton>
                   )}
                 </div>
@@ -648,9 +661,11 @@ export function Workbench({
         {section === "cli" && (
           access === "key" ? (
             <CopyBlock
-              label="cURL (API key)"
+              label={publicNoAuth ? "cURL (public demo — no auth required)" : "cURL (API key)"}
               value={commandBody
-                ? `curl -i ${commandUrl} -H 'Content-Type: application/json' -H 'X-API-Key: YOUR_API_KEY' --data ${commandBody}`
+                ? publicNoAuth
+                  ? `curl -i ${commandUrl} -H 'Content-Type: application/json' --data ${commandBody}`
+                  : `curl -i ${commandUrl} -H 'Content-Type: application/json' -H 'X-API-Key: ${demoKey || "YOUR_API_KEY"}' --data ${commandBody}`
                 : "Configure a valid request to generate the curl command."}
             />
           ) : access ? (
@@ -674,7 +689,7 @@ export function Workbench({
                 size="md"
                 shimmer
                 hint={false}
-                disabled={!body || !key.trim() || (busy && lastMode !== "key")}
+                disabled={!body || (!publicNoAuth && !key.trim()) || (busy && lastMode !== "key")}
                 fillClassName="bg-primary text-primary-foreground"
                 pendingLabel="Querying"
                 successLabel={health?.sandbox ? "Result ready" : "Proof ready"}

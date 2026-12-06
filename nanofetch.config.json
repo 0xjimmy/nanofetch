@@ -61,8 +61,8 @@
     ],
     "allowInlinePolicies": true,
     "demoKey": {
-      "enabled": false,
-      "quotaLimit": 100
+      "enabled": true,
+      "quotaLimit": 100000
     },
     "auth": {
       "apiKey": {

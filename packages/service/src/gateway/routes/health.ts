@@ -77,6 +77,8 @@ export function registerHealthRoute(app: Hono, deps: GatewayDependencies): void 
         mppPriceUsd: settings.auth.mpp.priceUsd,
         paymentsConfigured: Boolean(paymentGate),
         demoKeyEnabled: settings.demoKeyEnabled,
+        ...(settings.demoKeyEnabled && deps.demoKey ? { demoKey: deps.demoKey } : {}),
+        publicDemoNoAuth: Boolean(settings.demoKeyEnabled && deps.demoKey && !paymentGate),
         allowInlinePolicies: settings.allowInlinePolicies,
         paymentNetwork: settings.payments.network,
         adminAuthEnabled: Boolean(deps.adminAuthEnabled),

@@ -114,6 +114,7 @@ const app = createApp({
   store, prover, proofs, pricing, nitroTrust, runtime: "node-dev",
   sandbox,
   runtimeDefaults,
+  demoKey,
   adminAuthEnabled: Boolean(adminAuth),
   ...(secretKey ? { mppSecretKey: secretKey } : {}),
   ...(paymentGate ? { paymentGate } : {}),

@@ -268,7 +268,7 @@ export function App() {
             setRun({ kind: "running", jobId: proposedId, message: "Sending payment authorization" });
           },
         })
-        : await postObserveRaw(baseUrl, body, mode === "key" ? { "X-API-Key": key } : undefined, mode === "key" ? proposedId : undefined);
+        : await postObserveRaw(baseUrl, body, mode === "key" && key ? { "X-API-Key": key } : undefined, mode === "key" ? proposedId : undefined);
       handleObserveResponse(mode, body, response);
     } catch (error) {
       setRun({ kind: "failed", failure: {

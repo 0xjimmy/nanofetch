@@ -43,7 +43,10 @@ type PaymentBuyer = PaymentQuote & {
   validBefore?: string;
 };
 
-export type ObservationBuyer = { mode: "api-key"; keyHash: string; quotaLimit: number } | PaymentBuyer;
+export type ObservationBuyer =
+  | { mode: "api-key"; keyHash: string; quotaLimit: number }
+  | { mode: "public" }
+  | PaymentBuyer;
 
 export interface ObservationWork {
   job: JobRecord;
@@ -218,6 +221,7 @@ export async function failObservation(
 
 export async function eligibleForProof(deps: GatewayDependencies, work: ObservationWork): Promise<boolean> {
   const { buyer } = work;
+  if (buyer.mode === "public") return true;
   if (buyer.mode !== "api-key") {
     return buyer.validBefore === undefined || BigInt(buyer.validBefore) > BigInt(Math.floor(Date.now() / 1000));
   }
@@ -252,6 +256,22 @@ export async function finishObservation(
     ...(selected.feedName === null || selected.source === "custom" ? { policy: selected.policy } : {}),
   };
   const headers = new Headers();
+  if (buyer.mode === "public") {
+    observation.receipt = { protocol: "api-key", status: "quota_used" };
+    try {
+      markStep(job, "archived_r2", "running");
+      await save(job);
+      await deps.store.saveObservation(observation);
+    } catch {
+      return failObservation(job, save, { stage: "archive", code: "archive_failed", message: "The gateway could not save the evidence." }, 502);
+    }
+    markStep(job, "archived_r2", "ok");
+    markStep(job, "payment_settled", "ok", "Public demo access (unrestricted).");
+    job.observationId = observationId;
+    job.status = "completed";
+    await save(job);
+    return json(job, makeResponse(job, observation, decoded, proverMs), 200, headers);
+  }
   if (buyer.mode === "api-key") {
     observation.receipt = { protocol: "api-key", status: "quota_used" };
     let remaining: number | null;

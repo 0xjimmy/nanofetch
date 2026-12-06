@@ -306,206 +306,229 @@ export function registerObserveRoute(app: Hono, deps: GatewayDependencies): void
       job.policyHash = selected.policyHash;
       job.evidenceKind = selected.evidenceKind;
       setStep("auth_checked", "running");
-      const result = await checkAuth(c.req.raw, deps.store, deps.queue !== undefined);
-      if (!result.ok) {
-        job.authMode = "api-key";
-        return await fail(result.error, result.status);
-      }
-      const auth = result.auth;
-      job.authMode = auth.mode;
+      const authorizationHeader = c.req.raw.headers.get("Authorization");
+      const bearerToken = /^Bearer\s+(.+)$/i.exec(authorizationHeader ?? "")?.[1];
+      const providedApiKey = c.req.raw.headers.get("x-api-key") ?? bearerToken;
+      const isPublicDemoKey = Boolean(
+        settings.demoKeyEnabled && deps.demoKey && providedApiKey && providedApiKey === deps.demoKey,
+      );
 
       let buyer: ObservationBuyer;
       let observationId = "obs_" + crypto.randomUUID();
       const bodyHash = await sha256Hex(raw);
       const makeRequestKey = (owner: string) => sha256Hex("nanofetch:queued-request:v1", owner, bodyHash);
-      if (auth.mode === "api-key") {
-        if (!settings.auth.apiKey.enabled) {
-          return await fail({ stage: "auth", code: "api_key_disabled", message: "API key authentication is disabled." }, 401);
-        }
-        buyer = { mode: "api-key", keyHash: auth.key.keyHash, quotaLimit: auth.key.quotaLimit };
-        if (auth.key.quotaUsed >= auth.key.quotaLimit) {
-          if (deps.queue && proposedJobId && CLIENT_JOB_ID_RE.test(proposedJobId)) {
-            const pending = await deps.queue.lookup(await makeRequestKey(buyer.keyHash + ":" + proposedJobId), true);
-            if (pending) return replyAccepted(pending);
+
+      const result = await checkAuth(c.req.raw, deps.store, deps.queue !== undefined);
+      if (!result.ok) {
+        job.authMode = "api-key";
+        if (isPublicDemoKey) {
+          if (!settings.auth.apiKey.enabled) {
+            return await fail({ stage: "auth", code: "api_key_disabled", message: "API key authentication is disabled." }, 401);
           }
-          return await fail({ stage: "auth", code: "quota_exceeded", message: "The API key has no remaining quota." }, 429);
+          buyer = { mode: "public" };
+        } else {
+          return await fail(result.error, result.status);
         }
       } else {
-        if (!paymentGate) {
-          return await fail({ stage: "auth", code: "payments_unavailable", message: "Use a valid API key." }, 401);
-        }
-        if (auth.mode === "x402" && !paymentGate.protocols.x402) {
-          return await fail({ stage: "auth", code: "x402_disabled", message: "x402 payments are disabled." }, 402);
-        }
-        if (auth.mode === "mpp" && !paymentGate.protocols.mpp) {
-          return await fail({ stage: "auth", code: "mpp_disabled", message: "MPP payments are disabled." }, 402);
-        }
-        const x402Amount = settings.auth.x402.priceUsd;
-        const mppAmount = settings.auth.mpp.priceUsd;
-        const amount = auth.mode === "x402" ? x402Amount : auth.mode === "mpp" ? mppAmount : (paymentGate.protocols.x402 ? x402Amount : mppAmount);
-        const quote = { amount, requestHash: bodyHash, x402Amount, mppAmount };
-        const headers = new Headers(c.req.raw.headers);
-        if (auth.mode === "x402") headers.delete("Authorization");
-        const paymentRequest = new Request(c.req.url, { method: c.req.method, headers });
+        const auth = result.auth;
+        job.authMode = auth.mode;
 
-        if (auth.mode !== "unauthenticated") {
-          observationId = "obs_" + await sha256Hex(auth.purchaseId + ":" + quote.requestHash);
-          const purchase = await deps.store.getPurchase(auth.purchaseId);
-          const validSignature = purchase !== null && (purchase.status === "settled" || purchase.status === "pending" || purchase.status === "reserved")
-            ? Boolean(auth.authorization && auth.signature &&
-                await verifyEip3009CredentialSignature(auth.authorization, auth.signature, paymentGate.network))
-            : false;
-
-          if (purchase && validSignature && purchase.status === "settled") {
-            if (purchase.observationId !== observationId || !purchase.receipt) {
-              return await fail({
-                stage: "payment", code: "purchase_conflict",
-                message: "The paid credential belongs to a different request.",
-              }, 409);
-            }
-            charged = true;
-            await adoptProposedJobId();
-            const archived = await deps.store.getObservation(observationId);
-            if (archived?.evidenceKind !== ZK_EVIDENCE) throw new Error("The archive could not load the paid ZK observation.");
-            const decoded = await decodeEvidence(deps.proofs.parse(archived.evidence), selected.policy, archived.caBundleHash);
-            const restored = { ...archived, receipt: purchase.receipt };
-            if (!archived.receipt) {
-              await (deps.recordSettledPurchase
-                ? deps.recordSettledPurchase(purchase, restored)
-                : deps.saveObservationReceipt?.(restored) ?? deps.store.recordSettledPurchase(purchase, restored)).catch(() => {});
-            }
-            job.observationId = archived.observationId;
-            job.status = "completed";
-            setStep("auth_checked", "ok");
-            for (const step of job.steps) {
-              if (step.status === "pending") step.status = "skipped";
-            }
-            await saveJob().catch(() => {});
-            const { headerName, headerValue } = purchase.receipt;
-            if (headerName && headerValue) c.header(headerName, headerValue);
-            if ("mppHeaderValue" in purchase.receipt && typeof purchase.receipt.mppHeaderValue === "string") {
-              c.header("Payment-Receipt", purchase.receipt.mppHeaderValue);
-            }
-            return c.json(makeResponse(job, restored, decoded, 0, true));
+        if (auth.mode === "api-key") {
+          if (!settings.auth.apiKey.enabled) {
+            return await fail({ stage: "auth", code: "api_key_disabled", message: "API key authentication is disabled." }, 401);
           }
-
-          if (purchase && validSignature && purchase.status === "reserved") {
-            if (purchase.observationId !== observationId) {
-              return await fail({
-                stage: "payment", code: "purchase_conflict",
-                message: "The paid credential belongs to a different request.",
-              }, 409);
+          if (auth.key.quotaUsed >= auth.key.quotaLimit) {
+            if (isPublicDemoKey) {
+              buyer = { mode: "public" };
+            } else {
+              if (deps.queue && proposedJobId && CLIENT_JOB_ID_RE.test(proposedJobId)) {
+                const pending = await deps.queue.lookup(await makeRequestKey(auth.key.keyHash + ":" + proposedJobId), true);
+                if (pending) return replyAccepted(pending);
+              }
+              return await fail({ stage: "auth", code: "quota_exceeded", message: "The API key has no remaining quota." }, 429);
             }
-            if (deps.queue) {
-              const pending = await deps.queue.lookup(await makeRequestKey(auth.purchaseId), false);
-              if (pending) return replyAccepted(pending);
-            }
-            const nowMs = (deps.nowMs ?? Date.now)();
-            if (nowMs - purchase.createdAtMs < PURCHASE_RESERVATION_TTL_MS) {
-              return await fail({
-                stage: "payment", code: "purchase_pending",
-                message: "A request is currently archiving this paid observation. Retry shortly.",
-              }, 409);
-            }
-            // A stale pre-settlement reservation never submitted an on-chain transfer; allow resuming.
+          } else {
+            buyer = { mode: "api-key", keyHash: auth.key.keyHash, quotaLimit: auth.key.quotaLimit };
           }
+        } else if (auth.mode === "unauthenticated" && !authorizationHeader && !paymentGate && settings.demoKeyEnabled && deps.demoKey) {
+          buyer = { mode: "public" };
+        } else {
+          if (!paymentGate) {
+            return await fail({ stage: "auth", code: "payments_unavailable", message: "Use a valid API key." }, 401);
+          }
+          if (auth.mode === "x402" && !paymentGate.protocols.x402) {
+            return await fail({ stage: "auth", code: "x402_disabled", message: "x402 payments are disabled." }, 402);
+          }
+          if (auth.mode === "mpp" && !paymentGate.protocols.mpp) {
+            return await fail({ stage: "auth", code: "mpp_disabled", message: "MPP payments are disabled." }, 402);
+          }
+          const x402Amount = settings.auth.x402.priceUsd;
+          const mppAmount = settings.auth.mpp.priceUsd;
+          const amount = auth.mode === "x402" ? x402Amount : auth.mode === "mpp" ? mppAmount : (paymentGate.protocols.x402 ? x402Amount : mppAmount);
+          const quote = { amount, requestHash: bodyHash, x402Amount, mppAmount };
+          const headers = new Headers(c.req.raw.headers);
+          if (auth.mode === "x402") headers.delete("Authorization");
+          const paymentRequest = new Request(c.req.url, { method: c.req.method, headers });
 
-          if (purchase && validSignature && purchase.status === "pending") {
-            if (purchase.observationId !== observationId) {
-              return await fail({
-                stage: "payment", code: "purchase_conflict",
-                message: "The paid credential belongs to a different request.",
-              }, 409);
+          if (auth.mode !== "unauthenticated") {
+            observationId = "obs_" + await sha256Hex(auth.purchaseId + ":" + quote.requestHash);
+            const purchase = await deps.store.getPurchase(auth.purchaseId);
+            const validSignature = purchase !== null && (purchase.status === "settled" || purchase.status === "pending" || purchase.status === "reserved")
+              ? Boolean(auth.authorization && auth.signature &&
+                  await verifyEip3009CredentialSignature(auth.authorization, auth.signature, paymentGate.network))
+              : false;
+
+            if (purchase && validSignature && purchase.status === "settled") {
+              if (purchase.observationId !== observationId || !purchase.receipt) {
+                return await fail({
+                  stage: "payment", code: "purchase_conflict",
+                  message: "The paid credential belongs to a different request.",
+                }, 409);
+              }
+              charged = true;
+              await adoptProposedJobId();
+              const archived = await deps.store.getObservation(observationId);
+              if (archived?.evidenceKind !== ZK_EVIDENCE) throw new Error("The archive could not load the paid ZK observation.");
+              const decoded = await decodeEvidence(deps.proofs.parse(archived.evidence), selected.policy, archived.caBundleHash);
+              const restored = { ...archived, receipt: purchase.receipt };
+              if (!archived.receipt) {
+                await (deps.recordSettledPurchase
+                  ? deps.recordSettledPurchase(purchase, restored)
+                  : deps.saveObservationReceipt?.(restored) ?? deps.store.recordSettledPurchase(purchase, restored)).catch(() => {});
+              }
+              job.observationId = archived.observationId;
+              job.status = "completed";
+              setStep("auth_checked", "ok");
+              for (const step of job.steps) {
+                if (step.status === "pending") step.status = "skipped";
+              }
+              await saveJob().catch(() => {});
+              const { headerName, headerValue } = purchase.receipt;
+              if (headerName && headerValue) c.header(headerName, headerValue);
+              if ("mppHeaderValue" in purchase.receipt && typeof purchase.receipt.mppHeaderValue === "string") {
+                c.header("Payment-Receipt", purchase.receipt.mppHeaderValue);
+              }
+              return c.json(makeResponse(job, restored, decoded, 0, true));
             }
-            if (deps.queue) {
-              const pending = await deps.queue.lookup(await makeRequestKey(auth.purchaseId), false);
-              if (pending) return replyAccepted(pending);
+
+            if (purchase && validSignature && purchase.status === "reserved") {
+              if (purchase.observationId !== observationId) {
+                return await fail({
+                  stage: "payment", code: "purchase_conflict",
+                  message: "The paid credential belongs to a different request.",
+                }, 409);
+              }
+              if (deps.queue) {
+                const pending = await deps.queue.lookup(await makeRequestKey(auth.purchaseId), false);
+                if (pending) return replyAccepted(pending);
+              }
+              const nowMs = (deps.nowMs ?? Date.now)();
+              if (nowMs - purchase.createdAtMs < PURCHASE_RESERVATION_TTL_MS) {
+                return await fail({
+                  stage: "payment", code: "purchase_pending",
+                  message: "A request is currently archiving this paid observation. Retry shortly.",
+                }, 409);
+              }
+              // A stale pre-settlement reservation never submitted an on-chain transfer; allow resuming.
             }
-            if (paymentGate.checkSettled && auth.authorization) {
-              const settledOnChain = await paymentGate
-                .checkSettled({
-                  from: auth.authorization.from,
-                  to: auth.authorization.to,
-                  value: auth.authorization.value,
-                  nonce: auth.authorization.nonce,
-                  amount: purchase.amount,
-                })
-                .catch(() => null);
-              if (settledOnChain) {
-                const archived = await deps.store.getObservation(observationId);
-                if (archived?.evidenceKind === ZK_EVIDENCE) {
-                  const reconciledReceipt = buildReconciledReceipt({
-                    protocol: auth.mode,
+
+            if (purchase && validSignature && purchase.status === "pending") {
+              if (purchase.observationId !== observationId) {
+                return await fail({
+                  stage: "payment", code: "purchase_conflict",
+                  message: "The paid credential belongs to a different request.",
+                }, 409);
+              }
+              if (deps.queue) {
+                const pending = await deps.queue.lookup(await makeRequestKey(auth.purchaseId), false);
+                if (pending) return replyAccepted(pending);
+              }
+              if (paymentGate.checkSettled && auth.authorization) {
+                const settledOnChain = await paymentGate
+                  .checkSettled({
+                    from: auth.authorization.from,
+                    to: auth.authorization.to,
+                    value: auth.authorization.value,
+                    nonce: auth.authorization.nonce,
                     amount: purchase.amount,
-                    asset: purchase.asset ?? paymentGate.network.symbol,
-                    network: paymentGate.network.network,
-                    payer: auth.authorization.from,
-                    purchaseId: purchase.purchaseId,
-                    transaction: settledOnChain.transaction,
-                  });
-                  const reconciledPurchase: PurchaseRecord = {
-                    ...purchase,
-                    txHash: settledOnChain.transaction,
-                    receipt: reconciledReceipt,
-                    status: "settled",
-                  };
-                  const updatedObservation: ObservationDetail = { ...archived, receipt: reconciledReceipt };
-                  charged = true;
-                  try {
-                    await (deps.recordSettledPurchase
-                      ? deps.recordSettledPurchase(reconciledPurchase, updatedObservation)
-                      : deps.saveObservationReceipt
-                        ? deps.store.upsertPurchase(reconciledPurchase).then(() => deps.saveObservationReceipt!(updatedObservation))
-                        : deps.store.recordSettledPurchase(reconciledPurchase, updatedObservation));
-                  } catch {
-                    return await fail({
-                      stage: "archive",
-                      code: "archive_failed",
-                      message: "The gateway could not persist the settled purchase.",
-                    }, 502);
+                  })
+                  .catch(() => null);
+                if (settledOnChain) {
+                  const archived = await deps.store.getObservation(observationId);
+                  if (archived?.evidenceKind === ZK_EVIDENCE) {
+                    const reconciledReceipt = buildReconciledReceipt({
+                      protocol: auth.mode,
+                      amount: purchase.amount,
+                      asset: purchase.asset ?? paymentGate.network.symbol,
+                      network: paymentGate.network.network,
+                      payer: auth.authorization.from,
+                      purchaseId: purchase.purchaseId,
+                      transaction: settledOnChain.transaction,
+                    });
+                    const reconciledPurchase: PurchaseRecord = {
+                      ...purchase,
+                      txHash: settledOnChain.transaction,
+                      receipt: reconciledReceipt,
+                      status: "settled",
+                    };
+                    const updatedObservation: ObservationDetail = { ...archived, receipt: reconciledReceipt };
+                    charged = true;
+                    try {
+                      await (deps.recordSettledPurchase
+                        ? deps.recordSettledPurchase(reconciledPurchase, updatedObservation)
+                        : deps.saveObservationReceipt
+                          ? deps.store.upsertPurchase(reconciledPurchase).then(() => deps.saveObservationReceipt!(updatedObservation))
+                          : deps.store.recordSettledPurchase(reconciledPurchase, updatedObservation));
+                    } catch {
+                      return await fail({
+                        stage: "archive",
+                        code: "archive_failed",
+                        message: "The gateway could not persist the settled purchase.",
+                      }, 502);
+                    }
+                    await adoptProposedJobId();
+                    const decoded = await decodeEvidence(deps.proofs.parse(archived.evidence), selected.policy, archived.caBundleHash);
+                    job.observationId = archived.observationId;
+                    job.status = "completed";
+                    setStep("auth_checked", "ok");
+                    for (const step of job.steps) {
+                      if (step.status === "pending") step.status = "skipped";
+                    }
+                    await saveJob().catch(() => {});
+                    if (reconciledReceipt.headerName && reconciledReceipt.headerValue) {
+                      c.header(reconciledReceipt.headerName, reconciledReceipt.headerValue);
+                    }
+                    if (reconciledReceipt.mppHeaderValue) {
+                      c.header("Payment-Receipt", reconciledReceipt.mppHeaderValue);
+                    }
+                    return c.json(makeResponse(job, updatedObservation, decoded, 0, true));
                   }
-                  await adoptProposedJobId();
-                  const decoded = await decodeEvidence(deps.proofs.parse(archived.evidence), selected.policy, archived.caBundleHash);
-                  job.observationId = archived.observationId;
-                  job.status = "completed";
-                  setStep("auth_checked", "ok");
-                  for (const step of job.steps) {
-                    if (step.status === "pending") step.status = "skipped";
-                  }
-                  await saveJob().catch(() => {});
-                  if (reconciledReceipt.headerName && reconciledReceipt.headerValue) {
-                    c.header(reconciledReceipt.headerName, reconciledReceipt.headerValue);
-                  }
-                  if (reconciledReceipt.mppHeaderValue) {
-                    c.header("Payment-Receipt", reconciledReceipt.mppHeaderValue);
-                  }
-                  return c.json(makeResponse(job, updatedObservation, decoded, 0, true));
                 }
               }
+              charged = undefined;
+              return await fail({
+                stage: "payment", code: "purchase_pending",
+                message: "The gateway has not confirmed the outcome of this payment.",
+              }, 409);
             }
-            charged = undefined;
-            return await fail({
-              stage: "payment", code: "purchase_pending",
-              message: "The gateway has not confirmed the outcome of this payment.",
-            }, 409);
           }
-        }
 
-        const precheck = await paymentGate.precheckMppx(paymentRequest, quote);
-        if (!precheck.ok) {
-          return await fail({ stage: "auth", code: "payment_required", message: "The request needs a valid payment." },
-            402, precheck.response);
+          const precheck = await paymentGate.precheckMppx(paymentRequest, quote);
+          if (!precheck.ok) {
+            return await fail({ stage: "auth", code: "payment_required", message: "The request needs a valid payment." },
+              402, precheck.response);
+          }
+          if (auth.mode === "unauthenticated") {
+            throw new Error("The payment did not identify a credential.");
+          }
+          const credential = headers.get(auth.mode === "x402" ? "PAYMENT-SIGNATURE" : "Authorization");
+          if (!credential) throw new Error("The payment credential is missing.");
+          buyer = {
+            ...quote, mode: auth.mode, purchaseId: auth.purchaseId, payer: precheck.payer,
+            url: paymentRequest.url, credential,
+            ...(auth.authorization ? { validBefore: auth.authorization.validBefore } : {}),
+          };
         }
-        if (auth.mode === "unauthenticated") {
-          throw new Error("The payment did not identify a credential.");
-        }
-        const credential = headers.get(auth.mode === "x402" ? "PAYMENT-SIGNATURE" : "Authorization");
-        if (!credential) throw new Error("The payment credential is missing.");
-        buyer = {
-          ...quote, mode: auth.mode, purchaseId: auth.purchaseId, payer: precheck.payer,
-          url: paymentRequest.url, credential,
-          ...(auth.authorization ? { validBefore: auth.authorization.validBefore } : {}),
-        };
       }
       await adoptProposedJobId();
       setStep("auth_checked", "ok");
@@ -513,7 +536,9 @@ export function registerObserveRoute(app: Hono, deps: GatewayDependencies): void
       if (deps.queue) {
         const owner = buyer.mode === "api-key"
           ? buyer.keyHash + ":" + (proposedJobId && CLIENT_JOB_ID_RE.test(proposedJobId) ? proposedJobId : observationId)
-          : buyer.purchaseId;
+          : buyer.mode === "public"
+            ? "public:" + (proposedJobId && CLIENT_JOB_ID_RE.test(proposedJobId) ? proposedJobId : observationId)
+            : buyer.purchaseId;
         const requestKey = await makeRequestKey(owner);
         const proofKey = await sha256Hex("nanofetch:queued-proof:v1", canonicalJson({
           request: selected.request, policyHash: selected.policyHash, requestHash: selected.requestHash,

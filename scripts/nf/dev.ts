@@ -22,6 +22,7 @@ Options:
   --stage <stage>         Deployed SST stage to target (default: production)
   --port <n>              Local API server port (default: 8787)
   --ui-port <n>           Local Vite dev UI port (default: 5173)
+  --host <addr>           Host interface for Vite dev UI (default: localhost; use 0.0.0.0 for LAN)
   --no-ui                 Run only the local gateway API server without Vite UI
   --wake                  Pre-wake the target AWS Nitro EC2 host before starting
   --stop-on-exit          Stop the target AWS Nitro EC2 host when the dev server exits
@@ -127,6 +128,7 @@ Options:
   const root = findRepoRoot();
   const apiPort = flagString(flags, "port") ?? "8787";
   const uiPort = flagString(flags, "ui-port") ?? "5173";
+  const uiHost = flagString(flags, "host") ?? "localhost";
   const noUi = flagBool(flags, "no-ui");
   const stopOnExit = flagBool(flags, "stop-on-exit");
   const adminEmail = flagString(flags, "admin-email") ?? process.env["ADMIN_EMAILS"] ?? "admin@nanofetch.local";
@@ -163,7 +165,7 @@ Options:
   if (!noUi) {
     uiProc = spawn(
       "pnpm",
-      ["--dir", resolve(root, "packages/service"), "exec", "vite", "--config", "web/vite.config.ts", "--port", uiPort, "--host", "localhost"],
+      ["--dir", resolve(root, "packages/service"), "exec", "vite", "--config", "web/vite.config.ts", "--port", uiPort, "--host", uiHost],
       { cwd: root, env: childEnv, stdio: "inherit" },
     );
   }

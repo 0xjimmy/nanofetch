@@ -7,7 +7,7 @@ import { VARIANT_CONFIG } from "./config/variant.generated.ts";
 import { createApp, DEFAULT_PRICING } from "./gateway/index.ts";
 import type { GatewayDependencies } from "./gateway/app.ts";
 import { registerAdminAndAuthRoutes } from "./gateway/routes/admin.ts";
-import { buildDefaultRuntimeSettings } from "./gateway/runtime-config.ts";
+import { buildDefaultRuntimeSettings, DEFAULT_PUBLIC_DEMO_KEY } from "./gateway/runtime-config.ts";
 import type { NitroFleet } from "./fleet/object.ts";
 import { createPaymentGate } from "./payments/index.ts";
 import { parseNitroTrustEnv, sha256Hex } from "./protocol/index.ts";
@@ -104,11 +104,12 @@ export async function gatewayDependencies(env: WorkerBindings): Promise<GatewayD
   const bucket = isR2(linkedBucket) ? linkedBucket : env.EvidenceBucket ?? env.EVIDENCE_BUCKET;
   if (!db || !bucket) return null;
   const store = new D1R2Store(db, bucket);
-  const demoKey = linkedSecret(resources, "DemoApiKey") ?? configured(env.DemoApiKey) ?? configured(env.DEMO_API_KEY);
+  const configuredDemoKey = linkedSecret(resources, "DemoApiKey") ?? configured(env.DemoApiKey) ?? configured(env.DEMO_API_KEY);
+  const demoKey = configuredDemoKey ?? DEFAULT_PUBLIC_DEMO_KEY;
   const demoQuotaRaw = Number(configured(env.DEMO_API_KEY_QUOTA) ?? String(VARIANT_CONFIG.defaults.demoKeyQuotaLimit));
-  const demoQuota = Number.isSafeInteger(demoQuotaRaw) && demoQuotaRaw > 0 ? demoQuotaRaw : 100;
-  if (demoKey) {
-    const keyHash = await sha256Hex(demoKey);
+  const demoQuota = Number.isSafeInteger(demoQuotaRaw) && demoQuotaRaw > 0 ? demoQuotaRaw : 100_000;
+  if (configuredDemoKey) {
+    const keyHash = await sha256Hex(configuredDemoKey);
     if (!seededDemoKeyHashes.has(keyHash)) {
       await store.seedApiKey({
         keyHash, label: "Demo", quotaLimit: demoQuota, quotaUsed: 0,
@@ -186,7 +187,7 @@ export async function gatewayDependencies(env: WorkerBindings): Promise<GatewayD
 
   const runtimeDefaults = buildDefaultRuntimeSettings({
     priceZkUsd: pricing[ZK_EVIDENCE],
-    demoKeyEnabled: Boolean(demoKey) && VARIANT_CONFIG.defaults.demoKeyEnabled,
+    demoKeyEnabled: VARIANT_CONFIG.defaults.demoKeyEnabled,
     ...(recipient ? { recipient } : {}),
     ...(configured(env.MPP_REALM) ? { realm: configured(env.MPP_REALM)! } : {}),
     ...(facilitatorUrl ? { facilitatorUrl } : {}),
@@ -196,6 +197,7 @@ export async function gatewayDependencies(env: WorkerBindings): Promise<GatewayD
   return {
     store, prover, proofs, pricing, nitroTrust, runtime: "cloudflare-worker",
     runtimeDefaults,
+    demoKey,
     corsOrigins,
     adminAuthEnabled: adminAuthConfigured,
     ...(secretKey ? { mppSecretKey: secretKey } : {}),

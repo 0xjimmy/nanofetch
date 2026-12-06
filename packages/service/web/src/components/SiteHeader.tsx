@@ -4,6 +4,7 @@ import { flushSync } from "react-dom";
 import { pages } from "../lib/navigation.ts";
 import type { Page } from "../lib/navigation.ts";
 import type { Theme } from "../lib/theme.ts";
+import { NanoFetchLogo } from "./NanoFetchLogo.tsx";
 import { Button } from "./ui/button.tsx";
 
 const THEME_TURN = {
@@ -24,9 +25,9 @@ const THEME_TURN = {
   dusk: 0.08,
 };
 
-export function SiteHeader({ name, mark, page, theme, onToggleTheme }: {
+export function SiteHeader({ name, page, theme, onToggleTheme }: {
   name: string;
-  mark: string;
+  mark?: string;
   page: Page | undefined;
   theme: Theme;
   onToggleTheme: () => void;
@@ -47,14 +48,8 @@ export function SiteHeader({ name, mark, page, theme, onToggleTheme }: {
   return (
     <header className="sticky top-0 z-20 border-b border-border/80 bg-background/85 backdrop-blur-md">
       <div className="mx-auto grid max-w-7xl grid-cols-[1fr_auto] items-center gap-x-4 gap-y-2.5 px-4 py-3 sm:px-6 md:grid-cols-[1fr_auto_1fr]">
-        <a href="/" className="flex w-fit items-center gap-2.5 font-display text-xl tracking-tight text-foreground">
-          <span
-            aria-hidden="true"
-            className="grid size-8 place-items-center rounded-lg bg-primary text-sm font-semibold text-primary-foreground"
-          >
-            {mark}
-          </span>
-          {name}
+        <a href="/" className="flex w-fit items-center rounded-lg focus-visible:outline-2" aria-label={name}>
+          <NanoFetchLogo name={name} />
         </a>
         <nav aria-label="Main navigation" className="col-span-2 row-start-2 flex flex-wrap gap-1 md:col-span-1 md:row-auto md:justify-center">
           {pages.filter(({ path }) => path !== "/" && path !== "/admin").map(({ path, title }) => (
