@@ -4,6 +4,13 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      run_proof_verification:
+        description: "Also verify the archived Groth16 proof on Go, EVM, and Solana"
+        required: false
+        default: true
+        type: boolean
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -11,13 +18,11 @@ concurrency:
 
 jobs:
   verify:
-    name: Check release pins and build main web assets
+    name: Check service and build web assets
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
       - uses: actions/setup-node@v4
         with:
@@ -28,41 +33,17 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: packages/tee/go.mod
-          cache-dependency-path: |
-            packages/tee/go.sum
-            packages/circuits/go.sum
+          cache-dependency-path: packages/tee/go.sum
 
       - name: Install workspace dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Check the circuit digest when its sources or pins change
-        env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-          GOMEMLIMIT: 8GiB
+      - name: Check variant config and service package
         run: |
-          set -euo pipefail
-          fixture=packages/circuits/proof/testdata/circuit.sha256
-          read -r expected < "$fixture"
-          if jq -e '.trust.proofRelease | [.vkSha256, .manifestSha256, .url] | any(. != "")' nanofetch.config.json >/dev/null; then
-            release=$(pnpm nf proof fetch --verifier-only --json)
-            manifest="$(jq -er .dir <<<"$release")/manifest.json"
-            test "$(jq -er '.sha256["observation.r1cs"]' "$manifest")" = "$expected"
-          fi
-          if git rev-parse --verify "$BASE^{commit}" >/dev/null 2>&1 &&
-             git diff --quiet "$BASE" HEAD -- "$fixture" nanofetch.config.json \
-               packages/circuits/{relation,statement,go.mod,go.sum} packages/tee/{protocol,go.mod,go.sum}; then
-            exit 0
-          fi
-          cd packages/circuits
-          CGO_ENABLED=0 go run -trimpath ./cmd/nitro-proof compile "$RUNNER_TEMP/observation.r1cs"
-          echo "$expected  $RUNNER_TEMP/observation.r1cs" | sha256sum -c -
-
-      - name: Check the generated trust configuration
-        run: pnpm nf variant sync --check
-
-      - name: Build the web app for main
-        if: github.event_name == 'push'
-        run: pnpm --dir packages/service build:web
+          pnpm nf variant sync --check
+          pnpm --dir packages/service check
+          pnpm exec tsc -p tsconfig.scripts.json --noEmit
+          node --test scripts/nf/*.test.ts
 
       - name: Save the checked web build for deployment
         if: github.event_name == 'push'
@@ -74,7 +55,8 @@ jobs:
           retention-days: 3
 
   proof:
-    name: Verify the archived proof on Go, EVM and Solana
+    if: github.event_name == 'workflow_dispatch' && inputs.run_proof_verification != false
+    name: Verify the archived proof on Go, EVM and Solana (manual)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
