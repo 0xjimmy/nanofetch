@@ -238,14 +238,14 @@ export default $config({
       const existing = await aws.ec2.getSubnet({ id });
       return selectNitroAvailabilityZone(instanceType, offeredZones, existing.availabilityZone);
     });
-    // AWS does not allow two subnets with this CIDR in the same VPC.
+    // Release the CIDR when this subnet is replaced, even in production.
     const subnet = new aws.ec2.Subnet("NitroPublicSubnet", {
       vpcId: vpc.id,
       cidrBlock: subnetCidr,
       availabilityZone,
       mapPublicIpOnLaunch: true,
       tags: { ...tags, Name: `${variantId}-${stage}-public-a` },
-    }, { deleteBeforeReplace: true });
+    }, { deleteBeforeReplace: true, retainOnDelete: false });
     const routes = new aws.ec2.RouteTable("NitroPublicRouteTable", {
       vpcId: vpc.id,
       routes: [{ cidrBlock: "0.0.0.0/0", gatewayId: igw.id }],
