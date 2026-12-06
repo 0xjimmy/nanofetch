@@ -11,8 +11,9 @@ import { commandFailureDetail, findRepoRoot, flagBool, flagString, parseArgs, pr
 import { saveManifest, type DeploymentManifest } from "./manifest.ts";
 import { fetchOrLocateProofRelease, fileDigest } from "./proof.ts";
 import { buildSstEnv, ensureStageSecrets, readStageSecretsMap } from "./secrets.ts";
+import { readStageOutputs } from "./state.ts";
 import { runVariantSync } from "./variant-sync.ts";
-import { runVerifyDeploy } from "./verify-deploy.ts";
+import { runVerifyDeploy, type VerifyMode } from "./verify-deploy.ts";
 
 async function waitForSsmOnline(instanceId: string, env: NodeJS.ProcessEnv, timeoutMs = 300_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
@@ -152,16 +153,17 @@ End-to-end idempotent deployment for prover-only (AWS) or hosted (AWS + Cloudfla
 Requires authenticated AWS CLI (and authenticated Wrangler / CLOUDFLARE_API_TOKEN for 'hosted') BEFORE running.
 
 Options:
-  --stage <stage>                  SST stage name (required, e.g. staging, production, dev-alice)
-  --tier <prover-only|hosted>      Deployment tier override (defaults to nanofetch.config.json)
-  --verify-mode <health|full-zk|fleet>
-                                   Post-deploy verification mode (default: health)
-  --stop-after-verify              Stop Nitro EC2 after verification ($0/hr idle; default when fleet.enabled=true)
-  --no-stop-after-verify           Leave Nitro EC2 running after deploy
-  --skip-build-web                 Skip 'pnpm --dir packages/service build:web'
-  --dry-run                        Run auth, config, proof, and secret dry-run checks without modifying cloud resources
-  --config <path>                  Alternate nanofetch.config.json path
-  --json                           Emit machine-readable JSON output`);
+  --stage <stage>                           SST stage name (required, e.g. staging, production, dev-alice)
+  --tier <prover-only|hosted>               Deployment tier override (defaults to nanofetch.config.json)
+  --service-only                            Update only the Cloudflare Worker, web assets, and D1 migrations without touching AWS EC2
+  --verify-mode <service|health|full-zk|fleet>
+                                            Post-deploy verification mode (default: service with --service-only, else health)
+  --stop-after-verify                       Stop Nitro EC2 after verification ($0/hr idle; default when fleet.enabled=true)
+  --no-stop-after-verify                    Leave Nitro EC2 running after deploy
+  --skip-build-web                          Skip 'pnpm --dir packages/service build:web'
+  --dry-run                                 Run auth, config, proof, and secret dry-run checks without modifying cloud resources
+  --config <path>                           Alternate nanofetch.config.json path
+  --json                                    Emit machine-readable JSON output`);
     return 0;
   }
 
@@ -173,15 +175,22 @@ Options:
 
   const { config, path: configPath } = loadConfig(flagString(flags, "config"));
   const tier = (flagString(flags, "tier") ?? config.tier) as DeploymentTier;
+  const serviceOnly = flagBool(flags, "service-only");
   if (tier === "sandbox") {
     console.error("Tier 'sandbox' runs locally. Use 'pnpm nf sandbox' instead, or pass --tier prover-only|hosted.");
     return 1;
   }
-  const verifyMode = (flagString(flags, "verify-mode") ?? "health") as "health" | "full-zk" | "fleet";
+  if (serviceOnly && tier !== "hosted") {
+    console.error("--service-only requires --tier hosted.");
+    return 1;
+  }
+  const verifyMode = (flagString(flags, "verify-mode") ?? (serviceOnly ? "service" : "health")) as VerifyMode;
   const dryRun = flagBool(flags, "dry-run");
-  const stopAfterVerify = flagBool(flags, "no-stop-after-verify")
+  const stopAfterVerify = serviceOnly
     ? false
-    : flagBool(flags, "stop-after-verify", config.aws.fleet.enabled);
+    : flagBool(flags, "no-stop-after-verify")
+      ? false
+      : flagBool(flags, "stop-after-verify", config.aws.fleet.enabled);
 
   // Step 0: Enforce AWS CLI + Wrangler/Cloudflare auth BEFORE taking any action!
   const auth = requireProviderAuth(tier, { awsRegion: config.aws.region });
@@ -210,21 +219,28 @@ Options:
   }
   log(`[1/9] Config, ${syncRes.feedCount} feeds, catalog, and browser VK pins verified.`);
 
-  // Step 2: Verify/fetch pinned proof release
-  const proofRes = await fetchOrLocateProofRelease(config, { silent: asJson });
-  if (!proofRes.ok) {
+  // Step 2: Verify/fetch pinned proof release (optional in --service-only when pins aren't published yet)
+  const hasReleasePins = Boolean(config.trust.proofRelease.manifestSha256 && config.trust.proofRelease.vkSha256);
+  const proofRes = !serviceOnly || hasReleasePins
+    ? await fetchOrLocateProofRelease(config, { silent: asJson })
+    : { ok: false, dir: "", source: "none" as const, errors: ["Proof release pins are not configured yet."] };
+  if (!proofRes.ok && !serviceOnly) {
     if (asJson) printJson({ ok: false, phase: "proof-release", errors: proofRes.errors });
     else console.error(`Proof release not ready:\n- ${proofRes.errors.join("\n- ")}`);
     return 1;
   }
-  log(`[2/9] Proof release verified (${proofRes.source}): ${proofRes.dir}`);
+  if (proofRes.ok) {
+    log(`[2/9] Proof release verified (${proofRes.source}): ${proofRes.dir}`);
+  } else {
+    log(`[2/9] Skipping proof release bundle in --service-only mode (${proofRes.errors[0] ?? "unpinned"}).`);
+  }
 
   const rootDir = findRepoRoot();
 
   // Step 3: Build Web UI for same-origin Cloudflare Worker Assets
   if (tier === "hosted" && !flagBool(flags, "skip-build-web")) {
     if (!dryRun) {
-      log(`[3/9] Building Demo Console & Admin Panel web bundle...`);
+      log(`[3/9] Building web app & Admin Panel bundle...`);
       const buildRes = await runStreaming("pnpm", ["--dir", resolve(rootDir, "packages/service"), "build:web"], {
         cwd: rootDir,
         env: withLocalBinPath(auth.env),
@@ -240,7 +256,7 @@ Options:
     }
   }
 
-  if (tier === "hosted" && !dryRun) {
+  if (tier === "hosted" && !dryRun && proofRes.ok) {
     const assets = resolve(rootDir, "packages/service/web/dist/proof");
     mkdirSync(assets, { recursive: true });
     for (const name of ["manifest.json", "compact.key", "verify.wasm", "wasm_exec.js"]) {
@@ -275,12 +291,17 @@ Options:
     return 0;
   }
 
-  // Step 5: Run unified root `sst deploy --stage <stage>`
+  // Step 5: Run root `sst deploy --stage <stage>` (scoped to GatewayApp in --service-only mode)
   const sstEnv = buildSstEnv(config, tier, auth.env, {
-    NANOFETCH_PROOF_RELEASE: proofRes.dir,
+    ...(proofRes.ok ? { NANOFETCH_PROOF_RELEASE: proofRes.dir } : {}),
+    ...(serviceOnly ? { NANOFETCH_SERVICE_ONLY: "1" } : {}),
     NANOFETCH_CONFIG: configPath,
   });
-  log(`[5/9] Deploying unified SST stack (stage=${stage}, tier=${tier}, region=${sstEnv["AWS_REGION"]})...`);
+  log(
+    serviceOnly
+      ? `[5/9] Deploying Cloudflare GatewayApp only (stage=${stage}, --service-only)...`
+      : `[5/9] Deploying unified SST stack (stage=${stage}, tier=${tier}, region=${sstEnv["AWS_REGION"]})...`,
+  );
   let manifest: DeploymentManifest;
   let manifestPath: string;
   let verifyRes: Awaited<ReturnType<typeof runVerifyDeploy>>;
@@ -288,8 +309,11 @@ Options:
   try {
     const stageSecrets = readStageSecretsMap(stage, sstEnv);
     const proverToken = stageSecrets.get("ProverToken");
-    if (!proverToken) throw new Error("SST did not return the provisioned ProverToken.");
-    const sstRes = await runStreaming("sst", ["deploy", "--stage", stage], {
+    if (!serviceOnly && !proverToken) throw new Error("SST did not return the provisioned ProverToken.");
+    const sstArgs = serviceOnly
+      ? ["deploy", "--stage", stage, "--target", "GatewayApp"]
+      : ["deploy", "--stage", stage];
+    const sstRes = await runStreaming("sst", sstArgs, {
       cwd: rootDir,
       env: sstEnv,
       silent: asJson,
@@ -310,18 +334,24 @@ Options:
     }
 
     const outputsPath = resolve(rootDir, ".sst/outputs.json");
-    if (!existsSync(outputsPath)) {
-      const msg = `SST finished but ${outputsPath} was not created.`;
-      if (asJson) printJson({ ok: false, phase: "sst-outputs", error: msg });
-      else console.error(msg);
-      return 1;
+    const fileOutputs = existsSync(outputsPath)
+      ? (JSON.parse(readFileSync(outputsPath, "utf8")) as Record<string, string>)
+      : {};
+    let outputs: Record<string, string> = { ...fileOutputs };
+    if (serviceOnly && (!outputs["d1Id"] || !outputs["appUrl"])) {
+      try {
+        outputs = { ...readStageOutputs(stage, sstEnv), ...outputs };
+      } catch {
+        // Keep fileOutputs and report missing keys below if incomplete.
+      }
     }
-    const outputs = JSON.parse(readFileSync(outputsPath, "utf8")) as Record<string, string>;
     instanceId = outputs["instanceId"] ?? "";
     const artifactBucket = outputs["artifactBucket"] ?? "";
     const proverProxyUrl = outputs["proverProxyUrl"] ?? "";
     const d1Id = outputs["d1Id"];
-    const requiredOutputs = ["instanceId", "artifactBucket", "proverProxyUrl", ...(tier === "hosted" ? ["d1Id"] : [])];
+    const requiredOutputs = serviceOnly
+      ? ["d1Id", "appUrl"]
+      : ["instanceId", "artifactBucket", "proverProxyUrl", ...(tier === "hosted" ? ["d1Id"] : [])];
     const missingOutputs = requiredOutputs.filter((key) => !outputs[key]);
     if (missingOutputs.length) {
       const msg = `SST outputs missing required keys: ${missingOutputs.join(", ")}.`;
@@ -330,172 +360,178 @@ Options:
       return 1;
     }
 
-    // Ensure EC2 instance is running before S3/SSM provisioning (for repeat deploys on a stopped fleet host)
-    for (const op of [["start-instances"], ["wait", "instance-running"]]) {
-      const result = runCapture("aws", ["ec2", ...op, "--instance-ids", instanceId], { env: sstEnv });
-      if (!result.ok) throw new Error(`Could not start ${instanceId}: ${result.stderr}`);
-    }
-
-    // Step 6: Sync policies, pinned CA bundle, reproducible tee-src.tar.gz, and proof release tarball to S3
-    const workDir = mkdtempSync(join(tmpdir(), `nf-deploy-${stage}-`));
     let actualPcrs: [string, string, string] | undefined;
 
-    try {
-      log(`[6/9] Uploading feeds, pinned CA (${config.trust.ca.date}), tee-src.tar.gz, and proof release to s3://${artifactBucket}...`);
-      const syncFeeds = runCapture(
-        "aws",
-        ["s3", "sync", resolve(rootDir, config.feeds.dir), `s3://${artifactBucket}/policies/feeds`, "--delete", "--only-show-errors"],
-        { env: sstEnv },
-      );
-      if (!syncFeeds.ok) throw new Error(`S3 feed sync failed: ${syncFeeds.stderr}`);
-
-      const caBundle = await fetchCaBundle(config.trust.ca.date);
-      if (caBundle.sha256 !== config.trust.ca.sha256) {
-        throw new Error(
-          `Fetched CA bundle ${config.trust.ca.date} sha256 (${caBundle.sha256}) does not match nanofetch.config.json (${config.trust.ca.sha256})`,
-        );
+    if (serviceOnly) {
+      log(`[6/9] Skipped AWS S3 sync (--service-only).`);
+      log(`[7/9] Skipped EC2 Nitro provisioning (--service-only).`);
+    } else {
+      // Ensure EC2 instance is running before S3/SSM provisioning (for repeat deploys on a stopped fleet host)
+      for (const op of [["start-instances"], ["wait", "instance-running"]]) {
+        const result = runCapture("aws", ["ec2", ...op, "--instance-ids", instanceId], { env: sstEnv });
+        if (!result.ok) throw new Error(`Could not start ${instanceId}: ${result.stderr}`);
       }
-      const caFile = join(workDir, `cacert-${caBundle.date}.pem`);
-      writeFileSync(caFile, caBundle.pem);
-      const upCa = runCapture(
-        "aws",
-        ["s3", "cp", caFile, `s3://${artifactBucket}/policies/ca/cacert-${caBundle.date}.pem`, "--only-show-errors"],
-        { env: sstEnv },
-      );
-      if (!upCa.ok) throw new Error(`S3 CA upload failed: ${upCa.stderr}`);
 
-      const teeSrcTar = join(workDir, "tee-src.tar.gz");
-      const tarSrc = runCapture(
-        "tar",
-        [
-          "--sort=name",
-          "--mtime=@0",
-          "--owner=0",
-          "--group=0",
-          "--numeric-owner",
-          "-czf",
-          teeSrcTar,
-          "-C",
-          resolve(rootDir, "packages/tee"),
-          "go.mod",
-          "go.sum",
-          "build",
-          "protocol",
-          "enclave",
-          "parent",
-          "verifier",
-        ],
-        { env: sstEnv },
-      );
-      if (!tarSrc.ok) throw new Error(`Failed to package tee-src.tar.gz: ${tarSrc.stderr}`);
-      const teeSrcSha = createHash("sha256").update(readFileSync(teeSrcTar)).digest("hex");
-      const upSrc = runCapture(
-        "aws",
-        ["s3", "cp", teeSrcTar, `s3://${artifactBucket}/src/tee-src.tar.gz`, "--only-show-errors"],
-        { env: sstEnv },
-      );
-      if (!upSrc.ok) throw new Error(`S3 tee-src upload failed: ${upSrc.stderr}`);
+      // Step 6: Sync policies, pinned CA bundle, reproducible tee-src.tar.gz, and proof release tarball to S3
+      const workDir = mkdtempSync(join(tmpdir(), `nf-deploy-${stage}-`));
 
-      const proofTar = join(workDir, "release.tgz");
-      const tarProof = runCapture(
-        "tar",
-        [
-          "-C",
-          proofRes.dir,
-          "-czf",
-          proofTar,
-          "nitro-proof", "manifest.json", "observation.r1cs", "observation.pk", "observation.vk",
-        ],
-        { env: sstEnv },
-      );
-      if (!tarProof.ok) throw new Error(`Failed to package proof release.tgz: ${tarProof.stderr}`);
-      const proofTarSha = await fileDigest(proofTar);
-      const upProof = runCapture(
-        "aws",
-        ["s3", "cp", proofTar, `s3://${artifactBucket}/zk/${proofTarSha}.tgz`, "--only-show-errors"],
-        { env: sstEnv },
-      );
-      if (!upProof.ok) throw new Error(`S3 proof release upload failed: ${upProof.stderr}`);
-
-      // Stage prover-token.env in private AES256 S3 temporarily (never put secret literal in SSM command parameters!)
-      if (proverToken) {
-        const tokenFile = join(workDir, "prover-token.env");
-        writeFileSync(tokenFile, `NANOFETCH_PROVER_TOKEN=${proverToken}\n`, { mode: 0o600 });
-        const upTok = runCapture(
+      try {
+        log(`[6/9] Uploading feeds, pinned CA (${config.trust.ca.date}), tee-src.tar.gz, and proof release to s3://${artifactBucket}...`);
+        const syncFeeds = runCapture(
           "aws",
-          ["s3", "cp", tokenFile, `s3://${artifactBucket}/runtime/prover-token.env`, "--only-show-errors"],
+          ["s3", "sync", resolve(rootDir, config.feeds.dir), `s3://${artifactBucket}/policies/feeds`, "--delete", "--only-show-errors"],
           { env: sstEnv },
         );
-        if (!upTok.ok) throw new Error(`S3 prover-token staging failed: ${upTok.stderr}`);
-      }
+        if (!syncFeeds.ok) throw new Error(`S3 feed sync failed: ${syncFeeds.stderr}`);
 
-      // Step 7: Wait for SSM Online, sync token & run hash-gated start-host.sh, verify PCR0-2, install proof release
-      log(`[7/9] Waiting for AWS SSM on ${instanceId} and provisioning Nitro enclave + proof release...`);
-      await waitForSsmOnline(instanceId, sstEnv);
-
-      const hostSetup = await runSsmShell(
-        instanceId,
-        [
-          "set -eu",
-          "cloud-init status --wait",
-          "cd /opt/nanofetch",
-          ". ./config.env",
-          "mkdir -p src",
-          ...(proverToken
-            ? [
-                "umask 077",
-                `aws s3 cp "s3://$NANOFETCH_ARTIFACT_BUCKET/runtime/prover-token.env" /opt/nanofetch/prover-token.env --only-show-errors`,
-                "chmod 600 /opt/nanofetch/prover-token.env",
-                "umask 022",
-              ]
-            : []),
-          `aws s3 cp "s3://$NANOFETCH_ARTIFACT_BUCKET/src/tee-src.tar.gz" tee-src.tar.gz --only-show-errors`,
-          `echo "${teeSrcSha}  tee-src.tar.gz" | sha256sum -c -`,
-          "rm -rf src && mkdir -p src && tar -xzf tee-src.tar.gz -C src",
-          "bash src/build/start-host.sh up",
-        ],
-        sstEnv,
-        900,
-      );
-
-      // Immediately clean up temporary staged token from S3
-      if (proverToken) {
-        runCapture("aws", ["s3", "rm", `s3://${artifactBucket}/runtime/prover-token.env`, "--only-show-errors"], {
-          env: sstEnv,
-        });
-      }
-
-      actualPcrs = extractPcrsFromSetupOutput(hostSetup.stdout);
-      const expectedPcrs = readExpectedPcrs(rootDir, config);
-      if (actualPcrs[0] !== expectedPcrs[0] || actualPcrs[1] !== expectedPcrs[1] || actualPcrs[2] !== expectedPcrs[2]) {
-        throw new Error(
-          `Enclave PCR mismatch!\n  Expected: ${expectedPcrs.join(", ")}\n  Actual:   ${actualPcrs.join(", ")}`,
+        const caBundle = await fetchCaBundle(config.trust.ca.date);
+        if (caBundle.sha256 !== config.trust.ca.sha256) {
+          throw new Error(
+            `Fetched CA bundle ${config.trust.ca.date} sha256 (${caBundle.sha256}) does not match nanofetch.config.json (${config.trust.ca.sha256})`,
+          );
+        }
+        const caFile = join(workDir, `cacert-${caBundle.date}.pem`);
+        writeFileSync(caFile, caBundle.pem);
+        const upCa = runCapture(
+          "aws",
+          ["s3", "cp", caFile, `s3://${artifactBucket}/policies/ca/cacert-${caBundle.date}.pem`, "--only-show-errors"],
+          { env: sstEnv },
         );
-      }
+        if (!upCa.ok) throw new Error(`S3 CA upload failed: ${upCa.stderr}`);
 
-      // Hash-gated proof release install on EC2
-      await runSsmShell(
-        instanceId,
-        [`printf %s '${Buffer.from(JSON.stringify({Measurements:{PCR0:expectedPcrs[0],PCR1:expectedPcrs[1],PCR2:expectedPcrs[2]}})).toString("base64")}' | base64 -d > /opt/nanofetch/approved-measurements.json && bash /opt/nanofetch/src/build/install-prover.sh ${artifactBucket} ${proofTarSha} ${config.trust.proofRelease.manifestSha256} ${config.aws.proofMaxAgeMs}`],
-        sstEnv,
-        600,
-      );
-    } catch (err) {
-      if (proverToken) {
-        runCapture("aws", ["s3", "rm", `s3://${artifactBucket}/runtime/prover-token.env`, "--only-show-errors"], {
-          env: sstEnv,
-        });
+        const teeSrcTar = join(workDir, "tee-src.tar.gz");
+        const tarSrc = runCapture(
+          "tar",
+          [
+            "--sort=name",
+            "--mtime=@0",
+            "--owner=0",
+            "--group=0",
+            "--numeric-owner",
+            "-czf",
+            teeSrcTar,
+            "-C",
+            resolve(rootDir, "packages/tee"),
+            "go.mod",
+            "go.sum",
+            "build",
+            "protocol",
+            "enclave",
+            "parent",
+            "verifier",
+          ],
+          { env: sstEnv },
+        );
+        if (!tarSrc.ok) throw new Error(`Failed to package tee-src.tar.gz: ${tarSrc.stderr}`);
+        const teeSrcSha = createHash("sha256").update(readFileSync(teeSrcTar)).digest("hex");
+        const upSrc = runCapture(
+          "aws",
+          ["s3", "cp", teeSrcTar, `s3://${artifactBucket}/src/tee-src.tar.gz`, "--only-show-errors"],
+          { env: sstEnv },
+        );
+        if (!upSrc.ok) throw new Error(`S3 tee-src upload failed: ${upSrc.stderr}`);
+
+        const proofTar = join(workDir, "release.tgz");
+        const tarProof = runCapture(
+          "tar",
+          [
+            "-C",
+            proofRes.dir,
+            "-czf",
+            proofTar,
+            "nitro-proof", "manifest.json", "observation.r1cs", "observation.pk", "observation.vk",
+          ],
+          { env: sstEnv },
+        );
+        if (!tarProof.ok) throw new Error(`Failed to package proof release.tgz: ${tarProof.stderr}`);
+        const proofTarSha = await fileDigest(proofTar);
+        const upProof = runCapture(
+          "aws",
+          ["s3", "cp", proofTar, `s3://${artifactBucket}/zk/${proofTarSha}.tgz`, "--only-show-errors"],
+          { env: sstEnv },
+        );
+        if (!upProof.ok) throw new Error(`S3 proof release upload failed: ${upProof.stderr}`);
+
+        // Stage prover-token.env in private AES256 S3 temporarily (never put secret literal in SSM command parameters!)
+        if (proverToken) {
+          const tokenFile = join(workDir, "prover-token.env");
+          writeFileSync(tokenFile, `NANOFETCH_PROVER_TOKEN=${proverToken}\n`, { mode: 0o600 });
+          const upTok = runCapture(
+            "aws",
+            ["s3", "cp", tokenFile, `s3://${artifactBucket}/runtime/prover-token.env`, "--only-show-errors"],
+            { env: sstEnv },
+          );
+          if (!upTok.ok) throw new Error(`S3 prover-token staging failed: ${upTok.stderr}`);
+        }
+
+        // Step 7: Wait for SSM Online, sync token & run hash-gated start-host.sh, verify PCR0-2, install proof release
+        log(`[7/9] Waiting for AWS SSM on ${instanceId} and provisioning Nitro enclave + proof release...`);
+        await waitForSsmOnline(instanceId, sstEnv);
+
+        const hostSetup = await runSsmShell(
+          instanceId,
+          [
+            "set -eu",
+            "cloud-init status --wait",
+            "cd /opt/nanofetch",
+            ". ./config.env",
+            "mkdir -p src",
+            ...(proverToken
+              ? [
+                  "umask 077",
+                  `aws s3 cp "s3://$NANOFETCH_ARTIFACT_BUCKET/runtime/prover-token.env" /opt/nanofetch/prover-token.env --only-show-errors`,
+                  "chmod 600 /opt/nanofetch/prover-token.env",
+                  "umask 022",
+                ]
+              : []),
+            `aws s3 cp "s3://$NANOFETCH_ARTIFACT_BUCKET/src/tee-src.tar.gz" tee-src.tar.gz --only-show-errors`,
+            `echo "${teeSrcSha}  tee-src.tar.gz" | sha256sum -c -`,
+            "rm -rf src && mkdir -p src && tar -xzf tee-src.tar.gz -C src",
+            "bash src/build/start-host.sh up",
+          ],
+          sstEnv,
+          900,
+        );
+
+        // Immediately clean up temporary staged token from S3
+        if (proverToken) {
+          runCapture("aws", ["s3", "rm", `s3://${artifactBucket}/runtime/prover-token.env`, "--only-show-errors"], {
+            env: sstEnv,
+          });
+        }
+
+        actualPcrs = extractPcrsFromSetupOutput(hostSetup.stdout);
+        const expectedPcrs = readExpectedPcrs(rootDir, config);
+        if (actualPcrs[0] !== expectedPcrs[0] || actualPcrs[1] !== expectedPcrs[1] || actualPcrs[2] !== expectedPcrs[2]) {
+          throw new Error(
+            `Enclave PCR mismatch!\n  Expected: ${expectedPcrs.join(", ")}\n  Actual:   ${actualPcrs.join(", ")}`,
+          );
+        }
+
+        // Hash-gated proof release install on EC2
+        await runSsmShell(
+          instanceId,
+          [`printf %s '${Buffer.from(JSON.stringify({Measurements:{PCR0:expectedPcrs[0],PCR1:expectedPcrs[1],PCR2:expectedPcrs[2]}})).toString("base64")}' | base64 -d > /opt/nanofetch/approved-measurements.json && bash /opt/nanofetch/src/build/install-prover.sh ${artifactBucket} ${proofTarSha} ${config.trust.proofRelease.manifestSha256} ${config.aws.proofMaxAgeMs}`],
+          sstEnv,
+          600,
+        );
+      } catch (err) {
+        if (proverToken) {
+          runCapture("aws", ["s3", "rm", `s3://${artifactBucket}/runtime/prover-token.env`, "--only-show-errors"], {
+            env: sstEnv,
+          });
+        }
+        const msg = err instanceof Error ? err.message : String(err);
+        if (asJson) printJson({ ok: false, phase: "ec2-provision", error: msg });
+        else console.error(`EC2 provisioning failed:\n${msg}`);
+        return 1;
+      } finally {
+        rmSync(workDir, { recursive: true, force: true });
       }
-      const msg = err instanceof Error ? err.message : String(err);
-      if (asJson) printJson({ ok: false, phase: "ec2-provision", error: msg });
-      else console.error(`EC2 provisioning failed:\n${msg}`);
-      return 1;
-    } finally {
-      rmSync(workDir, { recursive: true, force: true });
     }
 
     // Step 8: Apply Cloudflare D1 migrations (hosted tier)
-    if (tier === "hosted") {
+    if (tier === "hosted" && d1Id) {
       log(`[8/9] Applying remote Cloudflare D1 migrations (${d1Id})...`);
       const migRes = applyRemoteD1Migrations({ stage, d1Id, cfEnv: sstEnv });
       if (!migRes.ok) {

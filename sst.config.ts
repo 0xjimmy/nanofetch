@@ -105,7 +105,8 @@ export default $config({
       ? resolve(rootDir, process.env["NANOFETCH_CONFIG"])
       : join(rootDir, "nanofetch.config.json");
     const cfg = JSON.parse(readFileSync(configPath, "utf8")) as NanoFetchConfig;
-    if ($cli.command === "deploy") {
+    const serviceOnly = process.env["NANOFETCH_SERVICE_ONLY"] === "1";
+    if ($cli.command === "deploy" && !serviceOnly) {
       const { loadConfig } = await import("./scripts/nf/config.ts");
       const { fetchOrLocateProofRelease } = await import("./scripts/nf/proof.ts");
       const release=await fetchOrLocateProofRelease(loadConfig(configPath).config,{localOnly:true});
@@ -414,7 +415,7 @@ ${bootstrap}`,
       );
       const requiredVerifierFiles = ["nitro-proof", "observation.vk", "manifest.json"];
       const missingFiles = requiredVerifierFiles.filter((file) => !existsSync(join(proofReleaseDir, file)));
-      if (missingFiles.length > 0 && !$dev && $cli.command !== "remove") {
+      if (missingFiles.length > 0 && !$dev && $cli.command !== "remove" && !serviceOnly) {
         throw new Error(
           `Missing proof release artifacts in ${proofReleaseDir}: ${missingFiles.join(", ")}. Run 'pnpm nf proof fetch' first.`,
         );

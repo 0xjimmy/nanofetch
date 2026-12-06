@@ -3,6 +3,7 @@ import { handleCostCommand } from "./nf/cost.ts";
 import { handleD1Command, handleKeysCommand } from "./nf/d1.ts";
 import { handleDeployCommand } from "./nf/deploy.ts";
 import { handleDestroyCommand } from "./nf/destroy.ts";
+import { handleDevCommand } from "./nf/dev.ts";
 import { handleDoctorCommand } from "./nf/doctor.ts";
 import { handleProofCommand } from "./nf/proof.ts";
 import { handleSandboxCommand } from "./nf/sandbox.ts";
@@ -16,7 +17,8 @@ function printHelp(): void {
 Usage: pnpm nf <command> [subcommand] [options]
 
 Commands:
-  sandbox        Run zero-cloud local sandbox (Console + Admin Panel + pre-seeded Nitro fixture)
+  sandbox        Run zero-cloud local sandbox (web app + Admin Panel + simulated proofs)
+  dev            Run local gateway + Vite UI against a deployed AWS Nitro stage (auto-wakes EC2)
   doctor         Preflight checks (tools, config/VK sync, AWS CLI & Wrangler auth, quotas, proof release)
   cost           Deterministic monthly/hourly cost estimator across deployment tiers
   variant sync   Validate nanofetch.config.json, feeds, CA bundle, catalog, variant config & browser VK pins
@@ -43,6 +45,9 @@ async function main(): Promise<void> {
   switch (cmd) {
     case "sandbox":
       code = await handleSandboxCommand(rest);
+      break;
+    case "dev":
+      code = await handleDevCommand(rest);
       break;
     case "doctor":
       code = await handleDoctorCommand(rest);

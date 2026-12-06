@@ -13,24 +13,26 @@ on:
         default: "staging"
         type: string
       tier:
-        description: "Deployment tier"
+        description: "Deployment scope (service-only updates only Cloudflare Worker/UI/D1; hosted/prover-only provision AWS Nitro)"
         required: true
-        default: "hosted"
+        default: "service-only"
         type: choice
         options:
+          - service-only
           - hosted
           - prover-only
       verify_mode:
         description: "Post-deploy verification depth"
         required: true
-        default: "health"
+        default: "service"
         type: choice
         options:
+          - service
           - health
           - full-zk
           - fleet
       stop_after_verify:
-        description: "Stop Nitro EC2 after verification ($0/hr idle; wakes on demand via NitroFleet)"
+        description: "Stop Nitro EC2 after verification ($0/hr idle; applies to hosted/prover-only)"
         required: true
         default: true
         type: boolean
@@ -71,15 +73,16 @@ jobs:
       actions: read
       id-token: write
     if: needs.revision.outputs.deploy == 'true'
-    name: Deploy (${{ github.event_name == 'workflow_run' && 'production' || inputs.stage }})
+    name: Deploy (${{ github.event_name == 'workflow_run' && 'production / service-only' || format('{0} / {1}', inputs.stage, inputs.tier) }})
     runs-on: ubuntu-latest
     timeout-minutes: 45
     environment: ${{ github.event_name == 'workflow_run' && 'production' || inputs.stage }}
     env:
       STAGE: ${{ github.event_name == 'workflow_run' && 'production' || inputs.stage }}
-      TIER: ${{ github.event_name == 'workflow_run' && 'hosted' || inputs.tier }}
-      VERIFY_MODE: ${{ github.event_name == 'workflow_run' && 'full-zk' || inputs.verify_mode }}
-      STOP_AFTER_VERIFY: ${{ github.event_name == 'workflow_run' && 'true' || inputs.stop_after_verify }}
+      SERVICE_ONLY: ${{ github.event_name == 'workflow_run' && 'true' || (inputs.tier == 'service-only' && 'true' || 'false') }}
+      TIER: ${{ github.event_name == 'workflow_run' && 'hosted' || (inputs.tier == 'service-only' && 'hosted' || inputs.tier) }}
+      VERIFY_MODE: ${{ github.event_name == 'workflow_run' && 'service' || inputs.verify_mode }}
+      STOP_AFTER_VERIFY: ${{ github.event_name == 'workflow_run' && 'false' || inputs.stop_after_verify }}
       AWS_RUNTIME_PERMISSIONS_BOUNDARY: ${{ vars.AWS_RUNTIME_PERMISSIONS_BOUNDARY }}
       AWS_DEPLOY_ROLE: ${{ secrets.AWS_ROLE_ARN || vars.AWS_ROLE_ARN }}
       HAS_AWS_KEYS: ${{ secrets.AWS_ACCESS_KEY_ID != '' }}
@@ -132,7 +135,15 @@ jobs:
           pnpm sst:install
 
       - name: Authenticate production parameters
-        run: pnpm nf proof fetch
+        shell: bash
+        run: |
+          MANIFEST_PIN=$(jq -r '.trust.proofRelease.manifestSha256 // ""' nanofetch.config.json)
+          VK_PIN=$(jq -r '.trust.proofRelease.vkSha256 // ""' nanofetch.config.json)
+          if [ "$SERVICE_ONLY" != "true" ] || { [ -n "$MANIFEST_PIN" ] && [ -n "$VK_PIN" ]; }; then
+            pnpm nf proof fetch
+          else
+            echo "Skipping proof fetch in service-only mode (production release pins not configured yet)."
+          fi
 
       - name: Load the web build from the successful main CI run
         if: env.TIER == 'hosted' && github.event_name == 'workflow_run'
@@ -148,34 +159,44 @@ jobs:
         run: pnpm --dir packages/service build:web
 
       - name: Preflight doctor check (AWS + Cloudflare auth, config & pins)
+        shell: bash
         run: |
-          pnpm nf doctor --tier "$TIER" --stage "$STAGE"
+          EXTRA_ARGS=()
+          if [ "$SERVICE_ONLY" = "true" ]; then
+            EXTRA_ARGS+=(--service-only)
+          fi
+          pnpm nf doctor --tier "$TIER" --stage "$STAGE" "${EXTRA_ARGS[@]}"
 
       - name: Deploy NanoFetch stage
         id: deploy
         shell: bash
         run: |
-          STOP_FLAG="--stop-after-verify"
-          if [ "$STOP_AFTER_VERIFY" != "true" ]; then
-            STOP_FLAG="--no-stop-after-verify"
+          DEPLOY_ARGS=(
+            --stage "$STAGE"
+            --tier "$TIER"
+            --skip-build-web
+            --verify-mode "$VERIFY_MODE"
+            --json
+          )
+          if [ "$SERVICE_ONLY" = "true" ]; then
+            DEPLOY_ARGS+=(--service-only)
+          elif [ "$STOP_AFTER_VERIFY" = "true" ]; then
+            DEPLOY_ARGS+=(--stop-after-verify)
+          else
+            DEPLOY_ARGS+=(--no-stop-after-verify)
           fi
-          pnpm nf deploy \
-            --stage "$STAGE" \
-            --tier "$TIER" \
-            --skip-build-web --verify-mode "$VERIFY_MODE" \
-            "$STOP_FLAG" \
-            --json | tee deploy-result.json
+          pnpm nf deploy "${DEPLOY_ARGS[@]}" | tee deploy-result.json
 
       - name: Write redacted deployment summary
         if: always() && hashFiles('deploy-result.json') != ''
         run: |
           {
-            echo "### NanoFetch Deployment (\`$STAGE\` / \`$TIER\`)"
+            echo "### NanoFetch Deployment (\`$STAGE\` / \`$TIER\`$( [ "$SERVICE_ONLY" = "true" ] && echo ' / service-only' ))"
             echo ""
             echo "| Field | Value |"
             echo "| --- | --- |"
             echo "| Status | $(jq -r 'if .ok then "✅ Passed" else "❌ Failed" end' deploy-result.json) |"
-            echo "| App / Demo Console | $(jq -r '.manifest.appUrl // "n/a"' deploy-result.json) |"
+            echo "| Web App | $(jq -r '.manifest.appUrl // "n/a"' deploy-result.json) |"
             echo "| Admin Panel | $(jq -r 'if .manifest.appUrl then (.manifest.appUrl + "/admin") else "n/a" end' deploy-result.json) |"
             echo "| Prover Proxy URL | $(jq -r '.manifest.proverProxyUrl // "n/a"' deploy-result.json) |"
             echo "| Verifier URL | $(jq -r '.manifest.verifierUrl // "n/a"' deploy-result.json) |"
