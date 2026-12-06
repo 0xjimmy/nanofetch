@@ -312,8 +312,11 @@ Options:
     instanceId = outputs["instanceId"] ?? "";
     const artifactBucket = outputs["artifactBucket"] ?? "";
     const proverProxyUrl = outputs["proverProxyUrl"] ?? "";
-    if (!instanceId || !artifactBucket || !proverProxyUrl) {
-      const msg = `SST outputs missing required keys (instanceId, artifactBucket, proverProxyUrl).`;
+    const d1Id = outputs["d1Id"];
+    const requiredOutputs = ["instanceId", "artifactBucket", "proverProxyUrl", ...(tier === "hosted" ? ["d1Id"] : [])];
+    const missingOutputs = requiredOutputs.filter((key) => !outputs[key]);
+    if (missingOutputs.length) {
+      const msg = `SST outputs missing required keys: ${missingOutputs.join(", ")}.`;
       if (asJson) printJson({ ok: false, phase: "sst-outputs", error: msg });
       else console.error(msg);
       return 1;
@@ -517,9 +520,9 @@ Options:
     }
 
     // Step 8: Apply Cloudflare D1 migrations (hosted tier)
-    if (tier === "hosted" && outputs["d1Id"]) {
-      log(`[8/9] Applying remote Cloudflare D1 migrations (${outputs["d1Id"]})...`);
-      const migRes = applyRemoteD1Migrations({ stage, d1Id: outputs["d1Id"], cfEnv: sstEnv });
+    if (tier === "hosted") {
+      log(`[8/9] Applying remote Cloudflare D1 migrations (${d1Id})...`);
+      const migRes = applyRemoteD1Migrations({ stage, d1Id, cfEnv: sstEnv });
       if (!migRes.ok) {
         if (asJson) printJson({ ok: false, phase: "d1-migrate", error: migRes.error });
         else console.error(`D1 migration failed: ${migRes.error}`);
@@ -544,7 +547,7 @@ Options:
       artifactBucket,
       roleName: outputs["roleName"] ?? "",
       instanceProfileName: outputs["instanceProfileName"] ?? "",
-      d1Id: outputs["d1Id"],
+      d1Id,
       r2Bucket: outputs["r2Bucket"],
       trust: {
         caDate: config.trust.ca.date,

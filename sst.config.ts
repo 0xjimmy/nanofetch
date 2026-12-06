@@ -574,7 +574,7 @@ ${bootstrap}`,
       ...awsOutputs,
       appUrl: configuredDomain ? `https://${configuredDomain}` : appWorker.url,
       workerUrl: appWorker.url,
-      d1Id: db.id,
+      d1Id: db.databaseId,
       r2Bucket: evidenceBucket.name,
     };
   },
