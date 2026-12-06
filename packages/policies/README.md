@@ -20,7 +20,10 @@ pnpm --dir packages/policies verify
 pnpm --dir packages/policies verify - < my-policy.json
 pnpm --silent --dir packages/policies generate < draft.json > my-policy.json
 pnpm --silent --dir packages/policies ca latest > roots.pem
+pnpm nf variant sync --fix
 ```
+
+To manage feeds live on a hosted deployment without editing Git or rebuilding EC2, use the `/admin` panel (see [Variant Customization Guide](../../docs/variant-customization.md)).
 
 - **Generate** reads a draft, sets `feedId` from the policy name, and prints the validated policy. To add a price, copy an example and edit the name, request, and extraction rules. Write the generated policy to a separate file.
 - **Verify** checks all example policies offline. Use `verify -` to check one from standard input. The command prints each name and policy hash. The Go tests also check extraction against sample responses.

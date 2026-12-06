@@ -7,9 +7,31 @@ NanoFetch turns public HTTPS responses into structured observations that an appl
 ## Features
 
 - **Verified observations.** Each result includes a Barretenberg observation proof and its Nitro certificate-link proofs. The verifier checks the proofs and the signed Nitro document.
-- **Fixed price feeds.** The policy package ships 18 BTC definitions across Binance, Lighter and Hyperliquid. Each definition specifies the request, transformation, output schema and time rules.
-- **Disposable AWS demo.** `pnpm --dir packages/tee nitro test-zk` tests cold and cached proofs on a live EC2 stage, then removes it. [TEE guide](packages/tee/README.md#run-the-checks)
-- **Hosted proof gateway.** The service caches verified certificate proofs and supports API key, x402, and MPP access. Each request still generates a fresh observation proof. [Gateway setup](packages/service/README.md)
+- **Fixed & dynamic price feeds.** The policy package ships 18 BTC definitions across Binance, Lighter and Hyperliquid, and self-hosted operators can add or edit custom HTTPS feeds via `nanofetch.config.json` or live in the `/admin` panel.
+- **One-command local sandbox & self-hosting.** Try everything locally with zero cloud accounts via `pnpm nf sandbox`, or deploy AWS prover-only or full AWS + Cloudflare stacks from the unified root [`sst.config.ts`](sst.config.ts) with `pnpm nf deploy`. [Self-Hosting Guide](docs/self-hosting.md)
+- **Hosted proof gateway & Admin Panel.** Single-origin Cloudflare Worker serving the API, Demo Console (`/`), browser offline WASM verifier, and Auth.js (Email + Passkey) Admin Panel (`/admin`) for live feed, pricing, payment network, and API key management. [Gateway setup](packages/service/README.md)
+
+## Quickstart & Self-Hosting
+
+Try NanoFetch locally with **zero cloud accounts**:
+
+```sh
+pnpm install
+pnpm nf sandbox
+```
+
+Deploy your own prover or full hosted oracle (requires authenticated AWS CLI, plus authenticated Wrangler for hosted tier):
+
+```sh
+pnpm sst:install
+pnpm nf doctor --tier hosted --stage staging
+pnpm nf deploy --stage staging --tier hosted --stop-after-verify
+```
+
+- [Self-Hosting Guide](docs/self-hosting.md) — deployment tiers, prerequisites, cost estimator, Admin Panel, CI/CD, and env/secret matrix
+- [Variant Customization Guide](docs/variant-customization.md) — fork & launch custom feeds, payment networks (Base Sepolia, Base Mainnet, custom EIP-3009), branding, and domains
+- [Operations & Day-2 Runbooks](docs/operations.md) — CA rotation, secret rotation, EIF/circuit upgrades, and troubleshooting
+- [Autonomous Agent Runbook](docs/self-hosting-agent.md) & [`AGENTS.md`](AGENTS.md) — non-interactive `--json` CLI contracts and safety guardrails
 
 ## High-level infrastructure map
 
@@ -110,7 +132,7 @@ Package paths marked **TODO** link to their design in the specification.
 | Fetch and attest an observation in Go | [packages/tee/](packages/tee/) | Done (Stage 1 Verified on AWS Nitro) |
 | Prove direct Nitro observations in ZK | [packages/circuits/](packages/circuits/) | Barretenberg on the EC2 parent |
 | Verify an observation | [Native verifier](packages/circuits/), [Gateway](packages/service/), [Contract design](docs/spec.md#3-verify-the-result) | The gateway uses the native verifier to check the proofs and Nitro evidence. On-chain integration is pending. |
-| Deploy the Nitro demo on EC2 | [TEE lifecycle](packages/tee/scripts/aws.sh), [SST config](packages/tee/sst.config.ts) | Done |
-| Run a hosted proof gateway | [packages/service/](packages/service/), [SST config](packages/service/sst.config.ts) | Done (Cloudflare Worker, D1, R2, Demo UI) |
+| Deploy the Nitro demo on EC2 | [TEE lifecycle](packages/tee/scripts/aws.sh), [Unified SST stack](sst.config.ts) | Done |
+| Run a hosted proof gateway | [packages/service/](packages/service/), [Unified SST stack](sst.config.ts), [Self-Hosting CLI](scripts/nf.ts) | Done (Cloudflare Worker + Static Assets, D1, R2, Demo UI, Admin Panel) |
 
-[Product and technical specification](docs/spec.md) · [Implementation plan](docs/implementation-plan.md) · [Complete package layout](docs/spec.md#planned-codebase)
+[Self-Hosting Guide](docs/self-hosting.md) · [Variant Customization](docs/variant-customization.md) · [Operations](docs/operations.md) · [Product and technical specification](docs/spec.md) · [Implementation plan](docs/implementation-plan.md)

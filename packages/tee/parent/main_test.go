@@ -110,3 +110,44 @@ func TestAcceptsNDJSON(t *testing.T) {
 		}
 	}
 }
+
+func TestParentBearerAuth(t *testing.T) {
+	srv := &parentServer{authToken: "secret-prover-token"}
+	for _, path := range []string{"/health", "/observe"} {
+		method := http.MethodGet
+		if path == "/observe" {
+			method = http.MethodPost
+		}
+		// Unauthenticated rejected
+		req := httptest.NewRequest(method, path, strings.NewReader(`{}`))
+		rec := httptest.NewRecorder()
+		if path == "/health" {
+			srv.handleHealth(rec, req)
+		} else {
+			srv.handleObserve(rec, req)
+		}
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("%s without token: status=%d, want 401", path, rec.Code)
+		}
+		// Wrong token rejected
+		reqBad := httptest.NewRequest(method, path, strings.NewReader(`{}`))
+		reqBad.Header.Set("Authorization", "Bearer wrong")
+		recBad := httptest.NewRecorder()
+		if path == "/health" {
+			srv.handleHealth(recBad, reqBad)
+		} else {
+			srv.handleObserve(recBad, reqBad)
+		}
+		if recBad.Code != http.StatusUnauthorized {
+			t.Fatalf("%s with wrong token: status=%d, want 401", path, recBad.Code)
+		}
+	}
+	// Correct token proceeds past auth check on /observe (returns 503 because proofDir is unset).
+	reqOk := httptest.NewRequest(http.MethodPost, "/observe", strings.NewReader(`{}`))
+	reqOk.Header.Set("Authorization", "Bearer secret-prover-token")
+	recOk := httptest.NewRecorder()
+	srv.handleObserve(recOk, reqOk)
+	if recOk.Code != http.StatusServiceUnavailable {
+		t.Fatalf("/observe with valid token: status=%d, want 503", recOk.Code)
+	}
+}

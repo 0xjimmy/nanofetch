@@ -6,11 +6,20 @@ The EC2 parent uses Barretenberg to prove Nitro observations outside the measure
 
 Use x86-64 Linux with Go 1.26 or later, Noir 1.0.0 (`nargo` and `noir-execute`), and Barretenberg 6.0.0 (`bb`). The script also uses Git, jq, and GNU coreutils. Barretenberg can download the BN254 reference string when its local cache is empty.
 
-From the repository root, run:
+From the repository root, run either:
 
 ```sh
+# Fetch a pinned prebuilt proof release (when trust.proofRelease.url is configured), or
+pnpm nf proof fetch
+
+# Build natively on x86-64 Linux (requires nargo 1.0.0, bb 6.0.0, noir-execute 1.0.0), or
 packages/circuits/prepare.sh
+
+# Build cross-platform (including macOS / ARM64) inside Docker (linux/amd64):
+pnpm nf proof build --docker
 ```
+
+For standalone container verification outside AWS Lambda, build [`Dockerfile.verifier`](Dockerfile.verifier). See [Self-Hosting Guide](../../docs/self-hosting.md) and [Operations Runbooks](../../docs/operations.md) for VK rotation and release publishing via `.github/workflows/release-proofs.yml`.
 
 The script checks the tool versions and Noir dependency commits. It tests and compiles both circuits. It writes the ACIR files, verification keys, Solidity verifier sources, tool binaries, profile, and `SHA256SUMS` to `packages/circuits/target/release`. Pass an absolute path to write to a different new directory. Do not commit the generated files.
 

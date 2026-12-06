@@ -1,5 +1,8 @@
-import type { ApiKeyRecord, CacheEntryMeta, JobRecord, ObservationDetail, ObservationSummary, PurchaseRecord } from "../types.ts";
-import type { CacheBlob, ObservationFilter, ServiceStore, StoreHealth } from "./interface.ts";
+import type {
+  ApiKeyRecord, CacheEntryMeta, GatewayRuntimeSettings, JobRecord, ManagedPolicyRecord,
+  ObservationDetail, ObservationSummary, PurchaseRecord,
+} from "../types.ts";
+import type { ApiKeyUpdate, CacheBlob, ObservationFilter, ServiceStore, StoreHealth } from "./interface.ts";
 import { deserializeArchivePayload, observationPage, observationR2Key, serializeArchivePayload } from "./interface.ts";
 
 function read<K, V>(map: Map<K, V>, key: K): V | null {
@@ -13,6 +16,8 @@ function compareKeys(left: string, right: string): number {
 
 export class MemoryStore implements ServiceStore {
   private readonly keys = new Map<string, ApiKeyRecord>();
+  private readonly managedPolicies = new Map<string, ManagedPolicyRecord>();
+  private settings: GatewayRuntimeSettings | null = null;
   private readonly jobs = new Map<string, JobRecord>();
   private readonly observations = new Map<string, Omit<ObservationDetail, "evidence">>();
   private readonly evidence = new Map<string, string>();
@@ -26,6 +31,51 @@ export class MemoryStore implements ServiceStore {
 
   async getApiKeyByHash(keyHash: string): Promise<ApiKeyRecord | null> {
     return read(this.keys, keyHash);
+  }
+
+  async listApiKeys(): Promise<ApiKeyRecord[]> {
+    return [...this.keys.values()]
+      .sort((a, b) => b.createdAtMs - a.createdAtMs || compareKeys(a.keyHash, b.keyHash))
+      .map((item) => structuredClone(item));
+  }
+
+  async updateApiKey(keyHash: string, patch: ApiKeyUpdate): Promise<ApiKeyRecord | null> {
+    const existing = this.keys.get(keyHash);
+    if (!existing) return null;
+    if (patch.label !== undefined) existing.label = patch.label;
+    if (patch.quotaLimit !== undefined) existing.quotaLimit = patch.quotaLimit;
+    if (patch.disabled !== undefined) existing.disabled = patch.disabled;
+    return structuredClone(existing);
+  }
+
+  async deleteApiKey(keyHash: string): Promise<boolean> {
+    return this.keys.delete(keyHash);
+  }
+
+  async listManagedPolicies(): Promise<ManagedPolicyRecord[]> {
+    return [...this.managedPolicies.values()]
+      .sort((a, b) => compareKeys(a.name, b.name))
+      .map((item) => structuredClone(item));
+  }
+
+  async getManagedPolicy(name: string): Promise<ManagedPolicyRecord | null> {
+    return read(this.managedPolicies, name);
+  }
+
+  async upsertManagedPolicy(policy: ManagedPolicyRecord): Promise<void> {
+    this.managedPolicies.set(policy.name, structuredClone(policy));
+  }
+
+  async deleteManagedPolicy(name: string): Promise<boolean> {
+    return this.managedPolicies.delete(name);
+  }
+
+  async getGatewaySettings(): Promise<GatewayRuntimeSettings | null> {
+    return this.settings ? structuredClone(this.settings) : null;
+  }
+
+  async saveGatewaySettings(settings: GatewayRuntimeSettings): Promise<void> {
+    this.settings = structuredClone(settings);
   }
 
   async consumeApiKeyQuota(keyHash: string): Promise<number | null> {

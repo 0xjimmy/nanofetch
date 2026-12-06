@@ -14,7 +14,7 @@ import type {
   ObserveFailure, ObserveGatewayResponse,
   ProverObserveRequest, PurchaseRecord,
 } from "../../types.ts";
-import { isHash, isObject, JOB_HEADER, readJsonBody } from "../app.ts";
+import { getDepsRuntime, isHash, isObject, JOB_HEADER, readJsonBody } from "../app.ts";
 import type { GatewayDependencies } from "../app.ts";
 
 import {
@@ -23,24 +23,39 @@ import {
 } from "../observation-work.ts";
 import type { ObservationBuyer, ObservationWork, SelectedObservation } from "../observation-work.ts";
 
-export async function resolvePolicy(input: Record<string, unknown>) {
+export async function resolvePolicy(
+  input: Record<string, unknown>,
+  deps?: Pick<GatewayDependencies, "store">,
+  allowInline = true,
+) {
   if (input["feed"] !== undefined && input["policy"] === undefined) {
     if (typeof input["feed"] !== "string" || input["feed"].length === 0) {
       throw new Error("Feed must be a nonempty catalog name.");
     }
-    const entry = await findFeedByName(input["feed"]);
+    const entry = await findFeedByName(input["feed"], deps?.store);
     if (!entry) throw new Error("The feed does not exist in the catalog.");
-    return { feedName: entry.name, policy: entry.policy, policyHash: entry.policyHash, requestHash: entry.requestHash };
+    return {
+      feedName: entry.name,
+      policy: entry.policy,
+      policyHash: entry.policyHash,
+      requestHash: entry.requestHash,
+      source: entry.source ?? "bundled",
+    };
   }
   if (input["feed"] === undefined && input["policy"] !== undefined) {
+    if (!allowInline) throw new Error("Inline custom policies are disabled by gateway policy.");
     const { policy, policyHash } = await validateAndHashPolicy(input["policy"]);
     const { requestHash } = await resolveRequestAndHash(policy);
-    return { feedName: null, policy, policyHash, requestHash };
+    return { feedName: null, policy, policyHash, requestHash, source: "inline" as const };
   }
   throw new Error("Specify one feed or one inline policy.");
 }
 
-async function parseObserve(value: unknown, defaultChallenge?: string): Promise<SelectedObservation> {
+async function parseObserve(
+  value: unknown,
+  deps: GatewayDependencies,
+  allowInline: boolean,
+): Promise<SelectedObservation> {
   if (!isObject(value)) throw new Error("The request must be a JSON object.");
   const requestedKind = value["evidenceKind"];
   if (requestedKind !== undefined && requestedKind !== ZK_EVIDENCE && requestedKind !== "zk") {
@@ -66,15 +81,15 @@ async function parseObserve(value: unknown, defaultChallenge?: string): Promise<
     parsed.caDate = caDate;
   }
   if (parsed.challenge === undefined) {
-    parsed.challenge = defaultChallenge ?? generateFreshChallenge();
+    parsed.challenge = deps.defaultChallenge ?? generateFreshChallenge();
   }
-  const resolved = await resolvePolicy(value);
+  const resolved = await resolvePolicy(value, deps, allowInline);
   if (parsed.expectedPolicyHash !== undefined && parsed.expectedPolicyHash !== resolved.policyHash) {
     throw new Error("The expected policy hash does not match the selected policy.");
   }
-  if (resolved.feedName !== null) parsed.feed = resolved.feedName;
-  else parsed.policy = resolved.policy;
-  // Make the prover reject an outdated feed catalog before it starts the observation.
+  // Always dispatch the validated policy JSON inline so Admin Panel feed edits work immediately without syncing EC2.
+  parsed.policy = resolved.policy;
+  // Make the prover reject any policy drift before it starts the observation.
   parsed.expectedPolicyHash = resolved.policyHash;
   return { ...resolved, request: parsed, evidenceKind: ZK_EVIDENCE };
 }
@@ -114,6 +129,13 @@ export async function verifyObservationEvidence(
   const trustedCaHashes = deps.nitroTrust?.trustedCaHashes;
   if (trustedCaHashes?.length && !trustedCaHashes.includes(decoded.header.caBundleHash)) {
     throw new Error("The observation HTTPS CA digest is not trusted.");
+  }
+  if (deps.sandbox) {
+    await deps.proofs.verify({
+      evidence: envelope, policy, caHash: decoded.header.caBundleHash,
+      challenge: decoded.header.challenge, historical,
+    }, signal);
+    return envelope.observedAtMs;
   }
   const verified = await verifyNitroAttestationDoc(envelope.rawEvidence.attestationDoc, {
     trustedRootPem,
@@ -247,12 +269,13 @@ export function registerObserveRoute(app: Hono, deps: GatewayDependencies): void
     }
 
     try {
+      const { settings, paymentGate } = await getDepsRuntime(deps);
       let selected: Awaited<ReturnType<typeof parseObserve>>;
       let raw: string;
       try {
         const body = await readJsonBody(c.req.raw, { integerTokensOnly: true });
         raw = body.raw;
-        selected = await parseObserve(body.value, deps.defaultChallenge);
+        selected = await parseObserve(body.value, deps, settings.allowInlinePolicies);
       } catch (error) {
         return await fail({ stage: "input", code: "invalid_request", message: message(error) }, 400);
       }
@@ -274,6 +297,9 @@ export function registerObserveRoute(app: Hono, deps: GatewayDependencies): void
       const bodyHash = await sha256Hex(raw);
       const makeRequestKey = (owner: string) => sha256Hex("nanofetch:queued-request:v1", owner, bodyHash);
       if (auth.mode === "api-key") {
+        if (!settings.auth.apiKey.enabled) {
+          return await fail({ stage: "auth", code: "api_key_disabled", message: "API key authentication is disabled." }, 401);
+        }
         buyer = { mode: "api-key", keyHash: auth.key.keyHash, quotaLimit: auth.key.quotaLimit };
         if (auth.key.quotaUsed >= auth.key.quotaLimit) {
           if (deps.queue && proposedJobId && CLIENT_JOB_ID_RE.test(proposedJobId)) {
@@ -283,11 +309,19 @@ export function registerObserveRoute(app: Hono, deps: GatewayDependencies): void
           return await fail({ stage: "auth", code: "quota_exceeded", message: "The API key has no remaining quota." }, 429);
         }
       } else {
-        if (!deps.paymentGate) {
+        if (!paymentGate) {
           return await fail({ stage: "auth", code: "payments_unavailable", message: "Use a valid API key." }, 401);
         }
-        const amount = deps.pricing[ZK_EVIDENCE];
-        const quote = { amount, requestHash: bodyHash };
+        if (auth.mode === "x402" && !paymentGate.protocols.x402) {
+          return await fail({ stage: "auth", code: "x402_disabled", message: "x402 payments are disabled." }, 402);
+        }
+        if (auth.mode === "mpp" && !paymentGate.protocols.mpp) {
+          return await fail({ stage: "auth", code: "mpp_disabled", message: "MPP payments are disabled." }, 402);
+        }
+        const x402Amount = settings.auth.x402.priceUsd;
+        const mppAmount = settings.auth.mpp.priceUsd;
+        const amount = auth.mode === "x402" ? x402Amount : auth.mode === "mpp" ? mppAmount : (paymentGate.protocols.x402 ? x402Amount : mppAmount);
+        const quote = { amount, requestHash: bodyHash, x402Amount, mppAmount };
         const headers = new Headers(c.req.raw.headers);
         if (auth.mode === "x402") headers.delete("Authorization");
         const paymentRequest = new Request(c.req.url, { method: c.req.method, headers });
@@ -297,7 +331,7 @@ export function registerObserveRoute(app: Hono, deps: GatewayDependencies): void
           const purchase = await deps.store.getPurchase(auth.purchaseId);
           const validSignature = purchase !== null && (purchase.status === "settled" || purchase.status === "pending" || purchase.status === "reserved")
             ? Boolean(auth.authorization && auth.signature &&
-                await verifyEip3009CredentialSignature(auth.authorization, auth.signature))
+                await verifyEip3009CredentialSignature(auth.authorization, auth.signature, paymentGate.network))
             : false;
 
           if (purchase && validSignature && purchase.status === "settled") {
@@ -365,8 +399,8 @@ export function registerObserveRoute(app: Hono, deps: GatewayDependencies): void
               const pending = await deps.queue.lookup(await makeRequestKey(auth.purchaseId), false);
               if (pending) return replyAccepted(pending);
             }
-            if (deps.paymentGate.checkSettled && auth.authorization) {
-              const settledOnChain = await deps.paymentGate
+            if (paymentGate.checkSettled && auth.authorization) {
+              const settledOnChain = await paymentGate
                 .checkSettled({
                   from: auth.authorization.from,
                   to: auth.authorization.to,
@@ -381,7 +415,8 @@ export function registerObserveRoute(app: Hono, deps: GatewayDependencies): void
                   const reconciledReceipt = buildReconciledReceipt({
                     protocol: auth.mode,
                     amount: purchase.amount,
-                    asset: purchase.asset ?? "USDC",
+                    asset: purchase.asset ?? paymentGate.network.symbol,
+                    network: paymentGate.network.network,
                     payer: auth.authorization.from,
                     purchaseId: purchase.purchaseId,
                     transaction: settledOnChain.transaction,
@@ -434,7 +469,7 @@ export function registerObserveRoute(app: Hono, deps: GatewayDependencies): void
           }
         }
 
-        const precheck = await deps.paymentGate.precheckMppx(paymentRequest, quote);
+        const precheck = await paymentGate.precheckMppx(paymentRequest, quote);
         if (!precheck.ok) {
           return await fail({ stage: "auth", code: "payment_required", message: "The request needs a valid payment." },
             402, precheck.response);

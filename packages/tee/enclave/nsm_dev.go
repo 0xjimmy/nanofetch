@@ -23,9 +23,10 @@ import (
 
 // devNSM provides a local P-384 COSE_Sign1 NSM authority ONLY for `!nitro` local builds/tests.
 // Production EIF builds compile with `-tags nitro`, completely excluding this file.
+// It emits a 4-link (5-certificate) P-384 chain matching AWS Nitro's ZK circuit profile.
 type devNSM struct {
 	rootCert *x509.Certificate
-	rootDER  []byte
+	caBundle [][]byte
 	leafPriv *ecdsa.PrivateKey
 	leafDER  []byte
 	pcr0     [48]byte
@@ -36,24 +37,52 @@ type devNSM struct {
 
 func openDefaultNSM(writeRootPEMPath string) (NSMProvider, error) {
 	now := time.Now().UTC()
-	rootPriv, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	issueCA := func(serial int64, cn string, parent *x509.Certificate, parentKey *ecdsa.PrivateKey, maxPathLen int) (*x509.Certificate, *ecdsa.PrivateKey, []byte, error) {
+		priv, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		tmpl := &x509.Certificate{
+			SerialNumber:          big.NewInt(serial),
+			Subject:               pkix.Name{CommonName: cn},
+			NotBefore:             now.Add(-24 * time.Hour),
+			NotAfter:              now.Add(365 * 24 * time.Hour),
+			KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
+			BasicConstraintsValid: true,
+			IsCA:                  true,
+			MaxPathLen:            maxPathLen,
+			MaxPathLenZero:        maxPathLen == 0,
+		}
+		signer := parent
+		signerKey := parentKey
+		if signer == nil {
+			signer = tmpl
+			signerKey = priv
+		}
+		der, err := x509.CreateCertificate(rand.Reader, tmpl, signer, &priv.PublicKey, signerKey)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		cert, err := x509.ParseCertificate(der)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		return cert, priv, der, nil
+	}
+
+	rootCert, rootPriv, rootDER, err := issueCA(1, "nanofetch-dev-nsm-root", nil, nil, 3)
 	if err != nil {
 		return nil, err
 	}
-	rootTmpl := &x509.Certificate{
-		SerialNumber:          big.NewInt(1),
-		Subject:               pkix.Name{CommonName: "nanofetch-dev-nsm-root"},
-		NotBefore:             now.Add(-24 * time.Hour),
-		NotAfter:              now.Add(365 * 24 * time.Hour),
-		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
-		BasicConstraintsValid: true,
-		IsCA:                  true,
-	}
-	rootDER, err := x509.CreateCertificate(rand.Reader, rootTmpl, rootTmpl, &rootPriv.PublicKey, rootPriv)
+	int1Cert, int1Priv, int1DER, err := issueCA(2, "nanofetch-dev-nsm-regional", rootCert, rootPriv, 2)
 	if err != nil {
 		return nil, err
 	}
-	rootCert, err := x509.ParseCertificate(rootDER)
+	int2Cert, int2Priv, int2DER, err := issueCA(3, "nanofetch-dev-nsm-zonal", int1Cert, int1Priv, 1)
+	if err != nil {
+		return nil, err
+	}
+	int3Cert, int3Priv, int3DER, err := issueCA(4, "nanofetch-dev-nsm-instance", int2Cert, int2Priv, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -63,14 +92,14 @@ func openDefaultNSM(writeRootPEMPath string) (NSMProvider, error) {
 		return nil, err
 	}
 	leafTmpl := &x509.Certificate{
-		SerialNumber:          big.NewInt(2),
+		SerialNumber:          big.NewInt(5),
 		Subject:               pkix.Name{CommonName: "nanofetch-dev-nsm-leaf"},
 		NotBefore:             now.Add(-time.Hour),
 		NotAfter:              now.Add(3 * time.Hour),
 		KeyUsage:              x509.KeyUsageDigitalSignature,
 		BasicConstraintsValid: true,
 	}
-	leafDER, err := x509.CreateCertificate(rand.Reader, leafTmpl, rootCert, &leafPriv.PublicKey, rootPriv)
+	leafDER, err := x509.CreateCertificate(rand.Reader, leafTmpl, int3Cert, &leafPriv.PublicKey, int3Priv)
 	if err != nil {
 		return nil, err
 	}
@@ -89,7 +118,7 @@ func openDefaultNSM(writeRootPEMPath string) (NSMProvider, error) {
 
 	return &devNSM{
 		rootCert: rootCert,
-		rootDER:  rootDER,
+		caBundle: [][]byte{rootDER, int1DER, int2DER, int3DER},
 		leafPriv: leafPriv,
 		leafDER:  leafDER,
 		pcr0:     pcr0,
@@ -114,7 +143,7 @@ func (d *devNSM) Attest(userData []byte, nonce [32]byte) ([]byte, error) {
 			2: d.pcr2[:],
 		},
 		"certificate": d.leafDER,
-		"cabundle":    [][]byte{d.rootDER},
+		"cabundle":    d.caBundle,
 		"nonce":       nonce[:],
 	}
 	if len(userData) > 0 {

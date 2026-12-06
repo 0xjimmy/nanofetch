@@ -1,0 +1,204 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nanofetch.0xjimmy.xyz/schemas/nanofetch.config.schema.json",
+  "title": "NanoFetch Variant & Self-Hosting Configuration",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "variant", "tier", "feeds", "trust", "aws", "cloudflare", "gateway"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "schemaVersion": { "const": 1 },
+    "variant": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "shortMark", "tagline"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z][a-z0-9-]{1,28}$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "shortMark": { "type": "string", "minLength": 1, "maxLength": 4 },
+        "tagline": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 240 },
+        "themeColor": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" }
+      }
+    },
+    "tier": { "enum": ["sandbox", "prover-only", "hosted"] },
+    "feeds": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["dir"],
+      "properties": {
+        "dir": { "type": "string", "minLength": 1 },
+        "defaultFeed": { "type": "string" }
+      }
+    },
+    "trust": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ca", "measurementsPath", "proofRelease"],
+      "properties": {
+        "ca": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["date", "sha256"],
+          "properties": {
+            "date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+            "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+            "additionalTrustedHashes": {
+              "type": "array",
+              "items": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+            }
+          }
+        },
+        "measurementsPath": { "type": "string", "minLength": 1 },
+        "proofRelease": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["source", "observationVkSha256", "chainVkSha256"],
+          "properties": {
+            "source": { "enum": ["auto", "prebuilt", "local", "build"] },
+            "version": { "type": "string" },
+            "url": { "type": "string" },
+            "sha256": { "type": "string", "pattern": "^(|[0-9a-f]{64})$" },
+            "localDir": { "type": "string" },
+            "observationVkSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+            "chainVkSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+          }
+        }
+      }
+    },
+    "aws": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["region", "instanceType", "enclaveCpus", "enclaveMemoryMib", "parentPort", "proofMaxAgeMs", "fleet", "verifier"],
+      "properties": {
+        "region": { "type": "string", "pattern": "^[a-z]{2}(-[a-z]+)+-\\d+$" },
+        "instanceType": { "type": "string", "minLength": 3 },
+        "enclaveCpus": { "type": "integer", "minimum": 2 },
+        "enclaveMemoryMib": { "type": "integer", "minimum": 256 },
+        "parentPort": { "type": "integer", "minimum": 1, "maximum": 65535 },
+        "proofMaxAgeMs": { "type": "integer", "minimum": 10000 },
+        "fleet": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["enabled", "idleSeconds"],
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "idleSeconds": { "type": "integer", "minimum": 30 }
+          }
+        },
+        "verifier": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mode"],
+          "properties": {
+            "mode": { "enum": ["aws-lambda", "external"] },
+            "externalUrl": { "type": "string" }
+          }
+        }
+      }
+    },
+    "cloudflare": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["compatibilityDate"],
+      "properties": {
+        "productionDomain": { "type": "string" },
+        "compatibilityDate": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" }
+      }
+    },
+    "gateway": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["corsOrigins", "allowInlinePolicies", "demoKey", "auth", "payments", "admin"],
+      "properties": {
+        "corsOrigins": { "type": "array", "items": { "type": "string" } },
+        "allowInlinePolicies": { "type": "boolean" },
+        "demoKey": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["enabled", "quotaLimit"],
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "quotaLimit": { "type": "integer", "minimum": 1 }
+          }
+        },
+        "auth": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["apiKey", "x402", "mpp"],
+          "properties": {
+            "apiKey": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["enabled"],
+              "properties": { "enabled": { "type": "boolean" } }
+            },
+            "x402": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["enabled", "priceUsd"],
+              "properties": {
+                "enabled": { "type": "boolean" },
+                "priceUsd": { "type": "string", "pattern": "^\\d+(?:\\.\\d{1,6})?$" }
+              }
+            },
+            "mpp": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["enabled", "priceUsd"],
+              "properties": {
+                "enabled": { "type": "boolean" },
+                "priceUsd": { "type": "string", "pattern": "^\\d+(?:\\.\\d{1,6})?$" }
+              }
+            }
+          }
+        },
+        "payments": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["preset", "facilitatorUrl"],
+          "properties": {
+            "preset": { "enum": ["base-sepolia-usdc", "base-mainnet-usdc", "custom"] },
+            "custom": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["chainId", "name", "symbol", "address", "decimals", "eip712Name", "eip712Version"],
+              "properties": {
+                "chainId": { "type": "integer", "minimum": 1 },
+                "name": { "type": "string", "minLength": 1 },
+                "symbol": { "type": "string", "minLength": 1 },
+                "address": { "type": "string", "pattern": "^0x[0-9a-fA-F]{40}$" },
+                "decimals": { "type": "integer", "minimum": 0, "maximum": 18 },
+                "eip712Name": { "type": "string", "minLength": 1 },
+                "eip712Version": { "type": "string", "minLength": 1 }
+              }
+            },
+            "recipient": { "type": "string" },
+            "realm": { "type": "string" },
+            "facilitatorUrl": { "type": "string" },
+            "rpcUrl": { "type": "string" }
+          }
+        },
+        "admin": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["emails", "emailFrom"],
+          "properties": {
+            "emails": { "type": "array", "items": { "type": "string" } },
+            "emailFrom": { "type": "string" },
+            "emailDelivery": { "enum": ["cloudflare", "resend"] }
+          }
+        },
+        "contracts": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "chainId": { "type": "integer", "minimum": 1 },
+            "verifierAddress": { "type": "string" },
+            "selectors": { "type": "array", "items": { "type": "string", "pattern": "^0x[0-9a-fA-F]{8}$" } }
+          }
+        }
+      }
+    }
+  }
+}

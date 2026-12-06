@@ -4,6 +4,8 @@ packages:
   - "packages/tee"
   - "packages/service"
 allowBuilds:
+  workerd: true
   esbuild: true
+  msgpackr-extract: false
 minimumReleaseAgeExclude:
   - viem@2.58.10

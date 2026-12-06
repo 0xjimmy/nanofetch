@@ -1,0 +1,151 @@
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      stage:
+        description: "SST stage name (e.g. production, staging, dev)"
+        required: true
+        default: "staging"
+        type: string
+      tier:
+        description: "Deployment tier"
+        required: true
+        default: "hosted"
+        type: choice
+        options:
+          - hosted
+          - prover-only
+      verify_mode:
+        description: "Post-deploy verification depth"
+        required: true
+        default: "health"
+        type: choice
+        options:
+          - health
+          - full-zk
+          - fleet
+      stop_after_verify:
+        description: "Stop Nitro EC2 after verification ($0/hr idle; wakes on demand via NitroFleet)"
+        required: true
+        default: true
+        type: boolean
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: deploy-${{ github.event_name == 'push' && 'production' || inputs.stage }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy (${{ github.event_name == 'push' && 'production' || inputs.stage }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: ${{ github.event_name == 'push' && 'production' || inputs.stage }}
+    env:
+      STAGE: ${{ github.event_name == 'push' && 'production' || inputs.stage }}
+      TIER: ${{ github.event_name == 'push' && 'hosted' || inputs.tier }}
+      VERIFY_MODE: ${{ github.event_name == 'push' && 'full-zk' || inputs.verify_mode }}
+      STOP_AFTER_VERIFY: ${{ github.event_name == 'push' && 'true' || inputs.stop_after_verify }}
+      AWS_RUNTIME_PERMISSIONS_BOUNDARY: ${{ vars.AWS_RUNTIME_PERMISSIONS_BOUNDARY }}
+      AWS_DEPLOY_ROLE: ${{ secrets.AWS_ROLE_ARN || vars.AWS_ROLE_ARN }}
+      HAS_AWS_KEYS: ${{ secrets.AWS_ACCESS_KEY_ID != '' }}
+      AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_DEFAULT_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_DEFAULT_ACCOUNT_ID || vars.CLOUDFLARE_DEFAULT_ACCOUNT_ID }}
+      ADMIN_EMAILS: ${{ secrets.ADMIN_EMAILS || vars.ADMIN_EMAILS }}
+      AUTH_RESEND_KEY: ${{ secrets.AUTH_RESEND_KEY }}
+      AUTH_EMAIL_FROM: ${{ vars.AUTH_EMAIL_FROM }}
+      ADMIN_API_TOKEN: ${{ secrets.ADMIN_API_TOKEN }}
+      DEMO_API_KEY: ${{ secrets.DEMO_API_KEY }}
+      MPP_RECIPIENT: ${{ vars.MPP_RECIPIENT }}
+      NANOFETCH_DOMAIN: ${{ vars.NANOFETCH_DOMAIN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: packages/tee/go.mod
+          cache-dependency-path: |
+            packages/tee/go.sum
+            packages/circuits/go.sum
+
+      - name: Configure AWS credentials (OIDC)
+        if: env.AWS_DEPLOY_ROLE != ''
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOY_ROLE }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Configure AWS credentials (IAM keys fallback)
+        if: env.AWS_DEPLOY_ROLE == '' && env.HAS_AWS_KEYS == 'true'
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Install workspace dependencies & SST providers
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm sst:install
+
+      - name: Fetch or build pinned proof release
+        run: |
+          if ! pnpm nf proof fetch; then
+            echo "Prebuilt proof release URL not configured; building pinned release via Docker..."
+            pnpm nf proof build --docker --force
+          fi
+
+      - name: Build hosted assets
+        if: env.TIER == 'hosted'
+        run: pnpm --dir packages/service build:web
+
+      - name: Preflight doctor check (AWS + Cloudflare auth, config & pins)
+        run: |
+          pnpm nf doctor --tier "$TIER" --stage "$STAGE"
+
+      - name: Deploy NanoFetch stage
+        id: deploy
+        shell: bash
+        run: |
+          STOP_FLAG="--stop-after-verify"
+          if [ "$STOP_AFTER_VERIFY" != "true" ]; then
+            STOP_FLAG="--no-stop-after-verify"
+          fi
+          pnpm nf deploy \
+            --stage "$STAGE" \
+            --tier "$TIER" \
+            --skip-build-web --verify-mode "$VERIFY_MODE" \
+            "$STOP_FLAG" \
+            --json | tee deploy-result.json
+
+      - name: Write redacted deployment summary
+        if: always() && hashFiles('deploy-result.json') != ''
+        run: |
+          {
+            echo "### NanoFetch Deployment (\`$STAGE\` / \`$TIER\`)"
+            echo ""
+            echo "| Field | Value |"
+            echo "| --- | --- |"
+            echo "| Status | $(jq -r 'if .ok then "✅ Passed" else "❌ Failed" end' deploy-result.json) |"
+            echo "| App / Demo Console | $(jq -r '.manifest.appUrl // "n/a"' deploy-result.json) |"
+            echo "| Admin Panel | $(jq -r 'if .manifest.appUrl then (.manifest.appUrl + "/admin") else "n/a" end' deploy-result.json) |"
+            echo "| Prover Proxy URL | $(jq -r '.manifest.proverProxyUrl // "n/a"' deploy-result.json) |"
+            echo "| Verifier URL | $(jq -r '.manifest.verifierUrl // "n/a"' deploy-result.json) |"
+            echo "| EC2 Instance | \`$(jq -r '.manifest.instanceId // "n/a"' deploy-result.json)\` (stopped after verify: \`$(jq -r '.ec2StoppedAfterVerify // false' deploy-result.json)\`) |"
+            echo "| CA Bundle | \`$(jq -r '.manifest.trust.caDate // "n/a"' deploy-result.json)\` (\`$(jq -r '.manifest.trust.caSha256 // "n/a"' deploy-result.json)\`) |"
+            echo "| Observation VK | \`$(jq -r '.manifest.trust.observationVkSha256 // "n/a"' deploy-result.json)\` |"
+            echo "| Chain VK | \`$(jq -r '.manifest.trust.chainVkSha256 // "n/a"' deploy-result.json)\` |"
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -15,6 +16,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -52,6 +54,8 @@ type parentServer struct {
 	proofChainVk     string
 	measurementsPath string
 	proofMaxAge      uint64
+	authToken        string
+	heartbeatEvery   time.Duration
 }
 
 func main() {
@@ -73,6 +77,7 @@ func main() {
 		defaultAge = "60000"
 	}
 	proofAgeArg := flag.String("proof-max-age-ms", defaultAge, "maximum observation age in milliseconds at proof delivery")
+	authToken := flag.String("auth-token", os.Getenv("NANOFETCH_PROVER_TOKEN"), "optional bearer token required on HTTP API")
 	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.Parse()
 
@@ -120,6 +125,8 @@ func main() {
 		proofChainVk:     *proofChainVk,
 		measurementsPath: *measurementsPath,
 		proofMaxAge:      proofAge,
+		authToken:        strings.TrimSpace(*authToken),
+		heartbeatEvery:   20 * time.Second,
 	}
 
 	mux := http.NewServeMux()
@@ -175,9 +182,21 @@ func validateProofArtifacts(proofDir, measurementsPath, obsVKPin, chainVKPin str
 	return nil
 }
 
+func (s *parentServer) authorized(r *http.Request) bool {
+	if s.authToken == "" {
+		return true
+	}
+	want := "Bearer " + s.authToken
+	return subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte(want)) == 1
+}
+
 func (s *parentServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+		return
+	}
+	if !s.authorized(r) {
+		writeFailure(w, http.StatusUnauthorized, "auth", "unauthorized", "bearer authorization required", nil)
 		return
 	}
 	conn, err := s.openEnclave()
@@ -203,6 +222,10 @@ func (s *parentServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 func (s *parentServer) handleObserve(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+		return
+	}
+	if !s.authorized(r) {
+		writeFailure(w, http.StatusUnauthorized, "auth", "unauthorized", "bearer authorization required", nil)
 		return
 	}
 	if s.activeJobs.Add(1) > protocol.MaxJobs {
@@ -319,20 +342,53 @@ func (s *parentServer) handleObserve(w http.ResponseWriter, r *http.Request) {
 	}
 
 	stream := acceptsNDJSON(r)
+	var streamMu sync.Mutex
+	emitNDJSON := func(payload any) {
+		streamMu.Lock()
+		defer streamMu.Unlock()
+		writeNDJSON(w, rc, payload)
+	}
+	stopHeartbeat := func() {}
 	if stream {
 		w.Header().Set("Content-Type", "application/x-ndjson")
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Accel-Buffering", "no")
 		w.WriteHeader(http.StatusOK)
-		writeNDJSON(w, rc, map[string]any{
+		emitNDJSON(map[string]any{
 			"event":     "fetched",
 			"enclaveMs": fetchMs,
 		})
+		interval := s.heartbeatEvery
+		if interval <= 0 {
+			interval = 20 * time.Second
+		}
+		hbDone := make(chan struct{})
+		hbStopped := make(chan struct{})
+		go func() {
+			defer close(hbStopped)
+			ticker := time.NewTicker(interval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-hbDone:
+					return
+				case <-r.Context().Done():
+					return
+				case <-ticker.C:
+					emitNDJSON(map[string]any{"event": "heartbeat"})
+				}
+			}
+		}()
+		stopHeartbeat = func() {
+			close(hbDone)
+			<-hbStopped
+		}
 	}
 
 	proofStarted := time.Now()
 	result, err := s.prove(r.Context(), reply.Success, policyJSON, caPEM, req.Challenge, req.KnownChainStates)
+	stopHeartbeat()
 	if err != nil {
 		if r.Context().Err() != nil {
 			return
@@ -347,7 +403,7 @@ func (s *parentServer) handleObserve(w http.ResponseWriter, r *http.Request) {
 			msg = "observation proof timed out"
 		}
 		if stream {
-			writeNDJSON(w, rc, map[string]any{
+			emitNDJSON(map[string]any{
 				"event":      "error",
 				"httpStatus": status,
 				"failure": protocol.ObserveFailure{
@@ -363,7 +419,7 @@ func (s *parentServer) handleObserve(w http.ResponseWriter, r *http.Request) {
 	}
 	proofMs := time.Since(proofStarted).Milliseconds()
 	if stream {
-		writeNDJSON(w, rc, map[string]any{
+		emitNDJSON(map[string]any{
 			"event":     "result",
 			"enclaveMs": fetchMs,
 			"proofMs":   proofMs,

@@ -93,7 +93,7 @@ The consumer selects the allowed CA digest and trust interval for the entire req
 
 ## Proof service and deployment
 
-The Go parent and enclave run on one EC2 host. The Cloudflare gateway offers a policy catalog, fresh observations, and archived proofs. Its native verifier runs independently of the proof host. Callers can also reach an operator directly. [Gateway setup](../packages/service/README.md)
+The Go parent and enclave run on one EC2 host behind an AWS VPC-attached streaming Lambda proxy (`NitroProverProxy`) with zero public EC2 inbound ports. The Cloudflare gateway offers a policy catalog, fresh observations, archived proofs, a Demo Console (`/`), and an Auth.js (Email + Passkey) Admin Panel (`/admin`) from a single origin. Its native verifier runs independently of the proof host (`NitroProofVerifier` Lambda or standalone container). Callers can also reach an operator directly. [Self-Hosting Guide](self-hosting.md) · [Gateway setup](../packages/service/README.md)
 
 ### Cache and archive
 

@@ -23,6 +23,7 @@ packages/tee/bin/
 .env
 .env.*
 !.env.example
+!.env.selfhost.example
 
 # OS / Logs
 .DS_Store

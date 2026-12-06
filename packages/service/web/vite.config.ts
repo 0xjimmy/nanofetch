@@ -1,16 +1,17 @@
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 
-const gateway = "http://127.0.0.1:8787";
+const gateway = process.env["VITE_GATEWAY_TARGET"] || "http://127.0.0.1:8787";
 
 export default defineConfig({
   root: decodeURIComponent(new URL(".", import.meta.url).pathname),
   plugins: [react()],
   server: {
     proxy: {
-      "/v1": { target: gateway, changeOrigin: true },
-      "/openapi.json": { target: gateway, changeOrigin: true },
-      "/llms.txt": { target: gateway, changeOrigin: true },
+      "/v1": { target: gateway, changeOrigin: false },
+      "/api": { target: gateway, changeOrigin: false },
+      "/openapi.json": { target: gateway, changeOrigin: false },
+      "/llms.txt": { target: gateway, changeOrigin: false },
     },
   },
   worker: {

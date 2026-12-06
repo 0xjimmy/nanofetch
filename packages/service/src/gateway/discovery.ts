@@ -1,4 +1,5 @@
 import { PAYMENT_NETWORK } from "../payments/index.ts";
+import type { GatewayRuntimeSettings, VariantBrandInfo } from "../types.ts";
 
 const schema = (name: string) => ({ $ref: `#/components/schemas/${name}` });
 const json = (description: string, name: string) => ({
@@ -29,14 +30,48 @@ const body = (name: string) => ({
 const pricing = { type: "object", additionalProperties: string };
 const paymentError = json("The gateway could not complete the observation.", "Error");
 
-export function openApiDocument(prices: Record<string, string>) {
-  const offers = Object.entries(prices).map(([evidenceKind, amount]) => ({
-    evidenceKind, amount, price: `$${amount}`, currency: "USD", asset: "USDC",
-    network: PAYMENT_NETWORK, method: "evm", intent: "charge", protocols: ["mpp", "x402"],
-  }));
+export function openApiDocument(
+  prices: Record<string, string>,
+  context?: { brand?: VariantBrandInfo; settings?: GatewayRuntimeSettings },
+) {
+  const brandName = context?.brand?.name ?? "NanoFetch";
+  const settings = context?.settings;
+  const network = settings?.payments.network.network ?? PAYMENT_NETWORK;
+  const asset = settings?.payments.network.symbol ?? "USDC";
+  const offers: Record<string, unknown>[] = [];
+  if (settings) {
+    for (const evidenceKind of Object.keys(prices)) {
+      if (settings.auth.x402.enabled && settings.auth.mpp.enabled && settings.auth.x402.priceUsd === settings.auth.mpp.priceUsd) {
+        offers.push({
+          evidenceKind, amount: settings.auth.x402.priceUsd, price: `$${settings.auth.x402.priceUsd}`,
+          currency: "USD", asset, network, method: "evm", intent: "charge", protocols: ["mpp", "x402"],
+        });
+      } else {
+        if (settings.auth.mpp.enabled) {
+          offers.push({
+            evidenceKind, amount: settings.auth.mpp.priceUsd, price: `$${settings.auth.mpp.priceUsd}`,
+            currency: "USD", asset, network, method: "evm", intent: "charge", protocols: ["mpp"],
+          });
+        }
+        if (settings.auth.x402.enabled) {
+          offers.push({
+            evidenceKind, amount: settings.auth.x402.priceUsd, price: `$${settings.auth.x402.priceUsd}`,
+            currency: "USD", asset, network, method: "evm", intent: "charge", protocols: ["x402"],
+          });
+        }
+      }
+    }
+  } else {
+    for (const [evidenceKind, amount] of Object.entries(prices)) {
+      offers.push({
+        evidenceKind, amount, price: `$${amount}`, currency: "USD", asset,
+        network, method: "evm", intent: "charge", protocols: ["mpp", "x402"],
+      });
+    }
+  }
   return {
     openapi: "3.1.0",
-    info: { title: "NanoFetch API", version: "1.0.0", description: "Request and retrieve NanoFetch observations." },
+    info: { title: `${brandName} API`, version: "1.0.0", description: `Request and retrieve ${brandName} observations.` },
     "x-service-info": { docs: { apiReference: "/openapi.json", llms: "/llms.txt" } },
     paths: {
       "/v1/health": { get: { operationId: "health", responses: { "200": json("Service status.", "Health") } } },
@@ -180,9 +215,34 @@ export function openApiDocument(prices: Record<string, string>) {
   };
 }
 
-export function llmsText(prices: Record<string, string>, origin: string): string {
+export function llmsText(
+  prices: Record<string, string>,
+  origin: string,
+  context?: { brand?: VariantBrandInfo; settings?: GatewayRuntimeSettings },
+): string {
+  const brandName = context?.brand?.name ?? "NanoFetch";
+  const defaultFeed = context?.brand?.defaultFeed || "hyperliquid-perp-btc-mark";
+  const settings = context?.settings;
+  const networkName = settings?.payments.network.name ?? "Base Sepolia";
+  const asset = settings?.payments.network.symbol ?? "USDC";
+  const priceLines: string[] = [];
+  if (settings) {
+    if (settings.auth.mpp.enabled) {
+      priceLines.push(`- \`zk-nitro-v2\` (MPP) costs $${settings.auth.mpp.priceUsd} in ${networkName} ${asset}.`);
+    }
+    if (settings.auth.x402.enabled) {
+      priceLines.push(`- \`zk-nitro-v2\` (x402) costs $${settings.auth.x402.priceUsd} in ${networkName} ${asset}.`);
+    }
+    if (!settings.auth.mpp.enabled && !settings.auth.x402.enabled) {
+      priceLines.push("- Machine payments are currently disabled; authenticate with an API key.");
+    }
+  } else {
+    for (const [kind, amount] of Object.entries(prices)) {
+      priceLines.push(`- \`${kind}\` costs $${amount} in ${networkName} ${asset}.`);
+    }
+  }
   return [
-    "# NanoFetch",
+    `# ${brandName}`,
     "",
     "> Request a fresh HTTPS observation with evidence from an isolated prover.",
     "",
@@ -199,12 +259,12 @@ export function llmsText(prices: Record<string, string>, origin: string): string
     "If the gateway returns HTTP 202, poll `GET /v1/jobs/{jobId}`. When the job completes, read `GET /v1/archive/{observationId}`. Resend the same body and paid credential to retrieve the full receipt.",
     "For an API key retry, send the same key, body, and `?jobId=job_<uuid>`.",
     "",
-    ...Object.entries(prices).map(([kind, amount]) => `- \`${kind}\` costs $${amount} in Base Sepolia USDC.`),
+    ...priceLines,
     "",
-    "Use a funded Base Sepolia account. Set `MPPX_PRIVATE_KEY` in your environment before you run this command.",
+    `Use a funded ${networkName} account. Set \`MPPX_PRIVATE_KEY\` in your environment before you run this command.`,
     "",
     "~~~sh",
-    `npx mppx ${origin}/v1/observe -X POST -H 'Content-Type: application/json' -d '{"feed":"hyperliquid-perp-btc-mark"}'`,
+    `npx mppx ${origin}/v1/observe -X POST -H 'Content-Type: application/json' -d '{"feed":"${defaultFeed}"}'`,
     "~~~",
     "",
     "## Read and check an observation",

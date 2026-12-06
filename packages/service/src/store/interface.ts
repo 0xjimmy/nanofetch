@@ -1,6 +1,6 @@
 import type {
-  ApiKeyRecord, CacheEntryMeta, FeedPolicy, JobRecord, ObservationDetail, ObservationSummary,
-  ProverObserveEnvelope, PurchaseRecord,
+  ApiKeyRecord, CacheEntryMeta, FeedPolicy, GatewayRuntimeSettings, JobRecord, ManagedPolicyRecord,
+  ObservationDetail, ObservationSummary, ProverObserveEnvelope, PurchaseRecord,
 } from "../types.ts";
 
 export interface ObservationFilter {
@@ -14,11 +14,28 @@ export interface ObservationFilter {
 export type CacheBlob = string | ArrayBuffer | Uint8Array;
 export type StoreHealth = { d1Ready: boolean; r2Ready: boolean };
 
+export interface ApiKeyUpdate {
+  label?: string;
+  quotaLimit?: number;
+  disabled?: boolean;
+}
+
 export interface ServiceStore {
   seedApiKey(key: ApiKeyRecord): Promise<void>;
   getApiKeyByHash(keyHash: string): Promise<ApiKeyRecord | null>;
+  listApiKeys(): Promise<ApiKeyRecord[]>;
+  updateApiKey(keyHash: string, patch: ApiKeyUpdate): Promise<ApiKeyRecord | null>;
+  deleteApiKey(keyHash: string): Promise<boolean>;
   consumeApiKeyQuota(keyHash: string): Promise<number | null>;
   completeApiKeyObservation(keyHash: string, detail: ObservationDetail): Promise<number | null>;
+
+  listManagedPolicies(): Promise<ManagedPolicyRecord[]>;
+  getManagedPolicy(name: string): Promise<ManagedPolicyRecord | null>;
+  upsertManagedPolicy(policy: ManagedPolicyRecord): Promise<void>;
+  deleteManagedPolicy(name: string): Promise<boolean>;
+
+  getGatewaySettings(): Promise<GatewayRuntimeSettings | null>;
+  saveGatewaySettings(settings: GatewayRuntimeSettings): Promise<void>;
 
   createJob(job: JobRecord): Promise<void>;
   updateJob(job: JobRecord): Promise<void>;
