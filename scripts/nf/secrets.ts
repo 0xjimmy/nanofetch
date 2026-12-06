@@ -38,6 +38,7 @@ export function buildSstEnv(
 export function readStageSecretsMap(stage: string, sstEnv: NodeJS.ProcessEnv): Map<string, string> {
   const res = runCapture("sst", ["secret", "list", "--stage", stage], { env: sstEnv });
   const map = new Map<string, string>();
+  if (!res.ok && (res.stderr + res.stdout).includes("No secrets found")) return map;
   if (!res.ok) throw new Error("Could not read SST secrets for stage " + stage + ". Check AWS access before retrying.");
   for (const rawLine of res.stdout.split(/\r?\n/)) {
     const line = rawLine.trim();
@@ -53,7 +54,7 @@ export function readStageSecretsMap(stage: string, sstEnv: NodeJS.ProcessEnv): M
 }
 
 function setSstSecret(stage: string, name: string, value: string, sstEnv: NodeJS.ProcessEnv): { ok: boolean; error?: string } {
-  const res = runCapture("sst", ["secret", "set", name, value, "--stage", stage], { env: sstEnv });
+  const res = runCapture("sst", ["secret", "set", name, "--stage", stage], { env: sstEnv, input: value });
   if (!res.ok) {
     return { ok: false, error: `Failed to set SST secret ${name}` };
   }

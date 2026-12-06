@@ -77,7 +77,7 @@ export default $config({
       home: "aws",
       providers: {
         aws: { version: "7.20.0", ...(awsRegion ? { region: awsRegion as aws.Region } : {}) },
-        ...(tier === "prover-only" ? {} : { cloudflare: "6.15.0" }),
+        ...(tier === "prover-only" ? {} : { cloudflare: "6.15.0", command: "1.0.1" }),
       },
       removal: input?.stage === "production" ? "retain" : "remove",
     };
@@ -452,13 +452,12 @@ ${bootstrap}`,
 
     const cloudflareEmail = cfg.gateway.admin.emailDelivery === "cloudflare";
     const sender = authEmailFrom || (configuredDomain ? `login@${configuredDomain}` : "");
-    let emailSetup: import("./.sst/platform/node_modules/@pulumi/command/index.js").local.Command | undefined;
+    let emailSetup: command.local.Command | undefined;
     if (cloudflareEmail && sender) {
       if (!/^[^\s<>@]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(sender)) {
         throw new Error("Cloudflare Email Sending requires a plain sender address in AUTH_EMAIL_FROM or gateway.admin.emailFrom.");
       }
-      const { local } = await import("./.sst/platform/node_modules/@pulumi/command/index.js");
-      emailSetup = new local.Command("AdminEmailDomain", {
+      emailSetup = new command.local.Command("AdminEmailDomain", {
         create: 'bash scripts/nf/ensure-email-domain.sh',
         dir: rootDir,
         environment: { SENDER_DOMAIN: sender.split("@")[1]! },
