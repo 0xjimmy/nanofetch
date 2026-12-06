@@ -12,7 +12,6 @@ export type Run =
 const activeLabels = {
   auth_checked: "Checking access",
   fleet_ready: "Waiting for Nitro to start",
-  cache_checked: "Checking the proof cache",
   prover_dispatched: "Waiting for the prover",
   nitro_fetched: "Fetching and attesting data",
   proof_generated: "Generating the proof",

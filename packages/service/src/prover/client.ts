@@ -26,7 +26,6 @@ export interface ProverClient {
 export interface HttpProverClientOptions {
   baseUrl?: string;
   token?: string;
-  access?: { clientId: string; clientSecret: string };
   timeoutMs?: number;
   healthTimeoutMs?: number;
   maxResponseBytes?: number;
@@ -80,12 +79,7 @@ function isObject(value: unknown): value is Record<string, unknown> {
 
 function isEnvelope(value: unknown): value is ProverObserveEnvelope {
   if (!isObject(value) || value.evidenceKind !== ZK_EVIDENCE) return false;
-  if (value.protocolVersion !== undefined && !Number.isSafeInteger(value.protocolVersion)) return false;
-  for (const key of ["canonicalPayload", "attestationDoc", "profileId", "evmCalldata"]) {
-    if (value[key] !== undefined && typeof value[key] !== "string") return false;
-  }
-  const raw = value.rawEvidence;
-  return isObject(raw) && typeof raw.canonicalPayload === "string" && typeof raw.attestationDoc === "string";
+  return typeof value.publicPayload === "string" && typeof value.proof === "string";
 }
 
 function parseFailure(value: unknown, httpStatus: number): ObserveFailure {
@@ -137,10 +131,6 @@ export class HttpProverClient implements ProverClient {
   ) {
     const headers = new Headers({ Accept: accept });
     if (this.options.token) headers.set("Authorization", `Bearer ${this.options.token}`);
-    if (this.options.access) {
-      headers.set("CF-Access-Client-Id", this.options.access.clientId);
-      headers.set("CF-Access-Client-Secret", this.options.access.clientSecret);
-    }
     if (body !== undefined) headers.set("Content-Type", "application/json");
     const fetchImpl = this.options.fetch ?? fetch;
     return fetchImpl(this.baseUrl + path, {

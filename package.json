@@ -9,6 +9,11 @@
   },
   "scripts": {
     "check": "pnpm -r check && tsc -p tsconfig.scripts.json --noEmit && node --test scripts/nf/*.test.ts && pnpm nf variant sync --check",
+    "hooks:install": "bash scripts/install-hooks.sh",
+    "check:local": "pnpm check && pnpm sst:install && pnpm check:infra && pnpm nf sandbox --smoke-test",
+    "build:local": "bash scripts/build-local.sh",
+    "proof:bench": "node scripts/bench-local.ts",
+    "proof:qualify": "bash packages/circuits/qualify.sh",
     "check:infra": "tsc -p tsconfig.infra.json --noEmit",
     "sst:install": "sst install",
     "nf": "node scripts/nf.ts"

@@ -38,13 +38,6 @@ func TestExtractNitroPartsAndUnifiedPolicyHash(t *testing.T) {
 	if len(parts.SignedMessage) != 4485 {
 		t.Fatalf("unexpected signed message length %d", len(parts.SignedMessage))
 	}
-	obsPayload, err := EncodeObservationPayload(att.TimestampMs, fixture.CanonicalPayload)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(obsPayload) != 51+16 {
-		t.Fatalf("expected 67-byte observation payload, got %d", len(obsPayload))
-	}
 	var ca, pol, req [32]byte
 	copy(pol[:], fixture.CanonicalPayload[34:66])
 	copy(req[:], fixture.CanonicalPayload[66:98])

@@ -1,4 +1,3 @@
-import { readFile } from "node:fs/promises";
 import { serve } from "@hono/node-server";
 import { isAddress } from "viem";
 
@@ -10,7 +9,7 @@ import { registerAdminAndAuthRoutes } from "./gateway/routes/admin.ts";
 import { buildDefaultRuntimeSettings } from "./gateway/runtime-config.ts";
 import { createPaymentGate } from "./payments/index.ts";
 import { parseNitroTrustEnv, sha256Hex } from "./protocol/index.ts";
-import { HttpProverClient, ZK_EVIDENCE, httpBbProofs } from "./prover/index.ts";
+import { HttpProverClient, ZK_EVIDENCE, httpProofs } from "./prover/index.ts";
 import { createSandboxRuntime } from "./prover/sandbox.ts";
 import { MemoryStore } from "./store/memory.ts";
 
@@ -27,7 +26,6 @@ let prover;
 let proofs;
 if (sandbox) {
   const sb = await createSandboxRuntime({ store });
-  await sb.seedSampleArchive();
   prover = sb.prover;
   proofs = sb.proofs;
 } else {
@@ -36,11 +34,9 @@ if (sandbox) {
     baseUrl: env["NANOFETCH_PROVER_URL"] || "http://127.0.0.1:8080",
     ...(token ? { token } : {}),
   });
-  proofs = httpBbProofs({
-    url: env["NANOFETCH_BB_VERIFIER_URL"] || "http://127.0.0.1:8791",
-    token: env["NANOFETCH_BB_VERIFIER_TOKEN"] ?? "",
-    observationVkSha256: env["NANOFETCH_BB_OBSERVATION_VK_SHA256"] ?? VARIANT_CONFIG.proofRelease.observationVkSha256,
-    chainVkSha256: env["NANOFETCH_BB_CHAIN_VK_SHA256"] ?? VARIANT_CONFIG.proofRelease.chainVkSha256,
+  proofs = httpProofs({
+    url: env["NANOFETCH_VERIFIER_URL"] || "http://127.0.0.1:8791",
+    token: env["NANOFETCH_VERIFIER_TOKEN"] ?? "",
     allowLoopback: true,
   });
 }
@@ -59,18 +55,14 @@ const paymentGate = recipient && isAddress(recipient) && secretKey ? createPayme
 const pricing = { ...DEFAULT_PRICING };
 if (env["PRICE_ZK_USD"]) pricing[ZK_EVIDENCE] = env["PRICE_ZK_USD"];
 
-const verifierAddress = env["VERIFIER_CONTRACT_ADDRESS"];
-const chain = env["VERIFIER_CHAIN_ID"];
+const consumerAddress = env["CONSUMER_CONTRACT_ADDRESS"];
+const chain = env["CONSUMER_CHAIN_ID"];
 const chainId = Number(chain || "84532");
-const contracts = (verifierAddress || chain) && Number.isSafeInteger(chainId) && chainId > 0
-  ? { chainId, ...(verifierAddress ? { verifierAddress } : {}) }
+const contracts = (consumerAddress || chain) && Number.isSafeInteger(chainId) && chainId > 0
+  ? { chainId, ...(consumerAddress ? { consumerAddress } : {}) }
   : undefined;
 
-const nitroRootFile = env["NITRO_ROOT_PEM_FILE"];
-const nitroRootPem = env["NITRO_ROOT_PEM"] ?? (nitroRootFile ? await readFile(nitroRootFile, "utf8") : undefined);
 const nitroTrust = parseNitroTrustEnv({
-  NITRO_ROOT_PEM: nitroRootPem,
-  NITRO_EXPECTED_PCRS: env["NITRO_EXPECTED_PCRS"],
   TRUSTED_CA_HASHES: env["TRUSTED_CA_HASHES"],
 });
 
@@ -125,6 +117,6 @@ const port = Number(env["PORT"] || "8787");
 serve({ fetch: app.fetch, port, hostname: "127.0.0.1" }, ({ port: bound }) => {
   console.info(
     `${VARIANT_CONFIG.variant.name} service listens on http://127.0.0.1:${bound}` +
-    (sandbox ? ` [SANDBOX MODE | demoKey=${demoKey} | adminEmail=${adminEmails[0] ?? "none"}]` : ""),
+    (sandbox ? ` [SANDBOX MODE | adminEmail=${adminEmails[0] ?? "none"}]` : ""),
   );
 });

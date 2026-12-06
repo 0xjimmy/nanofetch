@@ -6,12 +6,12 @@ interface NanoFetchConfig {
   variant: { id: string; name: string };
   tier: "sandbox" | "prover-only" | "hosted";
   trust: {
-    ca: { date: string; sha256: string; additionalTrustedHashes?: string[] };
+    ca: { date: string; sha256: string; windows:Record<string,unknown>; additionalTrustedHashes?: string[] };
     measurementsPath: string;
     proofRelease: {
       localDir?: string;
-      observationVkSha256: string;
-      chainVkSha256: string;
+      vkSha256: string;
+      manifestSha256: string;
     };
   };
   aws: {
@@ -51,8 +51,7 @@ interface NanoFetchConfig {
     };
     contracts?: {
       chainId?: number;
-      verifierAddress?: string;
-      selectors?: string[];
+      consumerAddress?: string;
     };
   };
 }
@@ -106,6 +105,12 @@ export default $config({
       ? resolve(rootDir, process.env["NANOFETCH_CONFIG"])
       : join(rootDir, "nanofetch.config.json");
     const cfg = JSON.parse(readFileSync(configPath, "utf8")) as NanoFetchConfig;
+    if ($cli.command === "deploy") {
+      const { loadConfig } = await import("./scripts/nf/config.ts");
+      const { fetchOrLocateProofRelease } = await import("./scripts/nf/proof.ts");
+      const release=await fetchOrLocateProofRelease(loadConfig(configPath).config,{localOnly:true});
+      if (!release.ok) throw new Error(release.errors.join(" "));
+    }
     const stage = $app.stage;
     const variantId = cfg.variant.id;
     const tier = (process.env["NANOFETCH_TIER"]?.trim() || cfg.tier) as NanoFetchConfig["tier"];
@@ -144,13 +149,13 @@ export default $config({
       ...(cfg.trust.ca.additionalTrustedHashes ?? []),
       ...(process.env["TRUSTED_CA_HASHES"]?.split(",").map((s) => s.trim()).filter(Boolean) ?? []),
     ])).join(",");
-    const obsVkPin = process.env["NANOFETCH_BB_OBSERVATION_VK_SHA256"]?.trim() || cfg.trust.proofRelease.observationVkSha256;
-    const chainVkPin = process.env["NANOFETCH_BB_CHAIN_VK_SHA256"]?.trim() || cfg.trust.proofRelease.chainVkSha256;
+    const vkPin = cfg.trust.proofRelease.vkSha256;
+    const manifestPin = cfg.trust.proofRelease.manifestSha256;
 
     // Shared internal & operator secrets (one set across AWS and Cloudflare!)
     const proverToken = new sst.Secret("ProverToken");
     const fleetControlToken = new sst.Secret("FleetControlToken");
-    const bbVerifierToken = new sst.Secret("BbVerifierToken");
+    const verifierToken = new sst.Secret("VerifierToken");
 
     // ---- 1. AWS Artifact Bucket & IAM for Nitro EC2 ----
     const bucket = new aws.s3.Bucket("ArtifactBucket", {
@@ -306,6 +311,11 @@ export default $config({
       name: "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64",
     });
     const bootstrap = readFileSync(join(rootDir, "packages/tee/build/bootstrap-host.sh"), "utf8");
+    const launch = new aws.ec2.LaunchTemplate("NitroSpotLaunch", {
+      instanceMarketOptions: { marketType: "spot", spotOptions: { spotInstanceType: "persistent", instanceInterruptionBehavior: "stop" } },
+      tagSpecifications: [{ resourceType: "spot-instances-request", tags: hostTags }],
+      tags: hostTags,
+    });
     const host = new aws.ec2.Instance("NitroHost", {
       ami: ami.value,
       instanceType,
@@ -313,6 +323,7 @@ export default $config({
       vpcSecurityGroupIds: [firewall.id],
       iamInstanceProfile: profile.name,
       associatePublicIpAddress: true,
+      launchTemplate: { id: launch.id, version: launch.latestVersion.apply(String) },
       enclaveOptions: { enabled: true },
       metadataOptions: { httpEndpoint: "enabled", httpTokens: "required" },
       volumeTags: tags,
@@ -394,18 +405,18 @@ ${bootstrap}`,
       ],
     }) : undefined;
 
-    // ---- 6. AWS Stateless Native Barretenberg Verifier Lambda (Independent of EC2) ----
+    // ---- 6. AWS Stateless Native proof Verifier Lambda (Independent of EC2) ----
     let verifierLambda: sst.aws.Function | undefined;
     if (verifierMode === "aws-lambda") {
       const proofReleaseDir = resolve(
         rootDir,
         process.env["NANOFETCH_PROOF_RELEASE"]?.trim() || cfg.trust.proofRelease.localDir || "packages/circuits/target/release",
       );
-      const requiredVerifierFiles = ["nitro-proof", "bb", "nitro_observation.vk", "nitro_chain.vk", "profile.json"];
+      const requiredVerifierFiles = ["nitro-proof", "observation.vk", "manifest.json"];
       const missingFiles = requiredVerifierFiles.filter((file) => !existsSync(join(proofReleaseDir, file)));
       if (missingFiles.length > 0 && !$dev && $cli.command !== "remove") {
         throw new Error(
-          `Missing proof release artifacts in ${proofReleaseDir}: ${missingFiles.join(", ")}. Run 'pnpm nf proof fetch' or 'pnpm nf proof build' first.`,
+          `Missing proof release artifacts in ${proofReleaseDir}: ${missingFiles.join(", ")}. Run 'pnpm nf proof fetch' first.`,
         );
       }
       const copyFiles = missingFiles.length === 0
@@ -430,9 +441,10 @@ ${bootstrap}`,
         url: { authorization: "none", cors: false },
         copyFiles,
         environment: {
-          NANOFETCH_BB_VERIFIER_TOKEN: bbVerifierToken.value,
-          NANOFETCH_BB_OBSERVATION_VK_SHA256: obsVkPin,
-          NANOFETCH_BB_CHAIN_VK_SHA256: chainVkPin,
+          NANOFETCH_VERIFIER_TOKEN: verifierToken.value,
+          NANOFETCH_VK_SHA256: vkPin,
+          NANOFETCH_MANIFEST_SHA256: manifestPin,
+          NANOFETCH_CA_WINDOWS:JSON.stringify(cfg.trust.ca.windows),
           TRUSTED_CA_HASHES: caHashes,
           NANOFETCH_PROOF_MAX_AGE_MS: String(proofMaxAgeMs),
         },
@@ -441,7 +453,7 @@ ${bootstrap}`,
 
     const verifierUrl = verifierLambda
       ? verifierLambda.url
-      : (process.env["NANOFETCH_BB_VERIFIER_URL"]?.trim() || cfg.aws.verifier.externalUrl || "");
+      : (process.env["NANOFETCH_VERIFIER_URL"]?.trim() || cfg.aws.verifier.externalUrl || "");
 
     const awsOutputs = {
       stage,
@@ -525,7 +537,7 @@ ${bootstrap}`,
         evidenceBucket,
         mppSecretKey,
         proverToken,
-        bbVerifierToken,
+        verifierToken,
         fleetControlToken,
         demoApiKey,
         authSecret,
@@ -549,10 +561,11 @@ ${bootstrap}`,
         NANOFETCH_PROVER_URL: proxyStage.invokeUrl,
         NANOFETCH_FLEET_CONTROL_URL: fleetControl ? fleetControl.url : "",
         NANOFETCH_FLEET_IDLE_SECONDS: String(positiveInt("NANOFETCH_FLEET_IDLE_SECONDS", cfg.aws.fleet.idleSeconds)),
-        NANOFETCH_BB_VERIFIER_URL: verifierUrl,
-        NANOFETCH_BB_OBSERVATION_VK_SHA256: obsVkPin,
-        NANOFETCH_BB_CHAIN_VK_SHA256: chainVkPin,
-        TRUSTED_CA_HASHES: caHashes,
+        NANOFETCH_VERIFIER_URL: verifierUrl,
+        NANOFETCH_VK_SHA256: vkPin,
+        NANOFETCH_MANIFEST_SHA256: manifestPin,
+        NANOFETCH_CA_WINDOWS:JSON.stringify(cfg.trust.ca.windows),
+          TRUSTED_CA_HASHES: caHashes,
         ADMIN_EMAILS: adminEmails,
         AUTH_EMAIL_FROM: sender,
         AUTH_URL: configuredDomain ? `https://${configuredDomain}` : "",
@@ -563,10 +576,8 @@ ${bootstrap}`,
         X402_FACILITATOR_URL: process.env["X402_FACILITATOR_URL"] ?? cfg.gateway.payments.facilitatorUrl,
         PRICE_ZK_USD: process.env["PRICE_ZK_USD"] ?? cfg.gateway.auth.x402.priceUsd,
         PAYMENT_RPC_URL: process.env["PAYMENT_RPC_URL"] ?? cfg.gateway.payments.rpcUrl ?? "",
-        VERIFIER_CONTRACT_ADDRESS: process.env["VERIFIER_CONTRACT_ADDRESS"] ?? cfg.gateway.contracts?.verifierAddress ?? "",
-        VERIFIER_CHAIN_ID: process.env["VERIFIER_CHAIN_ID"] ?? String(cfg.gateway.contracts?.chainId ?? 84532),
-        NITRO_ROOT_PEM: process.env["NITRO_ROOT_PEM"] ?? "",
-        NITRO_EXPECTED_PCRS: process.env["NITRO_EXPECTED_PCRS"] ?? "",
+        CONSUMER_CONTRACT_ADDRESS: process.env["CONSUMER_CONTRACT_ADDRESS"] ?? cfg.gateway.contracts?.consumerAddress ?? "",
+        CONSUMER_CHAIN_ID: process.env["CONSUMER_CHAIN_ID"] ?? String(cfg.gateway.contracts?.chainId ?? 84532),
       },
     }, { dependsOn: emailSetup ? [emailSetup] : [] });
 

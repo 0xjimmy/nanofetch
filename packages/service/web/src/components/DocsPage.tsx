@@ -12,7 +12,7 @@ import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle }
 const docPages = [
   { id: "quickstart", title: "Quickstart", summary: "Send an observation request using an API key, x402, or MPP." },
   { id: "jobs", title: "Live jobs", summary: "Handle immediate 200 responses and poll queued 202 Nitro jobs." },
-  { id: "verification", title: "Verification and replay", summary: "Verify Nitro attestations and UltraHonk ZK proofs in browser or via API." },
+  { id: "verification", title: "Verification and replay", summary: "Verify the Groth16 proof and Nitro evidence in browser or via API." },
   { id: "policies", title: "Feed policies", summary: "Inspect deterministic HTTPS request templates and field extraction rules." },
   { id: "trust", title: "Trust and freshness", summary: "Understand enclave PCR measurements, CA pinning, and challenge freshness." },
 ] as const;
@@ -79,6 +79,7 @@ export function DocsPage({ baseUrl, hash }: { baseUrl: string; hash: string }) {
         <GlassTabs
           aria-label="Documentation mode"
           size="md"
+          className="w-fit"
           value={section}
           onValueChange={changeSection}
           options={[
@@ -151,7 +152,7 @@ export function DocsPage({ baseUrl, hash }: { baseUrl: string; hash: string }) {
                 {activePage === "verification" && (
                   <>
                     <p>
-                      Open any observation in the Playground and click <strong>Verify in browser</strong>. Barretenberg WASM runs locally in your browser to validate the UltraHonk ZK proofs, the AWS Nitro COSE attestation signature, PCR0–PCR2 measurements, and the challenge commitment with zero gateway calls.
+                      Open any observation in the Playground and click <strong>Verify in browser</strong>. Groth16 WASM runs locally in your browser to validate the proof, AWS Root-G1 chain, PCR0–PCR2 measurements, and challenge commitment against the single pinned verification key with zero gateway calls.
                     </p>
                     <p>
                       <strong>Archive replay</strong> re-verifies a saved historical observation against its recorded challenge; it proves historical authenticity, not current freshness.

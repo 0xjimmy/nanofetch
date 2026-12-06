@@ -56,8 +56,8 @@ export function Workbench({
   const commandBody = body ? shell(JSON.stringify(body)) : undefined;
   const commandUrl = shell(new URL(gatewayUrl(baseUrl, "/v1/observe"), window.location.origin).href);
   const amount = access === "x402"
-    ? (health?.auth?.x402PriceUsd ?? health?.pricing["zk-nitro-v2"] ?? "0.01")
-    : (health?.auth?.mppPriceUsd ?? health?.pricing["zk-nitro-v2"] ?? "0.01");
+    ? (health?.auth?.x402PriceUsd ?? health?.pricing["zk-nitro-v3"] ?? "0.01")
+    : (health?.auth?.mppPriceUsd ?? health?.pricing["zk-nitro-v3"] ?? "0.01");
 
   function updateKey(value: string) {
     setKey(value);
@@ -89,7 +89,7 @@ export function Workbench({
           <p className="font-mono text-xs tracking-wide text-muted-foreground uppercase">01 / Request</p>
           <CardTitle id="workbench-title" className="font-display text-xl tracking-tight">Configure an observation</CardTitle>
         </div>
-        <Badge>{health?.sandbox ? "Sandbox" : "zk-nitro-v2"}</Badge>
+        <Badge tone={health?.sandbox ? "neutral" : "good"}>{health?.sandbox ? "Sandbox mode" : "Nitro proof"}</Badge>
       </CardHeader>
 
       <CardContent className="grid min-w-0 gap-5 px-5 py-5 sm:px-6">

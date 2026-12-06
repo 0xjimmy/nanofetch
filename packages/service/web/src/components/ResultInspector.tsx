@@ -9,12 +9,13 @@ import {
 } from "@/components/liquid-glass/glass-dropdown-menu";
 import { GlassTabs } from "@/components/liquid-glass/glass-tabs";
 import { useId, useState } from "react";
+import { encodeFunctionData, parseAbi, toHex } from "viem";
 import { VARIANT_CONFIG } from "../../../src/config/variant.generated.ts";
-import type { DecodedOutputValue, PolicyCatalogEntry, ServiceHealthResponse } from "../../../src/types.ts";
+import { base64Bytes, parseProof } from "../../../src/protocol/statement.ts";
+import type { DecodedOutputValue, ObservationDetail, ObserveGatewayResponse, PolicyCatalogEntry, ServiceHealthResponse } from "../../../src/types.ts";
 import { decodeBase64Json, errorMessage, jsonText } from "../lib/api.ts";
-import { archivedCommitments, archivedStartedAtMs, canonicalPayload, formatArchived } from "../lib/evidence.ts";
+import { archivedCommitments, archivedStartedAtMs, formatArchived, publicPayload } from "../lib/evidence.ts";
 import type { InspectorResult } from "../lib/evidence.ts";
-import { parseCustomSelectors } from "../lib/storage.ts";
 import { verifyObservationInBrowser } from "../lib/verification/client.ts";
 import type { BrowserVerifyResponse } from "../lib/verification/client.ts";
 import { ChevronDownIcon } from "./Icons.tsx";
@@ -22,9 +23,8 @@ import { Badge, CodeBlock, formatDate } from "./Shared.tsx";
 import { Alert, AlertDescription } from "./ui/alert.tsx";
 import { Card, CardContent, CardFooter, CardHeader, CardTitle } from "./ui/card.tsx";
 
-const TRUSTED_VERIFIER: string = (import.meta.env.VITE_VERIFIER_CONTRACT_ADDRESS || "").trim();
-const TRUSTED_CHAIN_ID = Number(import.meta.env.VITE_VERIFIER_CHAIN_ID || "84532");
-const TRUSTED_SELECTORS = parseCustomSelectors(import.meta.env.VITE_VERIFIER_SELECTORS);
+const TRUSTED_CONSUMER: string = VARIANT_CONFIG.defaults.contracts.consumerAddress;
+const TRUSTED_CHAIN_ID: number = VARIANT_CONFIG.defaults.contracts.chainId;
 
 type Verification =
   | { kind: "idle" }
@@ -62,7 +62,7 @@ export function ResultInspector({
           <p className="font-mono text-xs tracking-wide text-muted-foreground uppercase">03 / Evidence</p>
           <CardTitle id={titleId} className="font-display text-xl tracking-tight">Result</CardTitle>
         </div>
-        {result && <Badge>{result.source === "archive" ? "Archive replay" : "Observation received"}</Badge>}
+        {result && <Badge tone={result.source === "archive" ? "neutral" : "good"}>{result.source === "archive" ? "Archive replay" : "Observation received"}</Badge>}
       </CardHeader>
       {result
         ? <Result key={result.source + result.observation.observationId} {...{ result, health, policies }} />
@@ -91,7 +91,7 @@ function Result({
 
   const { observation, request } = result;
   const { observationId, evidenceKind, profileId, evidence, receipt } = observation;
-  const payload = canonicalPayload(evidence);
+  const payload = publicPayload(evidence);
   const detail = result.source === "live" ? undefined : result.observation;
   const live = result.source === "live" ? result.observation : undefined;
   const policyHash = live?.commitments.policyHash ?? detail?.policyHash;
@@ -114,15 +114,25 @@ function Result({
   const headerReceipt = result.source === "live" ? result.headers["Payment-Receipt"] : undefined;
   const headerResponse = result.source === "live" ? result.headers["PAYMENT-RESPONSE"] : undefined;
   const showReceipt = Boolean(headerReceipt || headerResponse || (receipt && receipt.protocol !== "api-key"));
-  const calldata = live?.evmCalldata ?? evidence.evmCalldata;
-  const attestation = evidence.attestationDoc ?? evidence.rawEvidence?.attestationDoc;
-  const observedAt = live?.observedAtMs ?? detail?.observedAtMs;
-  const sourceTime = live?.header.sourceTimestampMs ?? detail?.sourceTimestampMs;
+
+  let calldata: `0x${string}` | undefined;
+  try {
+    const envelope = parseProof(evidence);
+    const bytes = base64Bytes(envelope.publicPayload, 262);
+    if (bytes.length === 75 && knownPolicy?.output.length === 1 && knownPolicy.output[0]?.type === "u128") {
+      calldata = encodeFunctionData({
+        abi: parseAbi(["function consume(bytes,uint64,uint64,bytes)"]),
+        functionName: "consume",
+        args: [toHex(bytes), BigInt(envelope.chainValidFromMs), BigInt(envelope.chainValidUntilMs), toHex(base64Bytes(envelope.proof, 384))],
+      });
+    }
+  } catch { /* An incomplete response has no transaction representation. */ }
+
   const contracts = health?.contracts;
-  const verifierAddress = contracts?.verifierAddress?.trim();
-  const canSubmitCalldata = Boolean(calldata && verifierAddress && TRUSTED_VERIFIER && TRUSTED_SELECTORS.valid
+  const consumerAddress = contracts?.consumerAddress?.trim();
+  const canSubmitCalldata = Boolean(calldata && consumerAddress && TRUSTED_CONSUMER
     && Number.isSafeInteger(TRUSTED_CHAIN_ID) && TRUSTED_CHAIN_ID > 0 && contracts?.chainId === TRUSTED_CHAIN_ID
-    && verifierAddress.toLowerCase() === TRUSTED_VERIFIER.toLowerCase());
+    && consumerAddress.toLowerCase() === TRUSTED_CONSUMER.toLowerCase());
 
   async function verify() {
     if (!knownPolicy || !payload || !expectedChallenge || verification.kind === "running") return;
@@ -157,16 +167,15 @@ function Result({
   }
 
   async function submit() {
-    if (!calldata || !verifierAddress || !contracts || !canSubmitCalldata) return;
+    if (!calldata || !consumerAddress || !contracts || !canSubmitCalldata) return;
     setTransaction({ kind: "running" });
     try {
       const { submitCalldata } = await import("../lib/wallet.ts");
       const hash = await submitCalldata({
         calldata,
-        verifierAddress,
-        trustedVerifierAddress: TRUSTED_VERIFIER,
+        consumerAddress,
+        trustedConsumerAddress: TRUSTED_CONSUMER,
         trustedChainId: TRUSTED_CHAIN_ID,
-        ...(TRUSTED_SELECTORS.selectors.length ? { allowedSelectors: TRUSTED_SELECTORS.selectors } : {}),
         chainId: contracts.chainId,
       });
       setTransaction({ kind: "complete", message: hash });
@@ -178,8 +187,8 @@ function Result({
   const metadata = {
     "Observation ID": observationId,
     "Fetch started": formatDate(live?.header.startedAtMs ?? archivedStartedAtMs(payload)),
-    "Observed at": formatDate(observedAt),
-    "Source time": formatDate(sourceTime),
+    "Observed at": formatDate(observedAt(live, detail)),
+    "Source time": formatDate(sourceTime(live, detail)),
     "Evidence kind": evidenceKind,
     "Proof profile": profileId,
   };
@@ -188,20 +197,16 @@ function Result({
     policyHash: commitments.policyHash,
     requestHash: commitments.requestHash,
     caBundleHash: commitments.caBundleHash,
-    observationDigest: commitments.observationDigest,
-    leafBindingHash: evidence.leafBindingHash,
+    observationDigest: "observationDigest" in commitments ? commitments.observationDigest : undefined,
     challenge: commitments.challenge,
   };
 
   const artifactCandidates: Array<{ key: string; label: string; value: unknown } | null> = [
-    payload ? { key: "payload", label: "Payload", value: payload } : null,
-    attestation ? { key: "attestation", label: "Attestation", value: attestation } : null,
-    typeof evidence.observationProof === "string" ? { key: "proof", label: "ZK proof", value: evidence.observationProof } : null,
-    Array.isArray(evidence.chainLinks) ? { key: "links", label: "Chain links", value: evidence.chainLinks } : null,
-    calldata ? { key: "calldata", label: "Calldata", value: calldata } : null,
+    payload ? { key: "payload", label: "Public payload", value: payload } : null,
+    typeof evidence.proof === "string" ? { key: "proof", label: "Groth16 proof", value: evidence.proof } : null,
+    calldata ? { key: "calldata", label: "EVM calldata", value: calldata } : null,
   ];
   const artifacts = artifactCandidates.filter((item): item is { key: string; label: string; value: unknown } => item !== null);
-
   const selectedArtifact = artifacts.find((item) => item.key === artifactKey) ?? artifacts[0];
 
   const mainTabs: Array<{ value: "overview" | "commitments" | "artifacts" | "receipt"; label: string }> = [
@@ -211,11 +216,14 @@ function Result({
   ];
   if (showReceipt) mainTabs.push({ value: "receipt", label: "Receipt" });
 
+  const obsTime = observedAt(live, detail);
+  const srcTime = sourceTime(live, detail);
+
   return (
     <>
       <CardContent className="grid min-w-0 gap-5 px-5 py-5 sm:px-6">
         <div className="relative isolate overflow-hidden rounded-3xl border border-border bg-muted/40 p-3">
-          <div aria-hidden="true" className="dither-accent pointer-events-none absolute inset-0 opacity-60" />
+          <div aria-hidden="true" className="dither-accent pointer-events-none absolute inset-0 opacity-75" />
           <GlassCard className="relative grid gap-3 rounded-2xl p-5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="font-mono text-xs uppercase opacity-65">{live?.feedName ?? detail?.feedName ?? "Custom policy"}</span>
@@ -227,18 +235,18 @@ function Result({
             </div>
             {primary && <Value name={primary[0]} value={primary[1]} />}
             <div className="flex flex-wrap gap-x-5 gap-y-1 text-xs opacity-70">
-              <span>Observed <span className="font-mono">{formatDate(observedAt)}</span></span>
-              {sourceTime != null && <span>Source <span className="font-mono">{formatDate(sourceTime)}</span></span>}
+              <span>Observed <span className="font-mono">{formatDate(obsTime)}</span></span>
+              {srcTime != null && <span>Source <span className="font-mono">{formatDate(srcTime)}</span></span>}
             </div>
           </GlassCard>
         </div>
 
         {!knownPolicy && <p className="wrap-anywhere text-sm text-muted-foreground">The feed policy is missing from this observation.</p>}
         {copyMessage && <p role="status" className="text-sm text-muted-foreground">{copyMessage}</p>}
-        {calldata && verifierAddress && !canSubmitCalldata && (
-          <p className="wrap-anywhere text-xs text-muted-foreground">Configure VITE_VERIFIER_CONTRACT_ADDRESS matching {verifierAddress} to enable on-chain calldata submission.</p>
+        {calldata && consumerAddress && !canSubmitCalldata && (
+          <p className="wrap-anywhere text-xs text-muted-foreground">Pin {consumerAddress} in gateway.contracts.consumerAddress to enable submission.</p>
         )}
-        {!payload && <p className="wrap-anywhere text-sm text-muted-foreground">This evidence does not include a canonical payload.</p>}
+        {!payload && <p className="wrap-anywhere text-sm text-muted-foreground">This evidence does not include a public payload.</p>}
 
         {verification.kind === "failed" && (
           <Alert variant="destructive">
@@ -251,15 +259,15 @@ function Result({
             <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
               <h3 className="text-sm font-semibold">Browser ZK checks</h3>
               <div className="flex min-w-0 flex-wrap items-center gap-2">
-                <Badge tone="neutral">Barretenberg WASM · {verificationData.durationMs} ms</Badge>
+                <Badge tone="neutral">Groth16 WASM · {verificationData.durationMs} ms</Badge>
                 <Badge tone={verificationData.ok ? "good" : "bad"}>{verificationData.ok ? "Verified locally" : "Checks failed"}</Badge>
               </div>
             </div>
             <p className="wrap-anywhere text-sm text-muted-foreground">
               {verificationData.ok
                 ? verificationData.challengeSource === "client"
-                  ? "Verified locally in your browser (zero gateway calls) against this browser's challenge, pinned VKs, and AWS Nitro Root-G1."
-                  : "Verified locally in your browser (zero gateway calls) as a historical archive replay against the archived challenge, pinned VKs, and AWS Nitro Root-G1."
+                  ? "Verified locally in your browser (zero gateway calls) against this browser's challenge, the pinned verification key, and AWS Nitro Root-G1."
+                  : "Verified locally in your browser (zero gateway calls) as a historical archive replay against the archived challenge, the pinned verification key, and AWS Nitro Root-G1."
                 : "Local browser verification rejected this observation."}
             </p>
             {verificationData.error && <p className="text-sm text-destructive">{verificationData.error}</p>}
@@ -415,6 +423,14 @@ function Result({
       </CardFooter>
     </>
   );
+}
+
+function observedAt(live: ObserveGatewayResponse | undefined, detail: ObservationDetail | undefined) {
+  return live?.observedAtMs ?? detail?.observedAtMs;
+}
+
+function sourceTime(live: ObserveGatewayResponse | undefined, detail: ObservationDetail | undefined) {
+  return live?.header.sourceTimestampMs ?? detail?.sourceTimestampMs;
 }
 
 function Value({ name, value }: { name: string; value: DecodedOutputValue }) {

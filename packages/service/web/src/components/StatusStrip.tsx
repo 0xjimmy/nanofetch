@@ -19,7 +19,9 @@ export function StatusStrip({ onRefresh, health, loading, error, checkedAt }: {
   const verifier = health?.verifier;
   const fleet = prover?.fleetState;
   const sandbox = health?.sandbox === true;
+  const zk = prover?.supportedEvidenceKinds.includes("zk-nitro-v3") === true;
   const archiveReady = health?.storage.d1Ready && health.storage.r2Ready;
+  const verifierDown = verifier?.reachable === false;
   const proverStatus = sandbox ? "Simulated" : fleet === "starting" ? "Starting" : fleet === "stopping" ? "Stopping"
     : fleet === "stopped" ? "Standby" : prover?.reachable ? "Reachable"
       : prover ? (prover.configured ? "Unreachable" : "Not configured") : "Unknown";
@@ -32,37 +34,35 @@ export function StatusStrip({ onRefresh, health, loading, error, checkedAt }: {
   }> = [
     {
       name: "Gateway",
-      value: loading && !health ? "Connecting" : error ? "Unavailable" : health?.ok ? "Live" : health ? "Degraded" : "Unknown",
-      tone: error || health?.ok === false ? "bad" : health?.ok ? "good" : "neutral",
-      detail: health?.runtime === "cloudflare-worker" ? "Cloudflare Worker" : health?.runtime === "node-dev" ? "Local Node gateway" : "Gateway runtime",
+      value: loading && !health ? "Connecting" : verifierDown ? "Degraded" : error ? "Unavailable" : health?.ok ? "Live" : health ? "Degraded" : "Unknown",
+      tone: error || verifierDown || health?.ok === false ? "bad" : health?.ok ? "good" : "neutral",
+      detail: verifierDown
+        ? "Native verifier unreachable"
+        : health?.runtime === "cloudflare-worker" ? "Cloudflare Worker" : health?.runtime === "node-dev" ? "Local Node gateway" : "Gateway runtime",
     },
     {
       name: "Nitro prover",
       value: proverStatus,
       tone: sandbox ? "neutral" : fleet === "starting" || fleet === "stopping" ? "progress" : prover?.reachable ? "good" : proverStatus === "Unreachable" ? "bad" : "neutral",
-      detail: sandbox ? "No EC2 host" : prover?.activeJobs !== undefined ? `${prover.activeJobs} active jobs` : "Active job count unavailable",
+      detail: sandbox ? "No EC2 host" : `Version ${prover?.version ?? "—"} · ${prover?.activeJobs ?? "—"} active jobs`,
     },
     {
       name: "Native verifier",
       value: sandbox ? "Simulated" : verifier?.reachable ? "Reachable" : verifier ? "Unreachable" : "Unknown",
       tone: sandbox ? "neutral" : verifier?.reachable ? "good" : verifier ? "bad" : "neutral",
-      detail: sandbox ? "Sandbox adapter" : verifier?.error ?? "Checks completed evidence",
+      detail: sandbox ? "Sandbox adapter" : verifier?.error ?? "Checks Groth16 proof & Nitro evidence",
+    },
+    {
+      name: "Observation proof",
+      value: sandbox ? "Sandbox fixtures" : zk ? "Nitro proof" : fleet === "stopped" ? "Starts on request" : fleet === "starting" ? "Waiting for Nitro" : "ZK prover unavailable",
+      tone: zk && !sandbox ? "good" : "neutral",
+      detail: sandbox ? "Simulated evidence" : prover?.profileId ?? "Single Groth16 proof",
     },
     {
       name: "Proof archive",
       value: health?.storage.kind === "memory" ? "Local memory" : archiveReady ? "Ready" : health ? "Not ready" : "Unknown",
       tone: archiveReady && !sandbox ? "good" : health && !archiveReady ? "bad" : "neutral",
       detail: "Public historical evidence",
-    },
-    {
-      name: "Certificate proof cache",
-      value: health ? String(health.cacheAdapter.activeEntries) : "Unknown",
-      detail: health ? "Active cache entries" : "Cache count unavailable",
-    },
-    {
-      name: "Proof profile",
-      value: sandbox ? "Sandbox fixtures" : prover?.zkEnabled ? "Barretenberg ZK" : "Not reported",
-      detail: sandbox ? "Placeholder proofs" : prover?.profileId ?? "Gateway prover capabilities",
     },
   ];
 
@@ -74,6 +74,7 @@ export function StatusStrip({ onRefresh, health, loading, error, checkedAt }: {
             <GlassTabs
               aria-label="Status views"
               size="md"
+              className="w-fit"
               value={view}
               onValueChange={setView}
               options={[
@@ -94,6 +95,11 @@ export function StatusStrip({ onRefresh, health, loading, error, checkedAt }: {
       {error && (
         <Alert variant="destructive" role="status">
           <AlertDescription>{error}</AlertDescription>
+        </Alert>
+      )}
+      {!error && verifierDown && (
+        <Alert variant="destructive" role="status">
+          <AlertDescription>{verifier.error ?? "The gateway proof verifier is unavailable."}</AlertDescription>
         </Alert>
       )}
       {sandbox && (

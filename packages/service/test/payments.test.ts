@@ -8,7 +8,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/gateway/index.ts";
 import { createPaymentGate, PAYMENT_ASSET } from "../src/payments/index.ts";
 import type { FacilitatorLike, OnChainSettlementCheck, OnChainSettlementResult } from "../src/payments/index.ts";
-import { testProofs, zkFixture as fixture } from "./bb-fixture.ts";
+import { testProofs, zkFixture as fixture } from "./proof-fixture.ts";
 import type { ProverObserveResult } from "../src/prover/index.ts";
 import { MemoryStore } from "../src/store/index.ts";
 import type { ObserveGatewayResponse } from "../src/types.ts";
@@ -43,7 +43,7 @@ function setup(
     prover: {
       configured: true, observe,
       async health() {
-        return { ok: true, supportedEvidenceKinds: ["zk-nitro-v2"] };
+        return { ok: true, supportedEvidenceKinds: ["zk-nitro-v3"] };
       },
     },
     paymentGate: createPaymentGate({
@@ -225,7 +225,7 @@ describe("payment gate", () => {
   });
 
   it("does not settle when the evidence does not decode or the archive fails", async () => {
-    const malformed = setup({ ...success, envelope: { ...fixture, rawEvidence: { ...fixture.rawEvidence, canonicalPayload: "bad" } } });
+    const malformed = setup({ ...success, envelope: { ...fixture, publicPayload: "bad" } });
     const unavailable = setup();
     vi.spyOn(unavailable.store, "saveObservation").mockRejectedValue(new Error("R2 is unavailable"));
     for (const { app, client, settle, store } of [malformed, unavailable]) {
@@ -269,7 +269,7 @@ describe("payment gate", () => {
   });
 
   it("rejects tampered Nitro attestations before settlement and preserves paid 200 on DB blip", async () => {
-    const forged = { ...fixture, rawEvidence: { ...fixture.rawEvidence, attestationDoc: "YWJj" } };
+    const forged = { ...fixture, proof: "YWJj" };
     const { app: forgedApp, client: forgedClient, settle: forgedSettle, store: forgedStore } = setup({
       ok: true, envelope: forged, durationMs: 1,
     });

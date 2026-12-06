@@ -1,6 +1,6 @@
 # Launching a Custom NanoFetch Variant
 
-NanoFetch separates cryptographic protocol invariants from operator configuration so you can fork and launch your own oracle (custom HTTPS feeds, custom pricing/payment network, custom branding/domain) **without rebuilding the Nitro enclave EIF or Noir circuits**.
+NanoFetch separates cryptographic protocol invariants from operator configuration so you can fork and launch your own oracle (custom HTTPS feeds, custom pricing/payment network, custom branding/domain) **without rebuilding the Nitro enclave EIF or proof circuit**.
 
 ## Customization Blast-Radius Matrix
 
@@ -9,9 +9,9 @@ NanoFetch separates cryptographic protocol invariants from operator configuratio
 | **Layer 0: Live Admin Panel (`/admin`)** | Add/edit/disable feed policies, toggle API keys / x402 / MPP, change x402 & MPP USD prices independently, switch payment network (`base-sepolia-usdc`, `base-mainnet-usdc`, custom EIP-3009), manage API keys | **No** | **No** | **No** *(persisted live in D1)* |
 | **Layer 1: Declarative Config (`nanofetch.config.json` + `feeds/`)** | Variant ID, branding/name/tagline/theme color, default feed catalog, CA bundle date/pins, AWS region & instance type, fleet idle timeout, custom Cloudflare domain, default payment/auth config | **No** | **No** | `pnpm nf variant sync` + `pnpm nf deploy` |
 | **Layer 2: Enclave Code (`packages/tee/enclave` or `protocol`)** | New extraction operators, TLS/HTTP framing rules, wire format changes | **Yes** *(updates `measurements.json`)* | Only if public inputs change | Full EIF build + PCR pin update |
-| **Layer 3: ZK Circuits (`packages/circuits`)** | Circuit constraints, curve/hash profile, Barretenberg version | Only if attestation layout changes | **Yes** *(updates VK pins + `trust.generated.ts`)* | `pnpm nf proof build` + `--update-vk-pins` |
+| **Layer 3: ZK Circuits (`packages/circuits`)** | Circuit constraints, curve/hash profile, gnark version | Only if attestation layout changes | **Yes** *(updates VK pins + `trust.generated.ts`)* | Reviewed setup and a pinned manifest |
 
-> **Keep Layer 1 free of EIF/circuit rebuilds:** Never modify wire domain tags (`nanofetch:policy:v1`, `nanofetch:observe:v2`, `nanofetch:feed-id:v1`, `User-Agent: NanoFetch/2`) when customizing a variant. Keeping those tags preserves identical `PCR0–PCR2` and Barretenberg VKs across all forks.
+> **Keep Layer 1 free of EIF/circuit rebuilds:** Never modify wire domain tags (`nanofetch:policy:v1`, `nanofetch:observe:v2`, `nanofetch:feed-id:v1`, `User-Agent: NanoFetch/2`) when customizing a variant. Keeping those tags preserves identical `PCR0–PCR2` and verification keys across all forks.
 
 ---
 
@@ -27,7 +27,7 @@ Update your variant identity, domain, defaults, and admin allowlist:
     "name": "Acme Oracle",
     "shortMark": "A",
     "tagline": "Verifiable Commodity & FX Feeds",
-    "description": "Attested HTTPS oracle powered by AWS Nitro + Barretenberg.",
+    "description": "Attested HTTPS oracle powered by AWS Nitro and gnark.",
     "themeColor": "#0f172a"
   },
   "cloudflare": {

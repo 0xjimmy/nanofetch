@@ -1,7 +1,10 @@
-import { BbCacheMiss, BbProofRejected, BbVerifierUnavailable, ZK_EVIDENCE, ZK_MAX_AGE_MS } from "../prover/zk.ts";
+import { observationR2Key } from "../store/interface.ts";
+import { publicFields } from "../protocol/statement.ts";
+import { VARIANT_CONFIG } from "../config/variant.generated.ts";
+import { VerifierUnavailable, ZK_EVIDENCE, ZK_MAX_AGE_MS } from "../prover/zk.ts";
 
 export const PURCHASE_RESERVATION_TTL_MS = 30_000;
-import type { BbEvidence } from "../prover/zk.ts";
+import type { ProofEnvelope } from "../prover/zk.ts";
 import type { PaymentQuote } from "../payments/index.ts";
 import { checkLiveFreshness } from "../protocol/index.ts";
 import type { DecodedObservation, FeedPolicy, JobRecord, JobStepName, JobStepStatus, ObservationDetail, ObserveFailure, ProverObserveRequest, PurchaseRecord } from "../types.ts";
@@ -12,7 +15,6 @@ import { decodeEvidence, makeResponse, verifyObservationEvidence } from "./route
 export const observationSteps: ReadonlyArray<readonly [JobStepName, string]> = [
   ["auth_checked", "Authorize request"],
   ["fleet_ready", "Wait for Nitro"],
-  ["cache_checked", "Look up cached proofs"],
   ["prover_dispatched", "Wait for EC2 proof"],
   ["nitro_fetched", "Fetch and attest"],
   ["proof_generated", "Generate ZK proof"],
@@ -92,7 +94,7 @@ export class ObservationError extends Error {
 }
 
 export interface VerifiedObservation {
-  envelope: BbEvidence;
+  envelope: ProofEnvelope;
   decoded: DecodedObservation;
   observedAtMs: number;
   proverMs: number;
@@ -107,10 +109,7 @@ export async function proveObservation(
   signal?: AbortSignal,
 ): Promise<VerifiedObservation> {
   const now = deps.nowMs ?? Date.now;
-  markStep(job, "cache_checked", "running");
   await save(job);
-  const hints = await deps.proofs.hints(deps.store, now()).catch(() => []);
-  markStep(job, "cache_checked", "ok");
   markStep(job, "prover_dispatched", "running");
   markStep(job, "nitro_fetched", "running");
   await save(job);
@@ -120,8 +119,8 @@ export async function proveObservation(
   let proofMs = 0;
   let verificationMs = 0;
   let allTimings = true;
-  for (let sentHints = hints; ; sentHints = []) {
-    const request = sentHints.length ? { ...selected.request, knownChainStates: sentHints } : selected.request;
+  {
+    const request=selected.request;
     const result = await deps.prover.observe(request, {
       ...(signal ? { signal } : {}),
       onStage: async (stage) => {
@@ -158,44 +157,27 @@ export async function proveObservation(
     markStep(job, "enclave_observed", "running");
     await save(job);
 
-    let reused = 0;
     const verificationStarted = performance.now();
     try {
-      const { evidence, reused: reusedLinks } = await deps.proofs.complete(result.envelope, deps.store, now());
-      reused = reusedLinks;
-      if (reused && !sentHints.length) throw new Error("The prover omitted an unrequested prefix.");
-      const decoded = await decodeEvidence(evidence, selected.policy);
+      const evidence = deps.proofs.parse(result.envelope);
+      const ca = request.expectedCaHash ?? deps.nitroTrust?.trustedCaHashes?.[0] ?? VARIANT_CONFIG.trustedCaHashes[0];
+      if (!ca) throw new Error("Missing trusted HTTPS CA.");
+      const decoded = await decodeEvidence(evidence, selected.policy, ca);
       const { header } = decoded;
-      if (evidence.protocolVersion !== header.version || header.feedId !== selected.policy.feedId
+      if (header.feedId !== selected.policy.feedId
         || header.policyHash !== selected.policyHash || header.requestHash !== selected.requestHash
         || header.challenge !== selected.request.challenge
         || (selected.request.expectedCaHash !== undefined && header.caBundleHash !== selected.request.expectedCaHash)) {
         throw new Error("The payload commitments do not match the request.");
       }
       const observedAtMs = await verifyObservationEvidence(evidence, selected.policy, decoded, deps, false, signal);
-      markStep(job, "cache_checked", "ok", `Reused ${reused} of ${evidence.chainLinks.length} certificate proofs.`);
       verificationMs += Math.round(performance.now() - verificationStarted);
       timing(job, "enclave_observed", verificationMs);
       await save(job);
-      await deps.proofs.cacheVerified(evidence, deps.store, now()).catch(() => {});
       return { envelope: evidence, decoded, observedAtMs, proverMs };
     } catch (error) {
-      if (sentHints.length && (error instanceof BbCacheMiss || (reused > 0 && error instanceof BbProofRejected))) {
-        verificationMs += Math.round(performance.now() - verificationStarted);
-        markStep(job, "cache_checked", "ok", "The cached prefix did not verify. Requesting a complete chain.");
-        markStep(job, "prover_dispatched", "running");
-        markStep(job, "nitro_fetched", "running");
-        const proofStep = job.steps.find((item) => item.name === "proof_generated");
-        if (proofStep) {
-          proofStep.status = "pending";
-          delete proofStep.finishedAtMs;
-          delete proofStep.durationMs;
-        }
-        await save(job);
-        continue;
-      }
       markStep(job, "enclave_observed", "failed");
-      if (error instanceof BbVerifierUnavailable) {
+      if (error instanceof VerifierUnavailable) {
         throw new ObservationError({
           stage: "proof", code: "verifier_unavailable", message: error.message,
         }, 503);
@@ -248,7 +230,7 @@ export async function finishObservation(
   const { header } = decoded;
   try {
     checkLiveFreshness(selected.policy, header, {
-      timestampMs: observedAtMs, validFromMs: envelope.validFromMs, validUntilMs: envelope.validUntilMs,
+      ...publicFields(envelope),
     }, {
       nowMs: (deps.nowMs ?? Date.now)(), maxAgeMs: deps.maxObservationAgeMs ?? ZK_MAX_AGE_MS,
       maxSkewMs: deps.maxClockSkewMs ?? 5_000,
@@ -260,9 +242,9 @@ export async function finishObservation(
     observationId, feedName: selected.feedName, feedId: header.feedId,
     policyHash: header.policyHash, requestHash: header.requestHash, caBundleHash: header.caBundleHash,
     observedAtMs, sourceTimestampMs: header.sourceTimestampMs,
-    evidenceKind: envelope.evidenceKind, profileId: envelope.profileId, protocolVersion: envelope.protocolVersion,
+    evidenceKind: envelope.evidenceKind, profileId: envelope.profileId, protocolVersion: 2,
     decoded: decoded.values, receipt: null, createdAtMs: Date.now(),
-    r2Key: `observations/${observationId}.json`, evidence: envelope,
+    r2Key: observationR2Key(observationId), evidence: envelope,
     // Snapshot inline and admin-managed custom policies in R2 so later admin edits or deletions never break archive replay.
     ...(selected.feedName === null || selected.source === "custom" ? { policy: selected.policy } : {}),
   };

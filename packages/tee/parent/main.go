@@ -2,12 +2,12 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/0xjimmy/nanofetch/packages/tee/verifier"
 	"io"
 	"log"
 	"net"
@@ -38,24 +38,22 @@ type ObserveHTTPRequest struct {
 	CaPem              string          `json:"caPem,omitempty"`
 	ExpectedCaHash     string          `json:"expectedCaHash,omitempty"`
 	Challenge          string          `json:"challenge,omitempty"`
-	KnownChainStates   []string        `json:"knownChainStates,omitempty"`
 }
 
 type parentServer struct {
-	enclaveCID       uint32
-	enclavePort      uint32
-	enclaveTCP       string
-	policiesDir      string
-	caDir            string
-	activeJobs       atomic.Int32
-	proofJob         atomic.Bool
-	proofDir         string
-	proofObsVkDigest string
-	proofChainVk     string
-	measurementsPath string
-	proofMaxAge      uint64
-	authToken        string
-	heartbeatEvery   time.Duration
+	enclaveCID     uint32
+	enclavePort    uint32
+	enclaveTCP     string
+	policiesDir    string
+	caDir          string
+	activeJobs     atomic.Int32
+	proofJob       atomic.Bool
+	proofDir       string
+	worker         *http.Client
+	measurements   [3][48]byte
+	proofMaxAge    uint64
+	authToken      string
+	heartbeatEvery time.Duration
 }
 
 func main() {
@@ -68,9 +66,8 @@ func main() {
 	devRemap := flag.String("dev-remap", "", "dev-only (!nitro) host:port=ip:port remap")
 	policiesDir := flag.String("policies-dir", "../policies/feeds", "directory containing feed JSON files")
 	caDir := flag.String("ca-dir", "../../.tmp/ca", "directory containing cacert-YYYY-MM-DD.pem files")
-	proofDir := flag.String("proof-dir", os.Getenv("NANOFETCH_PROOF_DIR"), "installed UltraHonk proof artifacts")
-	proofObsVk := flag.String("proof-obs-vk-sha256", os.Getenv("NANOFETCH_PROOF_OBS_VK_SHA256"), "trusted observation verifier key digest")
-	proofChainVk := flag.String("proof-chain-vk-sha256", os.Getenv("NANOFETCH_PROOF_CHAIN_VK_SHA256"), "trusted chain verifier key digest")
+	proofDir := flag.String("proof-dir", os.Getenv("NANOFETCH_PROOF_DIR"), "installed prover directory")
+	socket := flag.String("proof-socket", "/run/nanofetch/prover.sock", "resident prover socket")
 	measurementsPath := flag.String("measurements", os.Getenv("NANOFETCH_MEASUREMENTS"), "trusted Nitro release measurements file")
 	defaultAge := os.Getenv("NANOFETCH_PROOF_MAX_AGE_MS")
 	if defaultAge == "" {
@@ -87,6 +84,7 @@ func main() {
 	}
 
 	var proofAge uint64
+	var measurements [3][48]byte
 	if *proofDir != "" {
 		var err error
 		proofAge, err = strconv.ParseUint(*proofAgeArg, 10, 64)
@@ -96,9 +94,11 @@ func main() {
 		if *measurementsPath == "" {
 			*measurementsPath = "/opt/nanofetch/measurements.json"
 		}
-		if err := validateProofArtifacts(*proofDir, *measurementsPath, *proofObsVk, *proofChainVk); err != nil {
-			log.Fatalf("invalid proof artifacts: %v", err)
+		measurements, err = verifier.LoadMeasurements(*measurementsPath)
+		if err != nil {
+			log.Fatal(err)
 		}
+
 	}
 
 	proxyLn, err := listenProxy(*proxyTCP, uint32(*proxyPort))
@@ -115,18 +115,16 @@ func main() {
 	}()
 
 	srv := &parentServer{
-		enclaveCID:       uint32(*enclaveCID),
-		enclavePort:      uint32(*enclavePort),
-		enclaveTCP:       *enclaveTCP,
-		policiesDir:      *policiesDir,
-		caDir:            *caDir,
-		proofDir:         *proofDir,
-		proofObsVkDigest: *proofObsVk,
-		proofChainVk:     *proofChainVk,
-		measurementsPath: *measurementsPath,
-		proofMaxAge:      proofAge,
-		authToken:        strings.TrimSpace(*authToken),
-		heartbeatEvery:   20 * time.Second,
+		enclaveCID:  uint32(*enclaveCID),
+		enclavePort: uint32(*enclavePort),
+		enclaveTCP:  *enclaveTCP,
+		policiesDir: *policiesDir,
+		caDir:       *caDir,
+		proofDir:    *proofDir,
+		worker:      socketClient(*socket), measurements: measurements,
+		proofMaxAge:    proofAge,
+		authToken:      strings.TrimSpace(*authToken),
+		heartbeatEvery: 20 * time.Second,
 	}
 
 	mux := http.NewServeMux()
@@ -146,40 +144,6 @@ func main() {
 	if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatalf("HTTP server error: %v", err)
 	}
-}
-
-func validateProofArtifacts(proofDir, measurementsPath, obsVKPin, chainVKPin string) error {
-	for _, artifact := range []struct {
-		name       string
-		executable bool
-	}{
-		{"nitro-proof", true}, {"bb", true}, {"noir-execute", true},
-		{"nitro_observation.json", false}, {"nitro_chain.json", false},
-	} {
-		info, err := os.Stat(filepath.Join(proofDir, artifact.name))
-		if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
-			return fmt.Errorf("missing or empty proof artifact %q", artifact.name)
-		}
-		if artifact.executable && info.Mode().Perm()&0100 == 0 {
-			return fmt.Errorf("proof artifact %q is not executable by its owner", artifact.name)
-		}
-	}
-	for _, vk := range []struct{ name, pin string }{
-		{"nitro_observation.vk", obsVKPin}, {"nitro_chain.vk", chainVKPin},
-	} {
-		expected, err := protocol.ParseHex32(vk.pin, vk.name+" SHA-256")
-		if err != nil {
-			return err
-		}
-		key, err := protocol.ReadFileBounded(filepath.Join(proofDir, vk.name), 64<<10)
-		if err != nil || len(key) == 0 || sha256.Sum256(key) != expected {
-			return fmt.Errorf("proof artifact %q does not match its SHA-256 pin", vk.name)
-		}
-	}
-	if info, err := os.Stat(measurementsPath); err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
-		return fmt.Errorf("missing measurements file %q", measurementsPath)
-	}
-	return nil
 }
 
 func (s *parentServer) authorized(r *http.Request) bool {
@@ -205,9 +169,28 @@ func (s *parentServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	conn.Close()
+	var peakRssKiB uint64
 	evidenceKinds := []string{}
 	if s.proofDir != "" {
-		evidenceKinds = append(evidenceKinds, "zk-nitro-v2")
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+		req, err := http.NewRequestWithContext(ctx, "GET", "http://worker/health", nil)
+		if err != nil {
+			http.Error(w, "invalid health request", 500)
+			return
+		}
+		reply, err := s.worker.Do(req)
+		if err != nil {
+			writeFailure(w, 503, "proof", "worker_unavailable", "the proof worker is not ready", nil)
+			return
+		}
+		reply.Body.Close()
+		peakRssKiB, _ = strconv.ParseUint(reply.Header.Get("X-Worker-Peak-Rss-KiB"), 10, 64)
+		if reply.StatusCode != 204 {
+			writeFailure(w, 503, "proof", "worker_unavailable", "the proof worker is not ready", nil)
+			return
+		}
+		evidenceKinds = append(evidenceKinds, "zk-nitro-v3")
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":                     true,
@@ -216,6 +199,7 @@ func (s *parentServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"zkEnabled":              s.proofDir != "",
 		"proofBusy":              s.proofJob.Load(),
 		"supportedEvidenceKinds": evidenceKinds,
+		"workerPeakRssKiB":       peakRssKiB,
 	})
 }
 
@@ -247,7 +231,7 @@ func (s *parentServer) handleObserve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if req.EvidenceKind != "" && req.EvidenceKind != "zk" && req.EvidenceKind != "zk-nitro-v2" {
+	if req.EvidenceKind != "" && req.EvidenceKind != "zk-nitro-v3" {
 		writeFailure(w, http.StatusBadRequest, "proof", "unsupported_evidence", "observations require a ZK proof", nil)
 		return
 	}
@@ -259,16 +243,6 @@ func (s *parentServer) handleObserve(w http.ResponseWriter, r *http.Request) {
 	if err != nil || challenge == ([32]byte{}) {
 		writeFailure(w, http.StatusBadRequest, "input", "invalid_challenge", "a proof requires a nonzero caller challenge", nil)
 		return
-	}
-	if len(req.KnownChainStates) > 16 {
-		writeFailure(w, http.StatusBadRequest, "input", "invalid_request", "too many knownChainStates entries", nil)
-		return
-	}
-	for _, h := range req.KnownChainStates {
-		if _, err := protocol.ParseHex32(h, "knownChainStates"); err != nil {
-			writeFailure(w, http.StatusBadRequest, "input", "invalid_request", "invalid knownChainStates digest", nil)
-			return
-		}
 	}
 	if (req.Feed != "") == (len(req.Policy) != 0) {
 		writeFailure(w, http.StatusBadRequest, "input", "invalid_request", "select one feed or inline policy", nil)
@@ -387,7 +361,7 @@ func (s *parentServer) handleObserve(w http.ResponseWriter, r *http.Request) {
 	}
 
 	proofStarted := time.Now()
-	result, err := s.prove(r.Context(), reply.Success, policyJSON, caPEM, req.Challenge, req.KnownChainStates)
+	result, err := s.prove(r.Context(), reply.Success, policyJSON, caPEM, req.Challenge)
 	stopHeartbeat()
 	if err != nil {
 		if r.Context().Err() != nil {

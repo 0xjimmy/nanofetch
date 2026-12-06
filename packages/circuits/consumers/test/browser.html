@@ -1,0 +1,13 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>NanoFetch verifier timing</title>
+<pre id="result">Loading verifier</pre>
+<script>
+const worker = new Worker("./timing.js", {type:"module"});
+worker.onmessage = ({ data }) => {
+  const script = performance.getEntriesByName(new URL("./timing.js", location.href).href)[0];
+  if (script) data.workerBytes = {encoded:script.encodedBodySize, decoded:script.decodedBodySize};
+  document.querySelector("#result").textContent = JSON.stringify(data);
+};
+worker.onerror = (event) => document.querySelector("#result").textContent = event.message;
+</script>

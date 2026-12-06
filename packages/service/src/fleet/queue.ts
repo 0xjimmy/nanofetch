@@ -264,7 +264,7 @@ export class FleetQueue implements ObservationQueue {
           if (await this.restore(deps, member)) continue;
           if (member.job.jobId !== first.job.jobId) {
             const shared = first.job.steps.filter(({ name }) => [
-              "cache_checked", "prover_dispatched", "nitro_fetched", "proof_generated", "enclave_observed",
+              "prover_dispatched", "nitro_fetched", "proof_generated", "enclave_observed",
             ].includes(name));
             member.job.steps = member.job.steps.map((step) => shared.find(({ name }) => name === step.name) ?? step);
             const wait = member.job.steps.find(({ name }) => name === "fleet_ready");

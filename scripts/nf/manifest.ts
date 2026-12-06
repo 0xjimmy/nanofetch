@@ -24,8 +24,8 @@ export interface DeploymentManifest {
   trust: {
     caDate: string;
     caSha256: string;
-    observationVkSha256: string;
-    chainVkSha256: string;
+    vkSha256: string;
+    manifestSha256: string;
     pcrs?: [string, string, string];
   };
 }
@@ -72,8 +72,8 @@ export function loadManifest(variantId: string, stage: string): DeploymentManife
         trust: {
           caDate: "",
           caSha256: "",
-          observationVkSha256: "",
-          chainVkSha256: "",
+          vkSha256: "",
+          manifestSha256: "",
         },
       };
     }

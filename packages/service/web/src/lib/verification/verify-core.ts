@@ -1,22 +1,16 @@
-import { BackendType, Barretenberg, UltraHonkVerifierBackend } from "@aztec-foundation/bb.js";
+import { VARIANT_CONFIG } from "../../../../src/config/variant.generated.ts";
 import {
-  buildExpectedBbStatement,
-  decodeBase64Bytes,
-  hexToBytes,
-  sha256Hex,
-} from "../../../../src/protocol/index.ts";
-import type {
-  FeedPolicy,
-  ProverObserveEnvelope,
-  VerifyCheck,
-  VerifyResponse,
-} from "../../../../src/types.ts";
-import {
-  BN254_G1_GENERATOR_HEX,
-  BN254_IGNITION_G2_HEX,
-  PINNED_CHAIN_VK,
-  PINNED_OBSERVATION_VK,
-} from "./trust.generated.ts";
+  checkCaWindow,
+  parseProof,
+  publicFields,
+  observationStatement,
+  base64Bytes,
+  hexBytes,
+} from "../../../../src/protocol/statement.ts";
+import { checkObservationTime, checkLiveFreshness } from "../../../../src/protocol/nitro.ts";
+import type { FeedPolicy, ProverObserveEnvelope, VerifyResponse } from "../../../../src/types.ts";
+import { VK_SHA256 } from "./trust.generated.ts";
+import { bytesToHex } from "../../../../src/protocol/policy.ts";
 
 export interface BrowserVerifyRequest {
   policy: FeedPolicy;
@@ -33,176 +27,109 @@ export interface BrowserVerifyResponse extends VerifyResponse {
   challengeSource: "client" | "archive";
 }
 
-export interface UltraHonkProofInput {
-  verificationKey: Uint8Array;
-  publicInputs: string[];
-  proof: Uint8Array;
+interface GoRuntime {
+  importObject: WebAssembly.Imports;
+  run(instance: WebAssembly.Instance): Promise<void>;
 }
-
-export type ProofVerifierFn = (input: UltraHonkProofInput) => Promise<boolean>;
-
-interface CachedKeys {
-  observationVk: Uint8Array<ArrayBuffer>;
-  chainVk: Uint8Array<ArrayBuffer>;
+declare global {
+  var Go: new () => GoRuntime;
+  function loadNanoFetchKey(key: Uint8Array, pin: Uint8Array): boolean;
+  function verifyNanoFetchProof(proof: Uint8Array, digest: Uint8Array): boolean;
 }
-
-let cachedKeysPromise: Promise<CachedKeys> | undefined;
-let cachedBackendPromise: Promise<UltraHonkVerifierBackend> | undefined;
-
-async function loadPinnedKeys(): Promise<CachedKeys> {
-  if (!cachedKeysPromise) {
-    cachedKeysPromise = (async () => {
-      const observationVk = decodeBase64Bytes(PINNED_OBSERVATION_VK.base64, "pinned observation VK", 64 << 10);
-      const chainVk = decodeBase64Bytes(PINNED_CHAIN_VK.base64, "pinned chain VK", 64 << 10);
-      const [obsHash, chainHash] = await Promise.all([sha256Hex(observationVk), sha256Hex(chainVk)]);
-      if (obsHash !== PINNED_OBSERVATION_VK.sha256 || chainHash !== PINNED_CHAIN_VK.sha256) {
-        throw new Error("Pinned verification keys failed integrity check.");
-      }
-      return { observationVk, chainVk };
-    })();
+let ready: Promise<void> | undefined;
+async function initialize() {
+  const pin = VARIANT_CONFIG.proofRelease.manifestSha256;
+  hexBytes(pin, 32);
+  const res = await fetch("/proof/manifest.json");
+  if (!res.ok) throw new Error("Verifier manifest unavailable.");
+  const raw = await res.arrayBuffer();
+  if (raw.byteLength > 65536 || bytesToHex(new Uint8Array(await crypto.subtle.digest("SHA-256", raw))) !== pin)
+    throw new Error("Verifier manifest digest mismatch.");
+  const manifest = JSON.parse(new TextDecoder().decode(raw)) as { sha256: Record<string, string> };
+  if (manifest.sha256["observation.vk"] !== VK_SHA256) throw new Error("Verification key digest mismatch.");
+  async function asset(name: string): Promise<ArrayBuffer> {
+    const pin = hexBytes(manifest.sha256[name] ?? "", 32);
+    const integrity = "sha256-" + btoa(String.fromCharCode(...pin));
+    const response = await fetch("/proof/" + name, { integrity });
+    if (!response.ok) throw new Error("Verifier asset unavailable.");
+    return response.arrayBuffer();
   }
-  return cachedKeysPromise;
-}
-
-async function getBarretenbergVerifier(): Promise<UltraHonkVerifierBackend> {
-  if (!cachedBackendPromise) {
-    cachedBackendPromise = (async () => {
-      const api = await Barretenberg.new({
-        backend: BackendType.Wasm,
-        threads: 1,
-        skipSrsInit: true,
-      });
-      await api.srsInitSrs({
-        pointsBuf: hexToBytes(BN254_G1_GENERATOR_HEX),
-        numPoints: 1,
-        g2Point: hexToBytes(BN254_IGNITION_G2_HEX),
-      });
-      return new UltraHonkVerifierBackend(api);
-    })().catch((error: unknown) => {
-      cachedBackendPromise = undefined;
-      throw error;
-    });
+  const [runtime, wasm, key] = await Promise.all([
+    asset("wasm_exec.js"),
+    asset("verify.wasm"),
+    asset("compact.key"),
+  ]);
+  const moduleUrl = URL.createObjectURL(new Blob([runtime], { type: "text/javascript" }));
+  try {
+    await import(/* @vite-ignore */ moduleUrl);
+  } finally {
+    URL.revokeObjectURL(moduleUrl);
   }
-  return cachedBackendPromise;
+  const go = new Go();
+  const module = await WebAssembly.instantiate(wasm, go.importObject);
+  void go.run(module.instance);
+  const keyPin = hexBytes(manifest.sha256["compact.key"] ?? "", 32);
+  if (!loadNanoFetchKey(new Uint8Array(key), keyPin)) throw new Error("Verification key digest mismatch.");
+  performance.mark("nanofetch-verifier-ready");
 }
-
-export async function verifyProofWithBarretenberg(input: UltraHonkProofInput): Promise<boolean> {
-  const verifier = await getBarretenbergVerifier();
-  return verifier.verifyProof(input, { verifierTarget: "evm" });
+async function verify(proof: Uint8Array, digest: Uint8Array) {
+  ready ??= initialize().catch((err: unknown) => {
+    ready = undefined;
+    throw err;
+  });
+  await ready;
+  return verifyNanoFetchProof(proof, digest);
 }
-
 export async function verifyObservationLocally(
   request: BrowserVerifyRequest,
-  verifyProof: ProofVerifierFn = verifyProofWithBarretenberg,
+  check = verify,
 ): Promise<BrowserVerifyResponse> {
-  const started = performance.now();
-  const challengeSource = request.challengeSource ?? "archive";
-  const checks: VerifyCheck[] = [];
-
+  const started = performance.now(),
+    challengeSource = request.challengeSource ?? "archive";
+  const timing = () => ({
+    verifiedIn: "browser-wasm" as const,
+    challengeSource,
+    durationMs: Math.round(performance.now() - started),
+  });
   try {
-    const statement = await buildExpectedBbStatement({
-      evidence: request.evidence,
-      policy: request.policy,
-      expectedChallenge: request.expectedChallenge,
-      expectedPolicyHash: request.expectedPolicyHash,
-      expectedCaHash: request.expectedCaHash,
-    });
-    checks.push(...statement.checks);
-
-    const { observationVk, chainVk } = await loadPinnedKeys();
-    if (statement.observationVkSha256 !== PINNED_OBSERVATION_VK.sha256
-      || statement.chainVkSha256 !== PINNED_CHAIN_VK.sha256) {
-      checks.push({
-        name: "vk_pins",
-        ok: false,
-        detail: "Evidence verification key digests do not match the client-pinned Barretenberg release.",
+    const e = parseProof(request.evidence),
+      fields = publicFields(e);
+    const ca = request.expectedCaHash ?? VARIANT_CONFIG.trustedCaHashes[0];
+    if (
+      !ca ||
+      !VARIANT_CONFIG.trustedCaHashes.some((pin) => pin === ca) ||
+      fields.challenge !== request.expectedChallenge
+    )
+      throw new Error("Unexpected CA or challenge.");
+    const { digest, decoded } = await observationStatement(e, request.policy, ca);
+    if (request.expectedPolicyHash && request.expectedPolicyHash !== decoded.header.policyHash)
+      throw new Error("Unexpected feed policy.");
+    checkCaWindow(
+      ca,
+      fields.startedAtMs,
+      fields.timestampMs,
+      challengeSource === "client" ? Date.now() : undefined,
+    );
+    checkObservationTime(request.policy, decoded.header, fields.timestampMs);
+    if (challengeSource === "client")
+      checkLiveFreshness(request.policy, decoded.header, fields, {
+        nowMs: Date.now(),
+        maxAgeMs: 360000,
+        maxSkewMs: 5000,
       });
-      return {
-        ok: false,
-        checks,
-        error: "Evidence verification key digests do not match the pinned release.",
-        verifiedIn: "browser-wasm",
-        durationMs: Math.round(performance.now() - started),
-        challengeSource,
-      };
-    }
-    checks.push({
-      name: "vk_pins",
-      ok: true,
-      detail: "Observation and certificate-chain verification keys match client-pinned SHA-256 digests.",
-    });
-
-    for (let i = 0; i < statement.chainLinks.length; i++) {
-      const link = statement.chainLinks[i]!;
-      const valid = await verifyProof({
-        verificationKey: chainVk,
-        publicInputs: link.publicInputs,
-        proof: link.proof,
-      });
-      if (!valid) {
-        checks.push({
-          name: "chain_proofs",
-          ok: false,
-          detail: `Barretenberg rejected certificate-chain link ${i + 1} of ${statement.chainLinks.length}.`,
-        });
-        return {
-          ok: false,
-          checks,
-          error: `Barretenberg UltraHonk verification failed for certificate link ${i + 1}.`,
-          verifiedIn: "browser-wasm",
-          durationMs: Math.round(performance.now() - started),
-          challengeSource,
-        };
-      }
-    }
-    checks.push({
-      name: "chain_proofs",
-      ok: true,
-      detail: `Verified all ${statement.chainLinks.length} certificate-chain UltraHonk proofs in browser WASM (Root-G1 → leaf binding).`,
-    });
-
-    const obsValid = await verifyProof({
-      verificationKey: observationVk,
-      publicInputs: statement.observationPublicInputs,
-      proof: statement.observationProof,
-    });
-    if (!obsValid) {
-      checks.push({
-        name: "observation_proof",
-        ok: false,
-        detail: "Barretenberg rejected the observation UltraHonk proof.",
-      });
-      return {
-        ok: false,
-        checks,
-        error: "Barretenberg UltraHonk verification failed for the observation proof.",
-        verifiedIn: "browser-wasm",
-        durationMs: Math.round(performance.now() - started),
-        challengeSource,
-      };
-    }
-    checks.push({
-      name: "observation_proof",
-      ok: true,
-      detail: "Verified the observation UltraHonk proof in browser WASM against independently computed public inputs.",
-    });
-
+    if (!(await check(base64Bytes(e.proof, 384), digest))) throw new Error("Invalid observation proof.");
     return {
+      ...timing(),
       ok: true,
-      checks,
-      decoded: statement.decoded,
-      verifiedIn: "browser-wasm",
-      durationMs: Math.round(performance.now() - started),
-      challengeSource,
+      decoded,
+      checks: [{ name: "nitro_proof", ok: true, detail: "The proof authenticates the observation." }],
     };
   } catch (error) {
     return {
+      ...timing(),
       ok: false,
-      checks,
-      error: error instanceof Error ? error.message : "Client-side ZK verification failed.",
-      verifiedIn: "browser-wasm",
-      durationMs: Math.round(performance.now() - started),
-      challengeSource,
+      checks: [],
+      error: error instanceof Error ? error.message : "Verification failed.",
     };
   }
 }

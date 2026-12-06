@@ -22,6 +22,7 @@ export interface DoctorReport {
 }
 
 const INSTANCE_VCPUS: Record<string, number> = {
+  "c8a.4xlarge": 16,
   "c6i.xlarge": 4,
   "c6i.2xlarge": 8,
   "c6i.4xlarge": 16,
@@ -150,7 +151,7 @@ export async function runDoctor(options: {
     }
   }
 
-  // 5. AWS EC2 vCPU quota check (Standard On-Demand instances, L-1216C47A)
+  // 5. AWS EC2 vCPU quota check (Standard Spot instances, L-34B43A08)
   if (auth.aws?.ok) {
     const neededVcpus = INSTANCE_VCPUS[cfg.aws.instanceType] ?? 8;
     const quota = runCapture(
@@ -161,7 +162,7 @@ export async function runDoctor(options: {
         "--service-code",
         "ec2",
         "--quota-code",
-        "L-1216C47A",
+        "L-34B43A08",
         "--query",
         "Quota.Value",
         "--output",
@@ -175,9 +176,9 @@ export async function runDoctor(options: {
         checks.push({
           id: "aws:vcpu-quota",
           status: "blocker",
-          summary: `AWS On-Demand Standard vCPU quota in ${auth.aws.region} is ${value}, but ${cfg.aws.instanceType} needs ${neededVcpus} vCPUs.`,
+          summary: `AWS Spot Standard vCPU quota in ${auth.aws.region} is ${value}, but ${cfg.aws.instanceType} needs ${neededVcpus} vCPUs.`,
           remediation: [
-            `Request a quota increase for EC2 L-1216C47A in ${auth.aws.region} (at least ${neededVcpus} vCPUs),`,
+            `Request a quota increase for EC2 L-34B43A08 in ${auth.aws.region} (at least ${neededVcpus} vCPUs),`,
             "or try another region with sufficient quota.",
           ],
         });
@@ -185,7 +186,7 @@ export async function runDoctor(options: {
         checks.push({
           id: "aws:vcpu-quota",
           status: "pass",
-          summary: `AWS On-Demand Standard vCPU quota is ${value} (>= ${neededVcpus} for ${cfg.aws.instanceType})`,
+          summary: `AWS Spot Standard vCPU quota is ${value} (>= ${neededVcpus} for ${cfg.aws.instanceType})`,
         });
       }
     } else {
@@ -208,7 +209,6 @@ export async function runDoctor(options: {
           summary: proof.errors[0] ?? "Proof release not ready",
           remediation: [
             "Run 'pnpm nf proof fetch' (if trust.proofRelease.url is configured),",
-            "or build locally with 'pnpm nf proof build' (or 'pnpm nf proof build --docker').",
           ],
         },
   );

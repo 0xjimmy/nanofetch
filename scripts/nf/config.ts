@@ -3,7 +3,6 @@ import { resolve } from "node:path";
 import { findRepoRoot } from "./exec.ts";
 
 export type DeploymentTier = "sandbox" | "prover-only" | "hosted";
-export type ProofReleaseSource = "auto" | "prebuilt" | "local" | "build";
 export type PaymentPresetId = "base-sepolia-usdc" | "base-mainnet-usdc" | "custom";
 
 export interface CustomPaymentAssetConfig {
@@ -37,16 +36,14 @@ export interface NanoFetchConfig {
       date: string;
       sha256: string;
       additionalTrustedHashes?: string[];
+      windows: Record<string,{activeFromMs:number;retireAtMs:number;distrustFromMs:number}>;
     };
     measurementsPath: string;
     proofRelease: {
-      source: ProofReleaseSource;
-      version?: string;
       url?: string;
-      sha256?: string;
       localDir?: string;
-      observationVkSha256: string;
-      chainVkSha256: string;
+      vkSha256: string;
+      manifestSha256: string;
     };
   };
   aws: {
@@ -96,8 +93,7 @@ export interface NanoFetchConfig {
     };
     contracts?: {
       chainId?: number;
-      verifierAddress?: string;
-      selectors?: string[];
+      consumerAddress?: string;
     };
   };
 }
@@ -115,7 +111,6 @@ const COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 const AWS_REGION_RE = /^[a-z]{2}(-[a-z]+)+-\d+$/;
 const USD_PRICE_RE = /^\d+(?:\.\d{1,6})?$/;
 const EVM_ADDR_RE = /^0x[0-9a-fA-F]{40}$/;
-const SELECTOR_RE = /^0x[0-9a-fA-F]{8}$/;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -271,9 +266,21 @@ export function validateConfig(raw: unknown): ConfigValidationResult {
     if (!isRecord(raw.trust.ca)) {
       errors.push("trust.ca: must be an object");
     } else {
-      checkAllowedKeys(raw.trust.ca, ["date", "sha256", "additionalTrustedHashes"], "trust.ca", errors);
+      checkAllowedKeys(raw.trust.ca, ["date", "sha256", "additionalTrustedHashes", "windows"], "trust.ca", errors);
       requireString(raw.trust.ca, "date", "trust.ca", errors, { pattern: DATE_RE });
       requireString(raw.trust.ca, "sha256", "trust.ca", errors, { pattern: HEX64_RE });
+      const windows = raw.trust.ca.windows;
+      if (!isRecord(windows)) errors.push("Set trust.ca.windows for every accepted CA.");
+      else {
+        const hashes = [raw.trust.ca.sha256, ...(Array.isArray(raw.trust.ca.additionalTrustedHashes) ? raw.trust.ca.additionalTrustedHashes : [])];
+        for (const hash of hashes) {
+          if (typeof hash !== "string" || !Object.hasOwn(windows, hash)) errors.push("Missing CA acceptance interval.");
+        }
+        for (const [hash,w] of Object.entries(windows)) {
+          if (!HEX64_RE.test(hash) || !isRecord(w) || !["activeFromMs","retireAtMs","distrustFromMs"].every(k =>
+            typeof w[k] === "number" && Number.isSafeInteger(w[k]) && w[k]>=0)) errors.push("Invalid CA acceptance interval.");
+        }
+      }
       if (raw.trust.ca.additionalTrustedHashes !== undefined) {
         if (!Array.isArray(raw.trust.ca.additionalTrustedHashes)) {
           errors.push("trust.ca.additionalTrustedHashes: must be an array");
@@ -293,20 +300,15 @@ export function validateConfig(raw: unknown): ConfigValidationResult {
       const pr = raw.trust.proofRelease;
       checkAllowedKeys(
         pr,
-        ["source", "version", "url", "sha256", "localDir", "observationVkSha256", "chainVkSha256"],
+        ["url", "localDir", "vkSha256", "manifestSha256"],
         "trust.proofRelease",
         errors,
       );
-      if (pr.source !== "auto" && pr.source !== "prebuilt" && pr.source !== "local" && pr.source !== "build") {
-        errors.push("trust.proofRelease.source: must be 'auto', 'prebuilt', 'local', or 'build'");
-      }
-      optionalString(pr, "version", "trust.proofRelease", errors, { pattern: /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/ });
       optionalString(pr, "url", "trust.proofRelease", errors);
-      optionalString(pr, "sha256", "trust.proofRelease", errors, { pattern: /^(|[0-9a-f]{64})$/ });
-      if (pr.url && !pr.sha256) errors.push("trust.proofRelease.sha256 is required for remote archives");
+
       optionalString(pr, "localDir", "trust.proofRelease", errors);
-      requireString(pr, "observationVkSha256", "trust.proofRelease", errors, { pattern: HEX64_RE });
-      requireString(pr, "chainVkSha256", "trust.proofRelease", errors, { pattern: HEX64_RE });
+      requireString(pr, "vkSha256", "trust.proofRelease", errors, { allowEmpty: true, pattern: /^(|[0-9a-f]{64})$/ });
+      requireString(pr, "manifestSha256", "trust.proofRelease", errors, { allowEmpty: true, pattern: /^(|[0-9a-f]{64})$/ });
     }
   }
 
@@ -460,25 +462,15 @@ export function validateConfig(raw: unknown): ConfigValidationResult {
       if (!isRecord(gw.contracts)) {
         errors.push("gateway.contracts: must be an object");
       } else {
-        checkAllowedKeys(gw.contracts, ["chainId", "verifierAddress", "selectors"], "gateway.contracts", errors);
+        checkAllowedKeys(gw.contracts, ["chainId", "consumerAddress"], "gateway.contracts", errors);
         if (gw.contracts.chainId !== undefined) {
           requireInt(gw.contracts, "chainId", "gateway.contracts", errors, { min: 1 });
         }
-        const addr = optionalString(gw.contracts, "verifierAddress", "gateway.contracts", errors);
+        const addr = optionalString(gw.contracts, "consumerAddress", "gateway.contracts", errors);
         if (addr && !EVM_ADDR_RE.test(addr)) {
-          errors.push("gateway.contracts.verifierAddress: must be empty or a 0x-prefixed 40-hex EVM address");
+          errors.push("gateway.contracts.consumerAddress: must be empty or a 0x-prefixed 40-hex EVM address");
         }
-        if (gw.contracts.selectors !== undefined) {
-          if (!Array.isArray(gw.contracts.selectors)) {
-            errors.push("gateway.contracts.selectors: must be an array");
-          } else {
-            for (const [idx, sel] of gw.contracts.selectors.entries()) {
-              if (typeof sel !== "string" || !SELECTOR_RE.test(sel)) {
-                errors.push(`gateway.contracts.selectors[${idx}]: must match ^0x[0-9a-fA-F]{8}$`);
-              }
-            }
-          }
-        }
+
       }
     }
   }

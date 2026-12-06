@@ -15,7 +15,7 @@ import { sha256Hex } from "../src/protocol/index.ts";
 import { ZK_EVIDENCE } from "../src/prover/index.ts";
 import type { ProverHealth } from "../src/types.ts";
 import { MemoryStore } from "../src/store/index.ts";
-import { testProofs, zkFixture } from "./bb-fixture.ts";
+import { testProofs, zkFixture } from "./proof-fixture.ts";
 
 function storageFor(db: DatabaseSync) {
   let alarm: number | null = null;

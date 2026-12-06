@@ -13,7 +13,6 @@ import { Card, CardContent, CardFooter, CardHeader, CardTitle } from "./ui/card.
 const stages: ReadonlyArray<{ name: JobStepName; label: string }> = [
   { name: "auth_checked", label: "Authorize request" },
   { name: "fleet_ready", label: "Wait for Nitro" },
-  { name: "cache_checked", label: "Look up cached proofs" },
   { name: "prover_dispatched", label: "Wait for EC2 proof" },
   { name: "nitro_fetched", label: "Fetch and attest" },
   { name: "proof_generated", label: "Generate ZK proof" },

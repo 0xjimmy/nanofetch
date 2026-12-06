@@ -66,19 +66,17 @@ sequenceDiagram
     E->>N: Observation digest and fresh nonce
     N-->>E: Signed digest, measurements and end time
     E-->>P: Canonical payload and Nitro document
-    P->>P: Prove the observation and uncached certificate links
-    P-->>C: Barretenberg proofs and Nitro evidence
+    P->>P: Prove the Nitro observation
+    P-->>C: Public payload, chain bounds and proof
 ```
 
 ### Fetch and attest
 
 Only the measured fetch path can request an observation document. It validates the policy and hashes the exact CA bytes. It uses the first signed time to validate the server certificate. It sends the serialized request once. It requires a bounded, uncompressed HTTP 200 response and explicit HTTP/1.1 framing. It rejects duplicate JSON keys, missing fields, invalid types and output overflow. The final document binds `SHA256("nanofetch:observe:v2" || canonicalPayload)` after extraction. The signed NSM timestamp supplies `observedAtMs`.
 
-### 3. Verify the result
+### Verify the result
 
-The verifier checks the COSE ES384 signature and X.509 chain against its built-in AWS Root-G1. It requires nonzero PCR0, PCR1 and PCR2 that match trusted release measurements. It recomputes the payload digest and verifies the policy, request, CA digest, challenge and output encoding. All three raw evidence fields are mandatory. [Wire format and verification commands](../packages/tee/README.md)
-
-The parent serves only `zk-nitro-v2` and requires a nonzero challenge. It proves the signed observation and each uncached certificate link. The native verifier checks all proofs against pinned verification keys and applies the Nitro checks. The parent returns HTTP 503 until a proof release is installed. [Proof format and verification limits](nitro-proof.md)
+The circuit checks the signed message, Root-G1 certificate chain, PCR values, policy inputs and payload digest. A consumer reconstructs the statement from its trusted inputs. It verifies one proof and applies its clock and challenge rules. [Observation proof](nitro-proof.md)
 
 ### CA publication and rotation
 
@@ -95,9 +93,9 @@ The consumer selects the allowed CA digest and trust interval for the entire req
 
 The Go parent and enclave run on one EC2 host behind an AWS VPC-attached streaming Lambda proxy (`NitroProverProxy`) with zero public EC2 inbound ports. The Cloudflare gateway serves the policy catalog, fresh observations, archived proofs, and the web app from one origin. The Playground (`/demo`) can verify evidence in the browser. The Admin Panel (`/admin`) requires Auth.js email or passkey sign-in. The native verifier runs independently of the proof host as the `NitroProofVerifier` Lambda or a standalone container. Callers can also reach an operator directly. [Self-Hosting Guide](self-hosting.md) · [Gateway setup](../packages/service/README.md)
 
-### Cache and archive
+### Archive
 
-The gateway sends known chain-state digests to the proof host. It restores any omitted link proofs from R2 using the D1 index, then verifies the complete proof. It archives the payload, Nitro document, and all proof bytes. An archive consumer can verify the result without contacting the proof host.
+The gateway stores the verified public envelope in R2 and indexes it in D1. Archive reads select the active format.
 
 ### Per-request payments
 
@@ -109,22 +107,6 @@ When fleet control is enabled, the gateway queues authorized proof requests in a
 
 The gateway stops the host after five minutes with no queued or active proofs. The operator can change the idle timeout. Archive reads and verification do not start the host. Stopping the EC2 parent saves on-demand compute charges. Storage can still incur charges. [EC2 billing by instance state](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-instance-lifecycle.html)
 
-### Deployment templates
+### Deployment
 
-The current template uses AWS with Cloudflare. It supports one on-demand Nitro host. The AWS-only template and multi-host fleet scaling are planned.
-
-| Function | AWS only (planned) | AWS with Cloudflare |
-| --- | --- | --- |
-| Gateway and payment adapters | API Gateway and Lambda | Workers |
-| Job and purchase records | DynamoDB conditional writes | D1 |
-| Cache and archive | DynamoDB cache and index, S3 proof objects | R2 proof bytes and D1 index |
-| Fleet control | AWS controller scoped to the prover fleet | Optional Worker queue with one tag-scoped AWS host controller |
-| Proof generation | Barretenberg on the Nitro parent | Barretenberg on the Nitro parent |
-
-## First-release acceptance criteria
-
-Use the fixed policy examples, exact request bytes and signed payload to test the Go implementation. Cover live HTTPS, a real Nitro restart, a separately built release pin, CA changes and archive verification. Each demo must remove its AWS stage. [Hardware acceptance plan](signed-observation-plan.md)
-
-## Planned codebase
-
-The policy package contains the feed definitions and the CA tool. The TEE package contains the Go policy validator, enclave, parent, verifier, and SST demo stack. The circuit package contains the host-side proof tools. The product roadmap also includes an SDK, on-chain observation verification, and a hosted gateway. [Implementation plan](implementation-plan.md)
+The parent runs on a persistent EBS-backed Spot instance in an offered availability zone. The default is c8a.4xlarge in us-east-1. Two cores and 512 MiB belong to the enclave. The worker has a Go concurrency limit of 14. The direct prover and hosted gateway use the same release manifest.

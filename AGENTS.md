@@ -1,6 +1,6 @@
 # NanoFetch Agent Instructions
 
-This repository is a pnpm + Go + Noir + SST v4 monorepo for **NanoFetch**, a verifiable HTTPS oracle powered by AWS Nitro Enclaves, Barretenberg 6.0.0 UltraHonk ZK proofs, and a Cloudflare Workers gateway with an integrated Demo Console (`/`) and Admin Panel (`/admin`).
+NanoFetch uses Go for the measured enclave, EC2 parent and gnark circuit. The Solidity, Rust and browser consumers check one observation proof. The Cloudflare gateway serves the Demo Console and Admin Panel.
 
 ## Canonical Entry Points
 - Declarative variant & infrastructure config: [`nanofetch.config.json`](nanofetch.config.json) (schema: [`nanofetch.config.schema.json`](nanofetch.config.schema.json))
@@ -12,7 +12,7 @@ This repository is a pnpm + Go + Noir + SST v4 monorepo for **NanoFetch**, a ver
 - Autonomous agent deployment runbook: [`docs/self-hosting-agent.md`](docs/self-hosting-agent.md)
 
 ## Required Verification Commands
-Before completing code or config changes, run:
+Install the local hook with `pnpm hooks:install`. It runs `pnpm check:local` on the staged files before each commit. The command runs these checks:
 ```bash
 pnpm check                 # All package tests, builds, scripts typecheck/tests, and variant sync --check
 pnpm check:infra           # Root SST v4 TypeScript check (requires prior 'pnpm sst:install')

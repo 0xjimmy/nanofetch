@@ -5,7 +5,6 @@ import { createVerifierLambda } from "./handler.ts";
 import type { VerifyRunnerInput } from "./handler.ts";
 
 const obsPin = "a".repeat(64);
-const chainPin = "b".repeat(64);
 const caHash = "c".repeat(64);
 const challenge = "d".repeat(64);
 
@@ -15,9 +14,9 @@ describe("native verifier AWS Lambda handler", () => {
       token: "verifier-secret",
       proofDir: "/var/task/proof",
       measurementsPath: "/var/task/measurements.json",
-      obsVkSha256: obsPin,
-      chainVkSha256: chainPin,
+      vkSha256: obsPin,
       trustedCaHashes: [caHash],
+      caWindows:{[caHash]:{activeFromMs:1,retireAtMs:0,distrustFromMs:0}},
       checkBinary: async () => true,
     });
 
@@ -39,9 +38,9 @@ describe("native verifier AWS Lambda handler", () => {
       token: "verifier-secret",
       proofDir: "/var/task/proof",
       measurementsPath: "/var/task/measurements.json",
-      obsVkSha256: obsPin,
-      chainVkSha256: chainPin,
+      vkSha256: obsPin,
       trustedCaHashes: [caHash],
+      caWindows:{[caHash]:{activeFromMs:1,retireAtMs:0,distrustFromMs:0}},
       checkBinary: async () => true,
       runner: async (input) => {
         captured = input;
@@ -67,6 +66,6 @@ describe("native verifier AWS Lambda handler", () => {
     assert.equal(JSON.parse(ok.body).verified, true);
     assert.equal(captured?.historical, true);
     assert.equal(captured?.caHash, caHash);
-    assert.equal(captured?.obsVkSha256, obsPin);
+    assert.equal(captured?.vkSha256, obsPin);
   });
 });

@@ -25,14 +25,14 @@ const stages = [
   },
   {
     step: "03",
-    name: "UltraHonk ZK",
-    detail: "Barretenberg proves the enclave signature, CA chain, and extracted values in zero knowledge.",
+    name: "Groth16 ZK",
+    detail: "gnark proves the Nitro signature, Root-G1 chain, and extracted values in one proof.",
     Icon: LockIcon,
   },
   {
     step: "04",
     name: "Client verification",
-    detail: "Verify the attestation and ZK proof directly in your browser or settle on-chain.",
+    detail: "Verify the proof in your browser against one verification key, or on EVM / Solana.",
     Icon: ShieldCheckIcon,
   },
 ] as const;
@@ -41,7 +41,7 @@ const specimen = {
   feed: "hyperliquid-perp-btc-mark",
   endpoint: "POST https://api.hyperliquid.xyz/info",
   extract: "$.ctx.markPx -> u128 (scale 8)",
-  proof: "zk-nitro-v2 · Barretenberg UltraHonk",
+  proof: "zk-nitro-v3 · gnark Groth16",
   access: "API key · x402 · MPP",
 };
 
@@ -72,7 +72,7 @@ export function HomePage({ onOpenSample }: { onOpenSample: (signal: AbortSignal)
         </h1>
 
         <p className="relative max-w-[52ch] text-base leading-relaxed text-balance text-muted-foreground sm:text-lg">
-          NanoFetch fetches live HTTPS endpoints inside AWS Nitro Enclaves, binds the response to a Barretenberg UltraHonk proof, and verifies every claim locally with zero trust in the gateway.
+          NanoFetch fetches live HTTPS endpoints inside AWS Nitro Enclaves, proves the observation with one gnark Groth16 proof, and lets clients verify locally with one pinned verification key.
         </p>
 
         <div className="relative mt-2 flex flex-wrap items-center justify-center gap-3">
@@ -108,7 +108,7 @@ export function HomePage({ onOpenSample }: { onOpenSample: (signal: AbortSignal)
               <div className="grid gap-2">
                 <p className="font-display text-3xl tracking-tight sm:text-4xl">BTC · Perpetual Mark</p>
                 <p className="text-sm leading-relaxed opacity-75">
-                  Instead of trusting an oracle operator, clients verify a Nitro COSE attestation, X.509 root pin, and Barretenberg UltraHonk proof over the exact extracted JSON fields.
+                  Instead of trusting an oracle operator, clients verify a single Groth16 proof covering the Nitro attestation, AWS Root-G1 chain, and extracted JSON fields.
                 </p>
               </div>
               <dl className="grid gap-2.5 rounded-2xl border border-current/10 bg-current/[0.04] p-4 font-mono text-xs">
