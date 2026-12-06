@@ -31,6 +31,7 @@ export interface SelectedObservation {
   requestHash: string;
   evidenceKind: typeof ZK_EVIDENCE;
   source?: "bundled" | "custom" | "inline";
+  customCaHash?: string;
 }
 
 type PaymentBuyer = PaymentQuote & {
@@ -170,7 +171,9 @@ export async function proveObservation(
         || (selected.request.expectedCaHash !== undefined && header.caBundleHash !== selected.request.expectedCaHash)) {
         throw new Error("The payload commitments do not match the request.");
       }
-      const observedAtMs = await verifyObservationEvidence(evidence, selected.policy, decoded, deps, false, signal);
+      const observedAtMs = await verifyObservationEvidence(
+        evidence, selected.policy, decoded, deps, false, signal, selected.customCaHash,
+      );
       verificationMs += Math.round(performance.now() - verificationStarted);
       timing(job, "enclave_observed", verificationMs);
       await save(job);

@@ -122,6 +122,7 @@ export interface ProverObserveRequest {
   expectedPolicyHash?: string;
   evidenceKind?: string;
   caDate?: string;
+  caPem?: string;
   expectedCaHash?: string;
   challenge?: string;
   [key: string]: unknown;
@@ -355,6 +356,7 @@ export interface ObserveGatewayRequest {
   expectedPolicyHash?: string;
   evidenceKind?: string;
   caDate?: string;
+  caPem?: string;
   expectedCaHash?: string;
   challenge?: string;
 }

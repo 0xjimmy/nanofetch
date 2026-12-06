@@ -67,5 +67,16 @@ describe("native verifier AWS Lambda handler", () => {
     assert.equal(captured?.historical, true);
     assert.equal(captured?.caHash, caHash);
     assert.equal(captured?.vkSha256, obsPin);
+
+    const customCaHash = "e".repeat(64);
+    const customOk = await fn({
+      rawPath: "/verify",
+      requestContext: { http: { method: "POST" } },
+      headers: { Authorization: "Bearer verifier-secret" },
+      body: JSON.stringify({ policy: { name: "x" }, evidence: { ok: 1 }, caHash: customCaHash, challenge, customCa: true }),
+    });
+    assert.equal(customOk.statusCode, 200);
+    assert.equal(captured?.caHash, customCaHash);
+    assert.deepEqual(captured?.caWindow, { activeFromMs: 0, retireAtMs: 0, distrustFromMs: 0 });
   });
 });

@@ -11,6 +11,7 @@ export const VARIANT_CONFIG = {
     themeColor: "#ffffff",
   },
   defaultFeed: "hyperliquid-perp-btc-mark",
+  caDate: "2026-12-03",
   caWindows: {
   "e356a5219f234da64b8589947e3a6f1ed9fc0906358c8d354d804bf3c0ff2f12": {
     "activeFromMs": 1796256000000,

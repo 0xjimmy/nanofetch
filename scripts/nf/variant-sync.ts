@@ -78,6 +78,7 @@ export const VARIANT_CONFIG = {
     themeColor: ${JSON.stringify(cfg.variant.themeColor ?? "#ffffff")},
   },
   defaultFeed: ${JSON.stringify(cfg.feeds.defaultFeed ?? "")},
+  caDate: ${JSON.stringify(cfg.trust.ca.date)},
   caWindows: ${JSON.stringify(cfg.trust.ca.windows,null,2)} as Record<string,{activeFromMs:number;retireAtMs:number;distrustFromMs:number}>,
   trustedCaHashes: ${JSON.stringify(trustedCaHashes, null, 4).replace(/\n/g, "\n  ")} as readonly string[],
   proofRelease: {

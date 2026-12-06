@@ -52,13 +52,28 @@ export async function resolvePolicy(
   throw new Error("Specify one feed or one inline policy.");
 }
 
+const PEM_CERT_RE = /-----BEGIN CERTIFICATE-----[\r\n]+[\s\S]+?-----END CERTIFICATE-----/g;
+const MAX_CUSTOM_CA_PEM_BYTES = 384 * 1024;
+
+function validateCustomCaPem(pem: string): void {
+  if (new TextEncoder().encode(pem).byteLength > MAX_CUSTOM_CA_PEM_BYTES) {
+    throw new Error("caPem exceeds the 384 KiB size limit.");
+  }
+  const beginCount = (pem.match(/-----BEGIN [^-]+-----/g) ?? []).length;
+  const endCount = (pem.match(/-----END [^-]+-----/g) ?? []).length;
+  const blocks = pem.match(PEM_CERT_RE) ?? [];
+  if (blocks.length === 0 || blocks.length !== beginCount || beginCount !== endCount) {
+    throw new Error("caPem must contain one or more valid PEM CERTIFICATE blocks.");
+  }
+}
+
 async function parseObserve(
   value: unknown,
   deps: GatewayDependencies,
   allowInline: boolean,
 ): Promise<SelectedObservation> {
   if (!isObject(value)) throw new Error("The request must be a JSON object.");
-  if (Object.keys(value).some(key=>!["feed","policy","challenge","expectedPolicyHash","expectedCaHash","caDate","evidenceKind"].includes(key))) throw new Error("Unknown observation request field.");
+  if (Object.keys(value).some(key=>!["feed","policy","challenge","expectedPolicyHash","expectedCaHash","caDate","caPem","evidenceKind"].includes(key))) throw new Error("Unknown observation request field.");
   const requestedKind = value["evidenceKind"];
   if (requestedKind !== undefined && requestedKind !== ZK_EVIDENCE) {
     throw new Error("Observations require a ZK proof.");
@@ -74,12 +89,33 @@ async function parseObserve(
     parsed[key] = field;
   }
   const caDate = value["caDate"];
+  const caPem = value["caPem"];
+  if (caDate !== undefined && caPem !== undefined) {
+    throw new Error("Specify either caDate or caPem, not both.");
+  }
   if (caDate !== undefined) {
     if (typeof caDate !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(caDate) ||
       Number.isNaN(Date.parse(caDate)) || new Date(caDate).toISOString().slice(0, 10) !== caDate) {
       throw new Error("caDate must be a valid date in YYYY-MM-DD format.");
     }
     parsed.caDate = caDate;
+  }
+  let customCaHash: string | undefined;
+  if (caPem !== undefined) {
+    if (typeof caPem !== "string" || !caPem.trim()) {
+      throw new Error("caPem must be a non-empty PEM string.");
+    }
+    validateCustomCaPem(caPem);
+    const pemHash = await sha256Hex(caPem);
+    if (parsed.expectedCaHash !== undefined && parsed.expectedCaHash !== pemHash) {
+      throw new Error("expectedCaHash does not match the uploaded caPem digest.");
+    }
+    parsed.caPem = caPem;
+    parsed.expectedCaHash = pemHash;
+    const trustedCaHashes = deps.nitroTrust?.trustedCaHashes ?? VARIANT_CONFIG.trustedCaHashes;
+    if (!trustedCaHashes.includes(pemHash)) {
+      customCaHash = pemHash;
+    }
   }
   if (parsed.challenge === undefined) {
     parsed.challenge = deps.defaultChallenge ?? generateFreshChallenge();
@@ -92,7 +128,7 @@ async function parseObserve(
   parsed.policy = resolved.policy;
   // Make the prover reject any policy drift before it starts the observation.
   parsed.expectedPolicyHash = resolved.policyHash;
-  return { ...resolved, request: parsed, evidenceKind: ZK_EVIDENCE };
+  return { ...resolved, request: parsed, evidenceKind: ZK_EVIDENCE, ...(customCaHash ? { customCaHash } : {}) };
 }
 
 function generateFreshChallenge(): string {
@@ -118,11 +154,17 @@ export async function verifyObservationEvidence(
   deps: GatewayDependencies,
   historical = false,
   signal?: AbortSignal,
+  customCaHash?: string,
 ): Promise<number> {
   const trustedCaHashes = deps.nitroTrust?.trustedCaHashes ?? VARIANT_CONFIG.trustedCaHashes;
-  if (!trustedCaHashes.includes(decoded.header.caBundleHash)) throw new Error("Untrusted HTTPS CA.");
+  const usingCustomCa = customCaHash !== undefined && decoded.header.caBundleHash === customCaHash;
+  if (!usingCustomCa && !trustedCaHashes.includes(decoded.header.caBundleHash)) {
+    throw new Error("Untrusted HTTPS CA.");
+  }
   const verified = publicFields(envelope);
-  checkCaWindow(decoded.header.caBundleHash,decoded.header.startedAtMs,verified.timestampMs,historical ? undefined : (deps.nowMs ?? Date.now)());
+  if (!usingCustomCa) {
+    checkCaWindow(decoded.header.caBundleHash,decoded.header.startedAtMs,verified.timestampMs,historical ? undefined : (deps.nowMs ?? Date.now)());
+  }
   checkObservationTime(policy, decoded.header, verified.timestampMs);
   if (!historical) {
     checkLiveFreshness(policy, decoded.header, verified, {
@@ -134,6 +176,7 @@ export async function verifyObservationEvidence(
   await deps.proofs.verify({
     evidence: envelope, policy, caHash: decoded.header.caBundleHash,
     challenge: decoded.header.challenge, historical,
+    ...(usingCustomCa ? { customCa: true } : {}),
   }, signal);
   return verified.timestampMs;
 }

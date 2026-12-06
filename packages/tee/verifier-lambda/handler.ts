@@ -205,16 +205,21 @@ export function createVerifierLambda(config: {
     const caHash = typeof parsed["caHash"] === "string" ? parsed["caHash"].trim() : "";
     const challenge = typeof parsed["challenge"] === "string" ? parsed["challenge"].trim() : "";
     const historical = parsed["historical"] === true;
+    const customCa = parsed["customCa"] === true;
     const policy = parsed["policy"];
     const evidence = parsed["evidence"];
 
     if (!policy || typeof policy !== "object" || !evidence || typeof evidence !== "object") {
       return jsonResponse(422, { ok: false, error: "missing policy or evidence" });
     }
-    const caWindow = config.caWindows[caHash];
-    if (!HEX_32.test(caHash) || !trustedCa.has(caHash) || !caWindow) {
+    if (!HEX_32.test(caHash)) {
       return jsonResponse(422, { ok: false, error: "untrusted CA hash" });
     }
+    const pinnedWindow = config.caWindows[caHash];
+    if (!customCa && (!trustedCa.has(caHash) || !pinnedWindow)) {
+      return jsonResponse(422, { ok: false, error: "untrusted CA hash" });
+    }
+    const caWindow = pinnedWindow ?? { activeFromMs: 0, retireAtMs: 0, distrustFromMs: 0 };
     if (!HEX_32.test(challenge) || challenge === "0".repeat(64)) {
       return jsonResponse(422, { ok: false, error: "nonzero challenge required" });
     }
