@@ -56,7 +56,7 @@ An AMD `c8a.4xlarge` Spot host in `us-east-1c` ran the approved enclave with two
 | Parent proof delivery, including its verification | 6.622 s | 6.780 s |
 | Request through independent verification on the host | 6.988 s | 7.242 s |
 
-The run excluded the first ten requests and all circuit build work from the warm interval. The first request took 7.276 s for proof delivery during a separate circuit build. The development worker took 190.66 s to compile and set up a disposable key. Peak worker RSS including setup was 17,138,532 KiB. The 100-request proof p95 met the seven-second ceiling. These results use a disposable key. The production cold-start measurement requires the published parameters. [Per-request timings](measurements/ec2-2026-12-06.csv)
+The run excluded the first ten requests and all circuit build work from the warm interval. The first request took 7.276 s for proof delivery during a separate circuit build. The development worker took 190.66 s to compile and set up a disposable key. Peak worker RSS including setup was 17,138,532 KiB. The 100-request proof p95 met the seven-second ceiling. These results use a disposable key. The production cold-start measurement requires the published parameters.
 
 The following tests used the same Hyperliquid mark-price proof. The native verifier also ran in a clean Linux container with networking disabled. Its inputs were the envelope, policy, expected challenge, trust pins and clock. It rejected a changed proof.
 
