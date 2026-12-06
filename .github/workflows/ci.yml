@@ -47,3 +47,19 @@ jobs:
 
       - name: Run local sandbox end-to-end smoke test
         run: pnpm nf sandbox --smoke-test
+
+  proof:
+    name: Prove and verify the hardware fixtures
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: packages/circuits/go.mod
+          cache-dependency-path: packages/circuits/go.sum
+      - name: Run the circuit with disposable parameters
+        working-directory: packages/circuits
+        env:
+          GOMEMLIMIT: 9GiB
+        run: go test -v -timeout 115m -tags qualification ./proof

@@ -1,0 +1,97 @@
+// Package release authenticates circuit artifacts before gnark reads them.
+package release
+
+import (
+	"crypto/sha256"
+	"fmt"
+	"github.com/0xjimmy/nanofetch/packages/circuits/statement"
+	"github.com/0xjimmy/nanofetch/packages/tee/protocol"
+	g16 "github.com/consensys/gnark/backend/groth16/bn254"
+	"github.com/consensys/gnark/constraint"
+	cs "github.com/consensys/gnark/constraint/bn254"
+	"io"
+	"os"
+	"path/filepath"
+)
+
+type Manifest struct {
+	Profile      string            `json:"profileId"`
+	Encoding     string            `json:"proofEncoding"`
+	Gnark        string            `json:"gnark"`
+	Crypto       string            `json:"gnarkCrypto"`
+	Go           string            `json:"go"`
+	PublicInputs []string          `json:"publicInputs"`
+	Commitments  int               `json:"commitments"`
+	Files        map[string]string `json:"sha256"`
+}
+
+func ReadManifest(dir, pin string) (Manifest, error) {
+	var m Manifest
+	b, err := protocol.ReadFileBounded(filepath.Join(dir, "manifest.json"), 65536)
+	if err != nil {
+		return m, err
+	}
+	if fmt.Sprintf("%x", sha256.Sum256(b)) != pin {
+		return m, fmt.Errorf("manifest digest mismatch")
+	}
+	if _, err = protocol.DecodeObject(b, &m); err != nil {
+		return m, err
+	}
+	if m.Profile != statement.Profile || m.Encoding != "gnark-bn254-compressed" || m.Gnark != "v0.16.5" || m.Crypto != "v0.22.1-0.20261109214502-1b28c4e97311" || m.Go == "" || len(m.PublicInputs) != 2 || m.PublicInputs[0] != "statementHashHi" || m.PublicInputs[1] != "statementHashLo" || m.Commitments != 1 {
+		return m, fmt.Errorf("unsupported proof manifest")
+	}
+	for _, name := range []string{"observation.r1cs", "observation.pk", "observation.vk", "Verifier.sol", "verify.wasm", "consumer.so", "ceremony.json", "nitro-proof"} {
+		if _, err := protocol.ParseHex32(m.Files[name], name); err != nil {
+			return m, err
+		}
+	}
+	return m, nil
+}
+func readPinned(dir, name, pin string, obj io.ReaderFrom) error {
+	f, err := os.Open(filepath.Join(dir, name))
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	h := sha256.New()
+	size, err := io.Copy(h, f)
+	if err != nil {
+		return err
+	}
+	if fmt.Sprintf("%x", h.Sum(nil)) != pin {
+		return fmt.Errorf("%s digest mismatch", name)
+	}
+	if _, err = f.Seek(0, 0); err != nil {
+		return err
+	}
+	n, err := obj.ReadFrom(f)
+	if err != nil {
+		return err
+	}
+	if n != size {
+		return fmt.Errorf("trailing data in %s", name)
+	}
+	return nil
+}
+func LoadProver(dir, pin string) (*cs.R1CS, *g16.ProvingKey, error) {
+	m, err := ReadManifest(dir, pin)
+	if err != nil {
+		return nil, nil, err
+	}
+	var system cs.R1CS
+	var pk g16.ProvingKey
+	if err := readPinned(dir, "observation.r1cs", m.Files["observation.r1cs"], &system); err != nil {
+		return nil, nil, err
+	}
+	commitments, ok := system.GetCommitments().(constraint.Groth16Commitments)
+	if !ok || len(commitments) != m.Commitments || system.GetNbPublicVariables() != 3 {
+		return nil, nil, fmt.Errorf("unsupported circuit inputs or commitments")
+	}
+	if err := readPinned(dir, "observation.pk", m.Files["observation.pk"], &pk); err != nil {
+		return nil, nil, err
+	}
+	if len(pk.CommitmentKeys) != len(commitments) {
+		return nil, nil, fmt.Errorf("setup commitment count differs")
+	}
+	return &system, &pk, nil
+}

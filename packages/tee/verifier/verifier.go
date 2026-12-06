@@ -64,6 +64,14 @@ func VerifyObservation(opts VerifyOptions) (*VerifiedSummary, error) {
 		return nil, fmt.Errorf("Nitro document does not bind this observation")
 	}
 
+	return CheckPayload(opts, e.CanonicalPayload, att.TimestampMs, att.ValidFrom, att.ValidUntil)
+}
+
+// CheckPayload applies consumer policy after the caller authenticates the payload and bounds.
+func CheckPayload(opts VerifyOptions, canonical []byte, observed uint64, from, until time.Time) (*VerifiedSummary, error) {
+	if t := time.UnixMilli(int64(observed)); observed > math.MaxInt64 || t.Before(from) || t.After(until) {
+		return nil, fmt.Errorf("observation falls outside chain validity")
+	}
 	policy, policyHash, err := protocol.LoadAndHashPolicy(opts.RawPolicyJSON)
 	if err != nil {
 		return nil, err
@@ -72,7 +80,7 @@ func VerifyObservation(opts VerifyOptions) (*VerifiedSummary, error) {
 	if err != nil {
 		return nil, err
 	}
-	h, decoded, err := protocol.DecodeCanonicalPayload(e.CanonicalPayload, policy.Output)
+	h, decoded, err := protocol.DecodeCanonicalPayload(canonical, policy.Output)
 	if err != nil {
 		return nil, err
 	}
@@ -86,7 +94,6 @@ func VerifyObservation(opts VerifyOptions) (*VerifiedSummary, error) {
 		return nil, fmt.Errorf("unexpected verifier challenge")
 	}
 
-	observed := att.TimestampMs
 	if err := protocol.CheckObservationTime(policy, h, observed); err != nil {
 		return nil, err
 	}
@@ -101,7 +108,7 @@ func VerifyObservation(opts VerifyOptions) (*VerifiedSummary, error) {
 			return nil, fmt.Errorf("live checks require a clock and a positive maximum age")
 		}
 		nowTime := time.UnixMilli(int64(now))
-		if nowTime.Before(att.ValidFrom) || nowTime.After(att.ValidUntil) {
+		if nowTime.Before(from) || nowTime.After(until) {
 			return nil, fmt.Errorf("Nitro signing chain is outside its validity interval")
 		}
 		if now < opts.CAActiveFromMs || opts.CARetireAtMs != 0 && now >= opts.CARetireAtMs || opts.CADistrustFromMs != 0 && now >= opts.CADistrustFromMs {
