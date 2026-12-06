@@ -1,7 +1,15 @@
+import { GlassButton } from "@/components/liquid-glass/glass-button";
+import { GlassSelect } from "@/components/liquid-glass/glass-select";
 import { useEffect, useRef, useState } from "react";
 import type { ObservationDetail, ObservationSummary, PolicyCatalogEntry } from "../../../src/types.ts";
 import { errorMessage, getArchive, getArchiveDetail } from "../lib/api.ts";
+import { LoadingStatus, Spinner } from "./Activity.tsx";
+import { RefreshIcon } from "./Icons.tsx";
 import { Badge, formatDate } from "./Shared.tsx";
+import { Alert, AlertDescription } from "./ui/alert.tsx";
+import { Button } from "./ui/button.tsx";
+import { Card, CardContent, CardFooter, CardHeader, CardTitle } from "./ui/card.tsx";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "./ui/table.tsx";
 
 type ArchiveList =
   | { kind: "loading" }
@@ -52,50 +60,93 @@ export function ArchivePanel({ baseUrl, policies, onSelect, selectedId }: {
     }
   }
 
+  const latest = list.kind === "loaded" ? list.rows[0] : undefined;
+
   return (
-    <section className="panel" aria-labelledby="archive-title">
-      <header className="panel-header">
-        <p className="eyebrow">D1 index / R2 evidence</p>
-        <h2 id="archive-title">Archive replay</h2>
-        <p className="muted">Open a saved observation without running the prover.</p>
-      </header>
-      <div className="panel-body flow">
-        <div className="row input-row">
-          <div className="field flow-small">
-            <label htmlFor="archive-feed">Filter by feed</label>
-            <select id="archive-feed" value={feed} onChange={(event) => refresh(event.target.value)}>
-              <option value="">All feeds</option>
-              {policies.map((policy) => <option key={policy.name} value={policy.name}>{policy.name}</option>)}
-            </select>
-          </div>
-          <button className="button" type="button" onClick={() => refresh(feed)} disabled={list.kind === "loading"}>Reload archive</button>
-        </div>
-        {list.kind === "loading" && <p className="muted" role="status">Loading saved observations…</p>}
-        {list.kind === "error" && <p className="inline-error" role="alert">{list.message}</p>}
-        {selection?.kind === "error" && <p className="inline-error" role="alert">{selection.message}</p>}
+    <Card aria-labelledby="archive-title" className="bg-card/85 py-0 backdrop-blur-sm">
+      <CardHeader className="border-b border-border/60 px-5 py-4 sm:px-6">
+        <p className="font-mono text-xs tracking-wide text-muted-foreground uppercase">Saved evidence</p>
+        <CardTitle id="archive-title" className="font-display text-xl tracking-tight">Archive replay</CardTitle>
+      </CardHeader>
+
+      <CardContent className="grid min-w-0 content-start gap-4 px-5 py-5 sm:px-6">
+        <GlassSelect
+          label="Filter by feed"
+          placeholder="All feeds"
+          className="w-full sm:max-w-xs"
+          tempo="quick"
+          value={feed || "__all__"}
+          options={[
+            { value: "__all__", label: "All feeds" },
+            ...policies.map((policy) => ({ value: policy.name, label: policy.name })),
+          ]}
+          onValueChange={(next) => refresh(!next || next === "__all__" ? "" : next)}
+        />
+
+        {list.kind === "loading" && <LoadingStatus>Loading saved observations…</LoadingStatus>}
+        {list.kind === "error" && (
+          <Alert variant="destructive">
+            <AlertDescription>{list.message}</AlertDescription>
+          </Alert>
+        )}
+        {selection?.kind === "error" && (
+          <Alert variant="destructive">
+            <AlertDescription>{selection.message}</AlertDescription>
+          </Alert>
+        )}
+
         {list.kind === "loaded" && (list.rows.length ? (
-          <div className="table-scroll">
-            <table className="archive-table">
-              <thead><tr><th scope="col">Observation</th><th scope="col">Observed at</th><th scope="col">Evidence</th></tr></thead>
-              <tbody>
-                {list.rows.map((row) => (
-                  <tr key={row.observationId} className={selectedId === row.observationId ? "selected" : undefined}>
-                    <th scope="row">
-                      <button className="text-button" type="button" onClick={() => void open(row.observationId)}
-                        aria-current={selectedId === row.observationId ? "true" : undefined}>
-                        {row.feedName ?? "Custom policy"}
-                      </button>
-                      <p className="muted"><code>{row.observationId}</code></p>
-                    </th>
-                    <td>{formatDate(row.observedAtMs)}</td>
-                    <td><Badge>{selection?.kind === "loading" && selection.id === row.observationId ? "Loading…" : row.evidenceKind}</Badge></td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        ) : <p className="muted">No saved observations match this filter.</p>)}
-      </div>
-    </section>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead scope="col">Observation</TableHead>
+                <TableHead scope="col">Observed at</TableHead>
+                <TableHead scope="col">Evidence</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {list.rows.map((row) => (
+                <TableRow key={row.observationId} data-state={selectedId === row.observationId ? "selected" : undefined}>
+                  <TableCell className="font-medium">
+                    <Button
+                      variant="link"
+                      className="h-auto whitespace-normal p-0 text-left font-medium"
+                      type="button"
+                      onClick={() => void open(row.observationId)}
+                      aria-current={selectedId === row.observationId ? "true" : undefined}
+                    >
+                      {row.feedName ?? "Custom policy"}
+                    </Button>
+                    <p className="wrap-anywhere text-xs text-muted-foreground"><code>{row.observationId}</code></p>
+                  </TableCell>
+                  <TableCell className="font-mono text-xs text-muted-foreground">{formatDate(row.observedAtMs)}</TableCell>
+                  <TableCell>
+                    <Badge>{selection?.kind === "loading" && selection.id === row.observationId ? "Loading…" : row.evidenceKind}</Badge>
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        ) : <p className="wrap-anywhere text-sm text-muted-foreground">No saved observations match this filter.</p>)}
+      </CardContent>
+
+      <CardFooter className="flex flex-wrap items-center justify-between gap-3 border-t border-border/60 px-5 py-4 sm:px-6">
+        <GlassButton size="md" material="clear" icon={<RefreshIcon />} type="button" onClick={() => refresh(feed)} disabled={list.kind === "loading"}>
+          Reload archive
+        </GlassButton>
+        {latest && (
+          <GlassButton
+            size="md"
+            material="tinted"
+            className="bg-primary text-primary-foreground"
+            type="button"
+            disabled={selection?.kind === "loading"}
+            onClick={() => void open(latest.observationId)}
+          >
+            {selection?.kind === "loading" && <Spinner />} Open latest
+          </GlassButton>
+        )}
+      </CardFooter>
+    </Card>
   );
 }

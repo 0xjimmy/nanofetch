@@ -1,3 +1,8 @@
+import { GlassButton } from "@/components/liquid-glass/glass-button";
+import { GlassCard } from "@/components/liquid-glass/glass-card";
+import { GlassInput } from "@/components/liquid-glass/glass-input";
+import { GlassSelect } from "@/components/liquid-glass/glass-select";
+import { GlassTabs } from "@/components/liquid-glass/glass-tabs";
 import { useCallback, useEffect, useState } from "react";
 import type { PaymentNetworkPreset, PolicyCatalogEntry } from "../../../src/types.ts";
 import {
@@ -16,7 +21,18 @@ import {
 } from "../lib/admin-api.ts";
 import type { AdminOverview, AuthPublicConfig } from "../lib/admin-api.ts";
 import { errorMessage } from "../lib/api.ts";
+import { LoadingStatus, Spinner } from "./Activity.tsx";
+import { LockIcon, RefreshIcon } from "./Icons.tsx";
 import { Badge, CopyBlock } from "./Shared.tsx";
+import { Alert, AlertDescription } from "./ui/alert.tsx";
+import { Button } from "./ui/button.tsx";
+import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "./ui/card.tsx";
+import { Input } from "./ui/input.tsx";
+import { Label } from "./ui/label.tsx";
+import { Separator } from "./ui/separator.tsx";
+import { Switch } from "./ui/switch.tsx";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "./ui/table.tsx";
+import { Textarea } from "./ui/textarea.tsx";
 
 const DRAFT_POLICY_TEMPLATE = JSON.stringify({
   version: 1,
@@ -48,6 +64,7 @@ export function AdminPanel({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string>();
   const [notice, setNotice] = useState<string>();
+  const [section, setSection] = useState<"settings" | "keys" | "policies">("settings");
 
   // Auth.js Email + Passkey sign-in state
   const [email, setEmail] = useState("");
@@ -202,7 +219,7 @@ export function AdminPanel({
           rpcUrl: rpcUrl.trim(),
         },
       });
-      setNotice("Gateway settings saved. Demo console and API updated live.");
+      setNotice("Gateway settings saved. Playground and API updated live.");
       await load();
       onSettingsChanged();
     } catch (err) {
@@ -273,320 +290,435 @@ export function AdminPanel({
 
   if (loading) {
     return (
-      <section className="panel">
-        <div className="panel-body"><p className="muted" role="status">Checking Auth.js admin session…</p></div>
-      </section>
+      <Card className="bg-card/85 py-6 backdrop-blur-sm">
+        <CardContent><LoadingStatus>Checking admin session…</LoadingStatus></CardContent>
+      </Card>
     );
   }
 
   if (authConfig && !authConfig.enabled) {
     return (
-      <section className="panel">
-        <header className="panel-header">
-          <p className="eyebrow">Admin panel</p>
-          <h2>Admin authentication not configured</h2>
-          <p className="muted">Set <code>ADMIN_EMAILS</code> and the <code>AuthSecret</code> secret to enable Auth.js (Email + Passkey) admin access.</p>
-        </header>
-      </section>
+      <Card className="bg-card/85 py-0 backdrop-blur-sm">
+        <CardHeader className="px-6 py-5">
+          <p className="font-mono text-xs font-medium tracking-wider text-muted-foreground uppercase">Admin panel</p>
+          <CardTitle className="font-display text-2xl">Admin authentication not configured</CardTitle>
+          <CardDescription>
+            Set <code>ADMIN_EMAILS</code> and the <code>AuthSecret</code> secret to enable Auth.js (Email + Passkey) admin access.
+          </CardDescription>
+        </CardHeader>
+      </Card>
     );
   }
 
   if (!overview) {
     return (
-      <section className="panel admin-auth-panel" aria-labelledby="admin-signin-title">
-        <header className="panel-header">
-          <p className="eyebrow">Auth.js · Email + Passkey</p>
-          <h2 id="admin-signin-title">Admin sign in</h2>
-          <p className="muted">
-            Sign in with a registered Passkey or request a one-time magic link sent to an allowlisted admin email.
-          </p>
-        </header>
-        <div className="panel-body flow">
-          {error && <p className="inline-error" role="alert">{error}</p>}
-          {emailSent && (
-            <div className="status-banner flow-small">
-              <p>{emailSent}</p>
-              {sandboxLink && (
-                <div>
-                  <p className="muted">Open your local sign-in link.</p>
-                  <a className="button button-primary" href={sandboxLink}>Complete Sandbox Email Sign-In</a>
-                </div>
-              )}
+      <div className="relative isolate flex justify-center overflow-hidden rounded-[2rem] border border-border bg-muted/40 p-5 sm:p-10">
+        <div aria-hidden="true" className="dither-accent pointer-events-none absolute inset-0 opacity-60" />
+        <GlassCard aria-labelledby="admin-signin-title" className="relative grid w-full max-w-lg gap-5 rounded-3xl p-6 sm:p-7">
+          <div className="grid gap-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <p className="font-mono text-xs font-medium tracking-wider uppercase opacity-65">Auth.js · Email + Passkey</p>
+              <LockIcon className="size-4 opacity-60" />
             </div>
+            <h2 id="admin-signin-title" className="font-display text-2xl tracking-tight">Admin sign in</h2>
+            <p className="text-sm leading-relaxed opacity-75">
+              Sign in with a registered Passkey or request a one-time magic link sent to an allowlisted admin email.
+            </p>
+          </div>
+
+          {error && (
+            <Alert variant="destructive">
+              <AlertDescription>{error}</AlertDescription>
+            </Alert>
           )}
-          <div className="flow-small">
-            <button className="button button-primary" type="button" disabled={signingIn} onClick={() => void handlePasskeySignIn()}>
-              {signingIn ? "Waiting for authenticator…" : "Sign in with Passkey"}
-            </button>
-            <p className="muted">First time? Sign in with your admin email below, then enroll a Passkey from the dashboard.</p>
-          </div>
-          <hr className="divider" />
-          <div className="field flow-small">
-            <label htmlFor="admin-email">Admin email</label>
-            <form
-              className="row input-row"
-              onSubmit={(event) => {
-                event.preventDefault();
-                void handleEmailSignIn();
-              }}
+
+          {emailSent && (
+            <Alert variant="positive" className="grid gap-2">
+              <AlertDescription className="grid gap-2 text-positive">
+                <p>{emailSent}</p>
+                {sandboxLink && (
+                  <div className="grid gap-2 pt-1">
+                    <p className="text-xs text-muted-foreground">Open your local sign-in link:</p>
+                    <GlassButton asChild size="md" material="tinted" className="w-fit bg-primary text-primary-foreground">
+                      <a href={sandboxLink}>Complete sandbox email sign-in</a>
+                    </GlassButton>
+                  </div>
+                )}
+              </AlertDescription>
+            </Alert>
+          )}
+
+          {authConfig?.emailDelivery === "unconfigured" && (
+            <Alert variant="destructive">
+              <AlertDescription>Configure email delivery for this deployment to send login links.</AlertDescription>
+            </Alert>
+          )}
+
+          <form
+            id="admin-email-form"
+            className="grid gap-2"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void handleEmailSignIn();
+            }}
+          >
+            <Label htmlFor="admin-email">Admin email</Label>
+            <GlassInput
+              id="admin-email"
+              type="email"
+              size="lg"
+              placeholder="admin@example.com"
+              clearLabel="Clear email"
+              value={email}
+              disabled={signingIn}
+              onValueChange={setEmail}
+              className="w-full"
+            />
+          </form>
+
+          <p className="text-xs opacity-65">
+            First time? Request a magic link with your allowlisted email, then enroll a Passkey inside the dashboard.
+          </p>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-current/10 pt-4">
+            <GlassButton
+              size="lg"
+              material="clear"
+              type="submit"
+              form="admin-email-form"
+              disabled={signingIn || !email.trim()}
             >
-              <input
-                id="admin-email"
-                type="email"
-                placeholder="admin@example.com"
-                value={email}
-                disabled={signingIn}
-                onChange={(event) => setEmail(event.target.value)}
-              />
-              <button className="button" type="submit" disabled={signingIn || !email.trim()}>
-                Send magic link
-              </button>
-            </form>
-            {authConfig?.emailDelivery === "unconfigured" && (
-              <p className="inline-error">Configure email delivery for this deployment to send login links.</p>
-            )}
+              Send magic link
+            </GlassButton>
+            <GlassButton
+              size="lg"
+              material="tinted"
+              className="bg-primary text-primary-foreground"
+              type="button"
+              disabled={signingIn}
+              onClick={() => void handlePasskeySignIn()}
+            >
+              {signingIn && <Spinner />}
+              {signingIn ? "Signing in…" : "Sign in with Passkey"}
+            </GlassButton>
           </div>
-        </div>
-      </section>
+        </GlassCard>
+      </div>
     );
   }
 
   return (
-    <div className="flow">
-      <section className="panel">
-        <header className="panel-header row split wrap">
-          <div>
-            <p className="eyebrow">Authenticated via Auth.js ({overview.session.via})</p>
-            <h2>Admin control panel</h2>
-            <p className="muted">Signed in as <strong>{overview.session.email}</strong> · {overview.session.passkeyCount} passkey(s) enrolled</p>
-          </div>
-          <div className="row wrap">
-            <button className="button" type="button" onClick={() => void handleRegisterPasskey()}>Register Passkey</button>
-            <button className="button" type="button" onClick={() => void load()}>Refresh</button>
-            <button className="button" type="button" onClick={() => void handleSignOut()}>Sign out</button>
-          </div>
-        </header>
+    <div className="grid min-w-0 content-start gap-6">
+      <Card className="bg-card/85 py-0 backdrop-blur-sm">
+        <CardHeader className="px-6 py-5">
+          <p className="font-mono text-xs font-medium tracking-wider text-muted-foreground uppercase">
+            Authenticated via Auth.js ({overview.session.via})
+          </p>
+          <CardTitle className="font-display text-2xl tracking-tight">Admin control panel</CardTitle>
+          <CardDescription>
+            Signed in as <strong className="text-foreground">{overview.session.email}</strong> · {overview.session.passkeyCount} passkey(s) enrolled
+          </CardDescription>
+        </CardHeader>
         {(error || notice) && (
-          <div className="panel-body flow-small">
-            {error && <p className="inline-error" role="alert">{error}</p>}
-            {notice && <p className="status-banner" role="status">{notice}</p>}
-          </div>
+          <CardContent className="grid gap-2 px-6 pb-5">
+            {error && (
+              <Alert variant="destructive">
+                <AlertDescription>{error}</AlertDescription>
+              </Alert>
+            )}
+            {notice && (
+              <Alert variant="positive" role="status">
+                <AlertDescription className="text-positive">{notice}</AlertDescription>
+              </Alert>
+            )}
+          </CardContent>
         )}
-      </section>
+        <CardFooter className="flex flex-wrap items-center justify-end gap-2.5 border-t border-border/60 px-6 py-4">
+          <GlassButton size="md" material="clear" icon={<RefreshIcon />} type="button" onClick={() => void load()}>
+            Refresh
+          </GlassButton>
+          <GlassButton size="md" material="clear" type="button" onClick={() => void handleSignOut()}>
+            Sign out
+          </GlassButton>
+          <GlassButton size="md" material="tinted" className="bg-primary text-primary-foreground" type="button" onClick={() => void handleRegisterPasskey()}>
+            Register Passkey
+          </GlassButton>
+        </CardFooter>
+      </Card>
 
-      <div className="console-grid">
-        <section className="panel">
-          <header className="panel-header">
-            <p className="eyebrow">Access & Pricing</p>
-            <h3>Auth methods & machine payments</h3>
-            <p className="muted">Enable or disable API keys, x402, and MPP independently and set per-method USD pricing.</p>
-          </header>
-          <div className="panel-body flow">
-            <div className="admin-toggle-grid">
-              <label className="checkbox-row">
-                <input type="checkbox" checked={apiKeyEnabled} onChange={(e) => setApiKeyEnabled(e.target.checked)} />
+      <GlassTabs
+        aria-label="Admin sections"
+        size="md"
+        className="w-fit"
+        value={section}
+        onValueChange={setSection}
+        options={[
+          { value: "settings", label: "Access & pricing" },
+          { value: "keys", label: `API keys (${overview.apiKeys.length})` },
+          { value: "policies", label: `Feed policies (${overview.policies.length})` },
+        ]}
+      />
+
+      {section === "settings" && (
+        <Card className="bg-card/85 py-0 backdrop-blur-sm">
+          <CardHeader className="border-b border-border/60 px-6 py-5">
+            <p className="font-mono text-xs font-medium tracking-wider text-muted-foreground uppercase">Access & Pricing</p>
+            <CardTitle className="font-display text-xl">Auth methods & machine payments</CardTitle>
+            <CardDescription>Enable or disable API keys, x402, and MPP independently and set per-method USD pricing.</CardDescription>
+          </CardHeader>
+          <CardContent className="grid min-w-0 content-start gap-5 px-6 py-5">
+            <div className="grid gap-3 sm:grid-cols-3">
+              <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border bg-muted/30 px-4 py-3 text-sm font-medium">
                 <span>Enable API keys</span>
+                <Switch checked={apiKeyEnabled} onCheckedChange={setApiKeyEnabled} />
               </label>
-              <label className="checkbox-row">
-                <input type="checkbox" checked={allowInlinePolicies} onChange={(e) => setAllowInlinePolicies(e.target.checked)} />
-                <span>Allow arbitrary inline policies</span>
+              <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border bg-muted/30 px-4 py-3 text-sm font-medium">
+                <span>Inline policies</span>
+                <Switch checked={allowInlinePolicies} onCheckedChange={setAllowInlinePolicies} />
               </label>
-              <label className="checkbox-row">
-                <input type="checkbox" checked={demoKeyEnabled} onChange={(e) => setDemoKeyEnabled(e.target.checked)} />
-                <span>Show quick demo key button in Demo Console</span>
+              <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border bg-muted/30 px-4 py-3 text-sm font-medium">
+                <span>Quick demo key</span>
+                <Switch checked={demoKeyEnabled} onCheckedChange={setDemoKeyEnabled} />
               </label>
             </div>
 
-            <div className="admin-price-grid">
-              <div className="field flow-small">
-                <label className="checkbox-row">
-                  <input type="checkbox" checked={x402Enabled} onChange={(e) => setX402Enabled(e.target.checked)} />
+            <Separator />
+
+            <div className="grid min-w-0 gap-4 sm:grid-cols-2">
+              <div className="grid content-start gap-3 rounded-2xl border bg-muted/20 p-4">
+                <label className="flex cursor-pointer items-center justify-between gap-2 text-sm font-medium">
                   <span>Enable x402</span>
+                  <Switch checked={x402Enabled} onCheckedChange={setX402Enabled} />
                 </label>
-                <label htmlFor="x402-price">x402 price (USD)</label>
-                <input id="x402-price" value={x402PriceUsd} disabled={!x402Enabled} onChange={(e) => setX402PriceUsd(e.target.value)} />
+                <div className="grid gap-1.5">
+                  <Label htmlFor="x402-price">x402 price (USD)</Label>
+                  <Input id="x402-price" value={x402PriceUsd} disabled={!x402Enabled} onChange={(e) => setX402PriceUsd(e.target.value)} />
+                </div>
               </div>
-              <div className="field flow-small">
-                <label className="checkbox-row">
-                  <input type="checkbox" checked={mppEnabled} onChange={(e) => setMppEnabled(e.target.checked)} />
+              <div className="grid content-start gap-3 rounded-2xl border bg-muted/20 p-4">
+                <label className="flex cursor-pointer items-center justify-between gap-2 text-sm font-medium">
                   <span>Enable MPP</span>
+                  <Switch checked={mppEnabled} onCheckedChange={setMppEnabled} />
                 </label>
-                <label htmlFor="mpp-price">MPP price (USD)</label>
-                <input id="mpp-price" value={mppPriceUsd} disabled={!mppEnabled} onChange={(e) => setMppPriceUsd(e.target.value)} />
+                <div className="grid gap-1.5">
+                  <Label htmlFor="mpp-price">MPP price (USD)</Label>
+                  <Input id="mpp-price" value={mppPriceUsd} disabled={!mppEnabled} onChange={(e) => setMppPriceUsd(e.target.value)} />
+                </div>
               </div>
             </div>
 
-            <div className="field flow-small">
-              <label htmlFor="payment-network">Payment network</label>
-              <select
-                id="payment-network"
+            <div className="grid min-w-0 gap-4 sm:grid-cols-2">
+              <GlassSelect
+                label="Payment network"
+                className="w-full"
+                tempo="quick"
                 value={networkPreset}
-                onChange={(e) => setNetworkPreset(e.target.value as PaymentNetworkPreset)}
-              >
-                <option value="base-sepolia-usdc">Base Sepolia USDC (eip155:84532)</option>
-                <option value="base-mainnet-usdc">Base Mainnet USDC (eip155:8453)</option>
-                {networkPreset === "custom" && <option value="custom">Custom EIP-3009</option>}
-              </select>
-            </div>
-
-            <div className="field flow-small">
-              <label htmlFor="payment-recipient">Payment recipient (EVM 0x address)</label>
-              <input id="payment-recipient" placeholder="0x..." value={recipient} onChange={(e) => setRecipient(e.target.value)} />
-              {!overview.paymentsConfigured && (x402Enabled || mppEnabled) && (
-                <p className="muted">Set a recipient address (and MppSecretKey secret) to activate live 402 payment challenges.</p>
-              )}
-            </div>
-
-            <div className="admin-price-grid">
-              <div className="field flow-small">
-                <label htmlFor="payment-facilitator">x402 Facilitator URL</label>
-                <input id="payment-facilitator" value={facilitatorUrl} onChange={(e) => setFacilitatorUrl(e.target.value)} />
-              </div>
-              <div className="field flow-small">
-                <label htmlFor="payment-realm">MPP Realm</label>
-                <input id="payment-realm" value={realm} onChange={(e) => setRealm(e.target.value)} />
+                options={[
+                  { value: "base-sepolia-usdc", label: "Base Sepolia USDC (eip155:84532)" },
+                  { value: "base-mainnet-usdc", label: "Base Mainnet USDC (eip155:8453)" },
+                  ...(networkPreset === "custom" ? [{ value: "custom", label: "Custom EIP-3009" }] : []),
+                ]}
+                onValueChange={(next) => { if (next) setNetworkPreset(next as PaymentNetworkPreset); }}
+              />
+              <div className="grid content-start gap-2">
+                <Label htmlFor="payment-recipient">Payment recipient (EVM 0x address)</Label>
+                <Input id="payment-recipient" placeholder="0x..." value={recipient} onChange={(e) => setRecipient(e.target.value)} />
               </div>
             </div>
 
-            <div className="field flow-small">
-              <label htmlFor="payment-rpc">Optional EVM RPC URL (on-chain receipt reconciliation)</label>
-              <input id="payment-rpc" placeholder="https://sepolia.base.org" value={rpcUrl} onChange={(e) => setRpcUrl(e.target.value)} />
-            </div>
+            {!overview.paymentsConfigured && (x402Enabled || mppEnabled) && (
+              <Alert>
+                <AlertDescription>Set a recipient address (and MppSecretKey secret) to activate live 402 payment challenges.</AlertDescription>
+              </Alert>
+            )}
 
-            <button className="button button-primary" type="button" disabled={savingSettings} onClick={() => void handleSaveSettings()}>
+            <div className="grid min-w-0 gap-4 sm:grid-cols-3">
+              <div className="grid content-start gap-1.5">
+                <Label htmlFor="payment-facilitator">x402 Facilitator URL</Label>
+                <Input id="payment-facilitator" value={facilitatorUrl} onChange={(e) => setFacilitatorUrl(e.target.value)} />
+              </div>
+              <div className="grid content-start gap-1.5">
+                <Label htmlFor="payment-realm">MPP Realm</Label>
+                <Input id="payment-realm" value={realm} onChange={(e) => setRealm(e.target.value)} />
+              </div>
+              <div className="grid content-start gap-1.5">
+                <Label htmlFor="payment-rpc">Optional EVM RPC URL</Label>
+                <Input id="payment-rpc" placeholder="https://sepolia.base.org" value={rpcUrl} onChange={(e) => setRpcUrl(e.target.value)} />
+              </div>
+            </div>
+          </CardContent>
+          <CardFooter className="justify-end border-t border-border/60 px-6 py-4">
+            <GlassButton
+              size="md"
+              material="tinted"
+              className="bg-primary text-primary-foreground"
+              type="button"
+              disabled={savingSettings}
+              onClick={() => void handleSaveSettings()}
+            >
+              {savingSettings && <Spinner />}
               {savingSettings ? "Saving…" : "Save gateway settings"}
-            </button>
-          </div>
-        </section>
+            </GlassButton>
+          </CardFooter>
+        </Card>
+      )}
 
-        <section className="panel">
-          <header className="panel-header">
-            <p className="eyebrow">API Keys</p>
-            <h3>Manage API keys & quotas</h3>
-            <p className="muted">Plaintext keys are shown once on creation; D1 stores only SHA-256 digests.</p>
-          </header>
-          <div className="panel-body flow">
-            <div className="admin-price-grid">
-              <div className="field flow-small">
-                <label htmlFor="new-key-label">Label</label>
-                <input id="new-key-label" placeholder="Partner / Bot name" value={newKeyLabel} onChange={(e) => setNewKeyLabel(e.target.value)} />
+      {section === "keys" && (
+        <Card className="bg-card/85 py-0 backdrop-blur-sm">
+          <CardHeader className="border-b border-border/60 px-6 py-5">
+            <p className="font-mono text-xs font-medium tracking-wider text-muted-foreground uppercase">API Keys</p>
+            <CardTitle className="font-display text-xl">Manage API keys & quotas</CardTitle>
+            <CardDescription>Plaintext keys are shown once on creation; D1 stores only SHA-256 digests.</CardDescription>
+          </CardHeader>
+          <CardContent className="grid min-w-0 content-start gap-5 px-6 py-5">
+            <div className="grid min-w-0 gap-4 sm:grid-cols-2">
+              <div className="grid content-start gap-1.5">
+                <Label htmlFor="new-key-label">Label</Label>
+                <Input id="new-key-label" placeholder="Partner / Bot name" value={newKeyLabel} onChange={(e) => setNewKeyLabel(e.target.value)} />
               </div>
-              <div className="field flow-small">
-                <label htmlFor="new-key-quota">Quota limit</label>
-                <input id="new-key-quota" type="number" min={1} value={newKeyQuota} onChange={(e) => setNewKeyQuota(e.target.value)} />
+              <div className="grid content-start gap-1.5">
+                <Label htmlFor="new-key-quota">Quota limit</Label>
+                <Input id="new-key-quota" type="number" min={1} value={newKeyQuota} onChange={(e) => setNewKeyQuota(e.target.value)} />
               </div>
             </div>
-            <button className="button button-primary" type="button" disabled={creatingKey || !newKeyLabel.trim()} onClick={() => void handleCreateApiKey()}>
-              {creatingKey ? "Creating…" : "Create API key"}
-            </button>
             {createdKey && <CopyBlock label="New API key (shown once)" value={createdKey} />}
-            <div className="table-scroll">
-              <table className="archive-table">
-                <thead>
-                  <tr><th>Label</th><th>Quota</th><th>Status</th><th>Actions</th></tr>
-                </thead>
-                <tbody>
-                  {overview.apiKeys.map((k) => (
-                    <tr key={k.keyHash}>
-                      <td>
-                        <strong>{k.label}</strong>
-                        <p className="muted"><code>{k.keyHash.slice(0, 12)}…</code></p>
-                      </td>
-                      <td>{k.quotaUsed} / {k.quotaLimit}</td>
-                      <td><Badge tone={k.disabled ? "bad" : "good"}>{k.disabled ? "Disabled" : "Active"}</Badge></td>
-                      <td>
-                        <div className="row wrap">
-                          <button
-                            className="button button-small"
-                            type="button"
-                            onClick={() => void patchAdminApiKey(baseUrl, k.keyHash, { disabled: !k.disabled }).then(() => load())}
-                          >
-                            {k.disabled ? "Enable" : "Disable"}
-                          </button>
-                          <button
-                            className="button button-small"
-                            type="button"
-                            onClick={() => void deleteAdminApiKey(baseUrl, k.keyHash).then(() => load())}
-                          >
-                            Delete
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                  {overview.apiKeys.length === 0 && (
-                    <tr><td colSpan={4} className="muted">No API keys configured yet.</td></tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </section>
-      </div>
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Label</TableHead>
+                  <TableHead>Quota</TableHead>
+                  <TableHead>Status</TableHead>
+                  <TableHead>Actions</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {overview.apiKeys.map((k) => (
+                  <TableRow key={k.keyHash}>
+                    <TableCell>
+                      <strong>{k.label}</strong>
+                      <p className="wrap-anywhere text-xs text-muted-foreground"><code>{k.keyHash.slice(0, 12)}…</code></p>
+                    </TableCell>
+                    <TableCell className="font-mono text-xs">{k.quotaUsed} / {k.quotaLimit}</TableCell>
+                    <TableCell><Badge tone={k.disabled ? "bad" : "good"}>{k.disabled ? "Disabled" : "Active"}</Badge></TableCell>
+                    <TableCell>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          type="button"
+                          onClick={() => void patchAdminApiKey(baseUrl, k.keyHash, { disabled: !k.disabled }).then(() => load())}
+                        >
+                          {k.disabled ? "Enable" : "Disable"}
+                        </Button>
+                        <Button
+                          variant="destructive"
+                          size="sm"
+                          type="button"
+                          onClick={() => void deleteAdminApiKey(baseUrl, k.keyHash).then(() => load())}
+                        >
+                          Delete
+                        </Button>
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                ))}
+                {overview.apiKeys.length === 0 && (
+                  <TableRow><TableCell colSpan={4} className="text-muted-foreground">No API keys configured yet.</TableCell></TableRow>
+                )}
+              </TableBody>
+            </Table>
+          </CardContent>
+          <CardFooter className="justify-end border-t border-border/60 px-6 py-4">
+            <GlassButton
+              size="md"
+              material="tinted"
+              className="bg-primary text-primary-foreground"
+              type="button"
+              disabled={creatingKey || !newKeyLabel.trim()}
+              onClick={() => void handleCreateApiKey()}
+            >
+              {creatingKey && <Spinner />}
+              {creatingKey ? "Creating…" : "Create API key"}
+            </GlassButton>
+          </CardFooter>
+        </Card>
+      )}
 
-      <section className="panel">
-        <header className="panel-header">
-          <p className="eyebrow">Feed Policies</p>
-          <h3>Catalog & custom HTTPS policies</h3>
-          <p className="muted">Policies saved here are validated identically to the enclave and take effect immediately with zero EC2 rebuild.</p>
-        </header>
-        <div className="panel-body console-grid">
-          <div className="table-scroll">
-            <table className="archive-table">
-              <thead>
-                <tr><th>Feed</th><th>Source</th><th>Status</th><th>Actions</th></tr>
-              </thead>
-              <tbody>
+      {section === "policies" && (
+        <Card className="bg-card/85 py-0 backdrop-blur-sm">
+          <CardHeader className="border-b border-border/60 px-6 py-5">
+            <p className="font-mono text-xs font-medium tracking-wider text-muted-foreground uppercase">Feed Policies</p>
+            <CardTitle className="font-display text-xl">Catalog & custom HTTPS policies</CardTitle>
+            <CardDescription>Policies saved here are validated identically to the enclave and take effect immediately with zero EC2 rebuild.</CardDescription>
+          </CardHeader>
+          <CardContent className="grid items-start gap-6 px-6 py-5 lg:grid-cols-2">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Feed</TableHead>
+                  <TableHead>Source</TableHead>
+                  <TableHead>Status</TableHead>
+                  <TableHead>Actions</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
                 {overview.policies.map((p) => (
-                  <tr key={p.name}>
-                    <td>
+                  <TableRow key={p.name}>
+                    <TableCell>
                       <strong>{p.name}</strong>
-                      <p className="muted"><code>{p.policyHash.slice(0, 12)}…</code></p>
-                    </td>
-                    <td><Badge>{p.source ?? "bundled"}</Badge></td>
-                    <td><Badge tone={p.enabled === false ? "bad" : "good"}>{p.enabled === false ? "Disabled" : "Enabled"}</Badge></td>
-                    <td>
-                      <div className="row wrap">
-                        <button className="button button-small" type="button" onClick={() => setPolicyDraft(JSON.stringify(p.policy, null, 2))}>
+                      <p className="wrap-anywhere text-xs text-muted-foreground"><code>{p.policyHash.slice(0, 12)}…</code></p>
+                    </TableCell>
+                    <TableCell><Badge>{p.source ?? "bundled"}</Badge></TableCell>
+                    <TableCell><Badge tone={p.enabled === false ? "bad" : "good"}>{p.enabled === false ? "Disabled" : "Enabled"}</Badge></TableCell>
+                    <TableCell>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Button variant="outline" size="sm" type="button" onClick={() => setPolicyDraft(JSON.stringify(p.policy, null, 2))}>
                           Edit JSON
-                        </button>
-                        <button className="button button-small" type="button" onClick={() => void handleTogglePolicy(p)}>
+                        </Button>
+                        <Button variant="ghost" size="sm" type="button" onClick={() => void handleTogglePolicy(p)}>
                           {p.enabled === false ? "Enable" : "Disable"}
-                        </button>
+                        </Button>
                         {p.source === "custom" && (
-                          <button className="button button-small" type="button" onClick={() => void handleDeletePolicy(p)}>
+                          <Button variant="destructive" size="sm" type="button" onClick={() => void handleDeletePolicy(p)}>
                             Remove
-                          </button>
+                          </Button>
                         )}
                       </div>
-                    </td>
-                  </tr>
+                    </TableCell>
+                  </TableRow>
                 ))}
-              </tbody>
-            </table>
-          </div>
-          <div className="flow">
-            <div className="field flow-small">
-              <label htmlFor="policy-json-editor">Add or update policy JSON (feedId is auto-computed if omitted)</label>
-              <textarea
+              </TableBody>
+            </Table>
+
+            <div className="grid min-w-0 content-start gap-2">
+              <Label htmlFor="policy-json-editor">Add or update policy JSON (feedId is auto-computed if omitted)</Label>
+              <Textarea
                 id="policy-json-editor"
-                className="code-input"
+                className="min-h-80 font-mono text-xs"
                 rows={18}
                 value={policyDraft}
                 onChange={(e) => setPolicyDraft(e.target.value)}
               />
             </div>
-            <div className="row wrap">
-              <button className="button button-primary" type="button" disabled={savingPolicy} onClick={() => void handleSavePolicy()}>
-                {savingPolicy ? "Validating & saving…" : "Validate & save policy"}
-              </button>
-              <button className="button" type="button" onClick={() => setPolicyDraft(DRAFT_POLICY_TEMPLATE)}>
-                Load sample template
-              </button>
-            </div>
-          </div>
-        </div>
-      </section>
+          </CardContent>
+          <CardFooter className="flex flex-wrap items-center justify-end gap-2.5 border-t border-border/60 px-6 py-4">
+            <GlassButton size="md" material="clear" type="button" onClick={() => setPolicyDraft(DRAFT_POLICY_TEMPLATE)}>
+              Load sample template
+            </GlassButton>
+            <GlassButton
+              size="md"
+              material="tinted"
+              className="bg-primary text-primary-foreground"
+              type="button"
+              disabled={savingPolicy}
+              onClick={() => void handleSavePolicy()}
+            >
+              {savingPolicy && <Spinner />}
+              {savingPolicy ? "Validating & saving…" : "Validate & save policy"}
+            </GlassButton>
+          </CardFooter>
+        </Card>
+      )}
     </div>
   );
 }

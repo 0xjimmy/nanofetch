@@ -19,7 +19,7 @@
     "nf": "node scripts/nf.ts"
   },
   "devDependencies": {
-    "@types/node": "^24.10.0",
+    "@types/node": "24.19.4",
     "sst": "4.17.2",
     "typescript": "5.9.3",
     "wrangler": "4.135.0"
