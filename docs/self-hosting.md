@@ -170,10 +170,11 @@ The Admin Panel at `/admin` is served from the **same origin** as the API so Aut
 
 ## CI/CD Auto-Deploy to Production (`nanofetch.0xjimmy.xyz`) & Forks
 
-[`.github/workflows/deploy.yml`](../.github/workflows/deploy.yml) separates fast Cloudflare service deploys from manual AWS Nitro infrastructure deploys:
+NanoFetch separates fast Cloudflare service CI/CD from manual AWS Nitro & circuit releases:
 
-- **Automatic on merge to `main` (`service-only`):** Runs `pnpm nf deploy --stage production --tier hosted --service-only --verify-mode service`, updating only the Cloudflare `GatewayApp` Worker, web assets, and D1 migrations without touching or waking the AWS Nitro EC2 host.
-- **Manual AWS / full-stack deploy (`workflow_dispatch`):** Choose `hosted` (AWS + Cloudflare) or `prover-only` (AWS only) when provisioning a new stage or updating the enclave, circuit release, or AWS infrastructure. EC2 auto-starts on demand via `NitroFleetControl` and stops after idle (`--stop-after-verify`).
+- **PR & `main` CI ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)):** Runs variant sync, `@nanofetch/service` typecheck/tests, Worker & Vite web builds, and CLI script tests, then uploads the built `web/dist` artifact on `main`. Heavy Go + EVM + Solana archived proof verification is available on demand via `workflow_dispatch` (or locally via `pnpm proof:qualify`) rather than running on every web/docs change.
+- **Automatic deploy on merge to `main` ([`.github/workflows/deploy.yml`](../.github/workflows/deploy.yml), `service-only`):** Runs `pnpm nf deploy --stage production --tier hosted --service-only --verify-mode service`, updating only the Cloudflare `GatewayApp` Worker, web assets, and D1 migrations without touching or waking the AWS Nitro EC2 host.
+- **Manual AWS / full-stack deploy (`workflow_dispatch` or `pnpm nf deploy`):** Choose `hosted` (AWS + Cloudflare) or `prover-only` (AWS only) when provisioning a new stage or updating the enclave, circuit release, or AWS infrastructure. EC2 auto-starts on demand via `NitroFleetControl` and stops after idle (`--stop-after-verify`).
 - When `stage === "production"`, `sst.config.ts` binds `cloudflare.productionDomain` from `nanofetch.config.json` (configured as `nanofetch.0xjimmy.xyz` in upstream; forks should change or clear `productionDomain` to use `*.workers.dev` or their own domain).
 - **GitHub environment settings for each stage**
   - For AWS OIDC, set `AWS_ROLE_ARN` as an environment variable or secret. The role must trust the repository and its GitHub environment. If the role requires a permissions boundary, set the `AWS_RUNTIME_PERMISSIONS_BOUNDARY` variable to that policy ARN. SST applies it to the instance and Lambda roles under `/<variant>-<stage>/`.

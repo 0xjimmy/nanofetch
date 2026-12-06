@@ -41,6 +41,36 @@ describe("deploy command diagnostics", () => {
 });
 
 describe("SST state output parsing", () => {
+  it("extracts string outputs from an SST v4 top-level latest export", () => {
+    const raw = JSON.stringify({
+      stack: "production",
+      latest: {
+        resources: [
+          { type: "aws:ec2/instance:Instance", outputs: { id: "i-123" } },
+          {
+            type: "pulumi:pulumi:Stack",
+            outputs: {
+              stage: "production",
+              proverProxyUrl: "https://proxy.example.com",
+              verifierUrl: "https://verifier.example.com",
+              fleetControlUrl: "https://fleet.example.com",
+              d1Id: "d1-uuid",
+              ignoredNum: 42,
+              ignoredEmpty: "",
+            },
+          },
+        ],
+      },
+    });
+    assert.deepEqual(parseSstStateOutputs(raw), {
+      stage: "production",
+      proverProxyUrl: "https://proxy.example.com",
+      verifierUrl: "https://verifier.example.com",
+      fleetControlUrl: "https://fleet.example.com",
+      d1Id: "d1-uuid",
+    });
+  });
+
   it("extracts string outputs from a Pulumi checkpoint export", () => {
     const raw = JSON.stringify({
       checkpoint: {

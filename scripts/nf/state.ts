@@ -8,6 +8,9 @@ interface PulumiResource {
 }
 
 interface PulumiStateExport {
+  latest?: {
+    resources?: PulumiResource[];
+  };
   checkpoint?: {
     latest?: {
       resources?: PulumiResource[];
@@ -20,7 +23,11 @@ interface PulumiStateExport {
 
 export function parseSstStateOutputs(rawJson: string): Record<string, string> {
   const parsed = JSON.parse(rawJson) as PulumiStateExport;
-  const resources = parsed.checkpoint?.latest?.resources ?? parsed.deployment?.resources ?? [];
+  const resources =
+    parsed.latest?.resources ??
+    parsed.checkpoint?.latest?.resources ??
+    parsed.deployment?.resources ??
+    [];
   const stack = resources.find((resource) => resource.type === "pulumi:pulumi:Stack");
   const outputs: Record<string, string> = {};
   if (!stack?.outputs || typeof stack.outputs !== "object") return outputs;

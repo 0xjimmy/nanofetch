@@ -140,12 +140,20 @@ export async function runVerifyDeploy(options: {
     if (options.tier === "hosted" && options.manifest.appUrl) {
       const base = options.manifest.appUrl.replace(/\/$/, "");
       const gwHealth = await fetchJsonWithRetry(`${base}/v1/health`, {}, 6, 2000);
-      const gwOk = gwHealth.status === 200 && gwHealth.json?.["ok"] === true;
+      const storage = gwHealth.json?.["storage"] as { d1Ready?: boolean; r2Ready?: boolean } | undefined;
+      const gwOk = options.mode === "service"
+        ? gwHealth.status === 200 &&
+          gwHealth.json?.["service"] === "nanofetch-service" &&
+          storage?.d1Ready === true &&
+          storage?.r2Ready === true
+        : gwHealth.status === 200 && gwHealth.json?.["ok"] === true;
       checks.push({
         id: "gateway:health",
         ok: gwOk,
         detail: gwOk
-          ? `Gateway /v1/health ok=true (url=${base})`
+          ? options.mode === "service"
+            ? `Gateway /v1/health reachable (d1Ready=true, r2Ready=true, fullOk=${String(gwHealth.json?.["ok"])}, url=${base})`
+            : `Gateway /v1/health ok=true (url=${base})`
           : `Gateway /v1/health failed (${gwHealth.status}): ${gwHealth.text.slice(0, 200)}`,
       });
 
