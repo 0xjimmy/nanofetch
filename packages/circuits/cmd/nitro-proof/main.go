@@ -233,6 +233,19 @@ func run(args []string) error {
 				return errors.New("usage: nitro-proof finalize TRANSCRIPT_DIR RECORD_SHA256 NEW_DIRECTORY")
 			}
 			return release.Finalize(args[1], args[2], args[3])
+		case "phase2-contribute":
+			if len(args) != 5 && len(args) != 6 {
+				return errors.New("usage: nitro-proof phase2-contribute R1CS PTAU PTAU_SHA256 OUT_FILE [PREV_PHASE2]")
+			}
+			prev := ""
+			if len(args) == 6 {
+				prev = args[5]
+			}
+			digest, err := release.ContributePhase2(args[1], args[2], args[3], args[4], prev)
+			if err != nil {
+				return err
+			}
+			return json.NewEncoder(os.Stdout).Encode(map[string]string{"file": filepath.Base(args[4]), "sha256": digest})
 		case "export":
 			if len(args) != 4 {
 				return errors.New("usage: nitro-proof export VK TRUSTED_SHA256 NEW_DIRECTORY")
@@ -266,7 +279,7 @@ func run(args []string) error {
 			return verify(args[1:], os.Stdin, os.Stdout)
 		}
 	}
-	return fmt.Errorf("usage: nitro-proof compile FILE [CONSTRAINT_PROFILE] | finalize DIRECTORY SHA256 OUTPUT | export VK SHA256 DIRECTORY | worker [flags] | verify [flags]")
+	return fmt.Errorf("usage: nitro-proof compile FILE [CONSTRAINT_PROFILE] | phase2-contribute R1CS PTAU SHA256 OUT [PREV] | finalize DIRECTORY SHA256 OUTPUT | export VK SHA256 DIRECTORY | worker [flags] | verify [flags]")
 }
 func main() {
 	logger.SetOutput(os.Stderr)
