@@ -3,6 +3,7 @@ node_modules/
 
 # SST local state and generated types
 .sst/
+.wrangler/
 sst-env.d.ts
 
 # Build & test outputs

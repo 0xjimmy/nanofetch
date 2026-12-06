@@ -186,12 +186,17 @@ func (s *parentServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	conn.Close()
+	evidenceKinds := []string{}
+	if s.proofDir != "" {
+		evidenceKinds = append(evidenceKinds, "zk-nitro-v2")
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":         true,
-		"version":    protocol.ProtocolVersion,
-		"activeJobs": s.activeJobs.Load(),
-		"zkEnabled":  s.proofDir != "",
-		"proofBusy":  s.proofJob.Load(),
+		"ok":                     true,
+		"version":                protocol.ProtocolVersion,
+		"activeJobs":             s.activeJobs.Load(),
+		"zkEnabled":              s.proofDir != "",
+		"proofBusy":              s.proofJob.Load(),
+		"supportedEvidenceKinds": evidenceKinds,
 	})
 }
 
@@ -219,27 +224,27 @@ func (s *parentServer) handleObserve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	wantsZK := req.EvidenceKind == "zk" || req.EvidenceKind == "zk-nitro-v2"
-	zk := wantsZK && s.proofDir != ""
-	if !zk && req.EvidenceKind != "" && req.EvidenceKind != protocol.EvidenceKind {
-		writeFailure(w, http.StatusNotImplemented, "proof", "unsupported_evidence", "requested evidence format is unavailable", nil)
+	if req.EvidenceKind != "" && req.EvidenceKind != "zk" && req.EvidenceKind != "zk-nitro-v2" {
+		writeFailure(w, http.StatusBadRequest, "proof", "unsupported_evidence", "observations require a ZK proof", nil)
 		return
 	}
-	if zk {
-		challenge, err := protocol.ParseHex32(req.Challenge, "challenge")
-		if err != nil || challenge == ([32]byte{}) {
-			writeFailure(w, http.StatusBadRequest, "input", "invalid_challenge", "a proof requires a nonzero caller challenge", nil)
+	if s.proofDir == "" {
+		writeFailure(w, http.StatusServiceUnavailable, "proof", "proof_release_unavailable", "the proof release is not installed", nil)
+		return
+	}
+	challenge, err := protocol.ParseHex32(req.Challenge, "challenge")
+	if err != nil || challenge == ([32]byte{}) {
+		writeFailure(w, http.StatusBadRequest, "input", "invalid_challenge", "a proof requires a nonzero caller challenge", nil)
+		return
+	}
+	if len(req.KnownChainStates) > 16 {
+		writeFailure(w, http.StatusBadRequest, "input", "invalid_request", "too many knownChainStates entries", nil)
+		return
+	}
+	for _, h := range req.KnownChainStates {
+		if _, err := protocol.ParseHex32(h, "knownChainStates"); err != nil {
+			writeFailure(w, http.StatusBadRequest, "input", "invalid_request", "invalid knownChainStates digest", nil)
 			return
-		}
-		if len(req.KnownChainStates) > 16 {
-			writeFailure(w, http.StatusBadRequest, "input", "invalid_request", "too many knownChainStates entries", nil)
-			return
-		}
-		for _, h := range req.KnownChainStates {
-			if _, err := protocol.ParseHex32(h, "knownChainStates"); err != nil {
-				writeFailure(w, http.StatusBadRequest, "input", "invalid_request", "invalid knownChainStates digest", nil)
-				return
-			}
 		}
 	}
 	if (req.Feed != "") == (len(req.Policy) != 0) {
@@ -277,6 +282,7 @@ func (s *parentServer) handleObserve(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	fetchStarted := time.Now()
 	reply, err := s.callEnclave(r.Context(), protocol.EnclaveJob{
 		PolicyJSON:         policyJSON,
 		ExpectedPolicyHash: req.ExpectedPolicyHash,
@@ -299,35 +305,74 @@ func (s *parentServer) handleObserve(w http.ResponseWriter, r *http.Request) {
 		writeFailure(w, http.StatusInternalServerError, "enclave", "observe_failed", "enclave returned empty reply", nil)
 		return
 	}
-	if zk {
-		// Acquire the single-host prover lock only after enclave I/O finishes.
-		if !s.proofJob.CompareAndSwap(false, true) {
-			writeFailure(w, http.StatusTooManyRequests, "proof", "busy", "another proof is running", nil)
-			return
-		}
-		defer s.proofJob.Store(false)
-		if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(6 * time.Minute)); err != nil {
-			writeFailure(w, http.StatusInternalServerError, "proof", "deadline", "cannot set proof response deadline", nil)
-			return
-		}
-
-		result, err := s.prove(r.Context(), reply.Success, policyJSON, caPEM, req.Challenge, req.KnownChainStates)
-		if err != nil {
-			if r.Context().Err() != nil {
-				return
-			}
-			log.Printf("proof job failed: %v", err)
-			if errors.Is(err, context.DeadlineExceeded) {
-				writeFailure(w, http.StatusGatewayTimeout, "proof", "prove_timeout", "observation proof timed out", nil)
-				return
-			}
-			writeFailure(w, http.StatusBadGateway, "proof", "prove_failed", "observation proof failed", nil)
-			return
-		}
-		writeJSON(w, http.StatusOK, result)
+	fetchMs := time.Since(fetchStarted).Milliseconds()
+	// Acquire the single-host prover lock only after enclave I/O finishes.
+	if !s.proofJob.CompareAndSwap(false, true) {
+		writeFailure(w, http.StatusTooManyRequests, "proof", "busy", "another proof is running", nil)
 		return
 	}
-	writeJSON(w, http.StatusOK, reply.Success)
+	defer s.proofJob.Store(false)
+	rc := http.NewResponseController(w)
+	if err := rc.SetWriteDeadline(time.Now().Add(6 * time.Minute)); err != nil {
+		writeFailure(w, http.StatusInternalServerError, "proof", "deadline", "cannot set proof response deadline", nil)
+		return
+	}
+
+	stream := acceptsNDJSON(r)
+	if stream {
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Accel-Buffering", "no")
+		w.WriteHeader(http.StatusOK)
+		writeNDJSON(w, rc, map[string]any{
+			"event":     "fetched",
+			"enclaveMs": fetchMs,
+		})
+	}
+
+	proofStarted := time.Now()
+	result, err := s.prove(r.Context(), reply.Success, policyJSON, caPEM, req.Challenge, req.KnownChainStates)
+	if err != nil {
+		if r.Context().Err() != nil {
+			return
+		}
+		log.Printf("proof job failed: %v", err)
+		status := http.StatusBadGateway
+		code := "prove_failed"
+		msg := "observation proof failed"
+		if errors.Is(err, context.DeadlineExceeded) {
+			status = http.StatusGatewayTimeout
+			code = "prove_timeout"
+			msg = "observation proof timed out"
+		}
+		if stream {
+			writeNDJSON(w, rc, map[string]any{
+				"event":      "error",
+				"httpStatus": status,
+				"failure": protocol.ObserveFailure{
+					Stage:   "proof",
+					Code:    code,
+					Message: msg,
+				},
+			})
+			return
+		}
+		writeFailure(w, status, "proof", code, msg, nil)
+		return
+	}
+	proofMs := time.Since(proofStarted).Milliseconds()
+	if stream {
+		writeNDJSON(w, rc, map[string]any{
+			"event":     "result",
+			"enclaveMs": fetchMs,
+			"proofMs":   proofMs,
+			"envelope":  result,
+		})
+		return
+	}
+	w.Header().Set("Server-Timing", fmt.Sprintf("enclave;dur=%d, proof;dur=%d", fetchMs, proofMs))
+	writeJSON(w, http.StatusOK, result)
 }
 
 func (s *parentServer) loadPolicyJSON(name string) ([]byte, error) {
@@ -422,6 +467,23 @@ func writeFailure(w http.ResponseWriter, httpStatus int, stage, code, msg string
 		Message:        msg,
 		UpstreamStatus: upstreamStatus,
 	})
+}
+
+func acceptsNDJSON(r *http.Request) bool {
+	for _, part := range strings.Split(r.Header.Get("Accept"), ",") {
+		mediaType, _, _ := strings.Cut(part, ";")
+		if strings.EqualFold(strings.TrimSpace(mediaType), "application/x-ndjson") {
+			return true
+		}
+	}
+	return false
+}
+
+func writeNDJSON(w http.ResponseWriter, rc *http.ResponseController, payload any) {
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(payload)
+	_ = rc.Flush()
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {

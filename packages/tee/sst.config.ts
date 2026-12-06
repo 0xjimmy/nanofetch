@@ -30,6 +30,10 @@ export default $config({
     const parentPort = positiveInt("NANOFETCH_PARENT_PORT", 8080, 65535);
     const enclaveCpus = positiveInt("NANOFETCH_ENCLAVE_CPUS", 2);
     const enclaveMemoryMib = positiveInt("NANOFETCH_ENCLAVE_MEMORY_MIB", 2048);
+    const tunnelSecretArn = process.env["NANOFETCH_TUNNEL_SECRET_ARN"]?.trim();
+    if (tunnelSecretArn && !/^arn:aws(?:-[a-z]+)?:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[A-Za-z0-9/_+=.@-]+$/.test(tunnelSecretArn)) {
+      throw new Error("NANOFETCH_TUNNEL_SECRET_ARN must identify a specific Secrets Manager secret.");
+    }
 
     const cidr = process.env["NANOFETCH_ALLOWED_CIDR"]?.trim() ?? "";
     const [ip = "", prefix] = cidr.split("/");
@@ -72,6 +76,7 @@ export default $config({
         Statement: [
           { Effect: "Allow", Action: ["s3:GetObject"], Resource: [$interpolate`${bucket.arn}/*`] },
           { Effect: "Allow", Action: ["s3:ListBucket"], Resource: [bucket.arn] },
+          ...(tunnelSecretArn ? [{ Effect: "Allow", Action: ["secretsmanager:GetSecretValue"], Resource: [tunnelSecretArn] }] : []),
         ],
       }),
     });
@@ -182,11 +187,26 @@ ${bootstrap}`,
       tags: { ...hostTags, Name: `nanofetch-${stage}-nitro` },
     }, { dependsOn: [route, artifactRead, ssm] });
 
+    const fleetControl = process.env["NANOFETCH_FLEET_ENABLED"] === "1" ? new sst.aws.Function("NitroFleetControl", {
+      handler: "fleet/control.handler",
+      timeout: "15 seconds",
+      url: { authorization: "none", cors: false },
+      environment: {
+        NANOFETCH_INSTANCE_ID: host.id,
+        NANOFETCH_FLEET_CONTROL_TOKEN: new sst.Secret("FleetControlToken").value,
+      },
+      permissions: [
+        { actions: ["ec2:DescribeInstances"], resources: ["*"], conditions: [{ test: "StringEquals", variable: "aws:RequestedRegion", values: [region] }] },
+        { actions: ["ec2:StartInstances", "ec2:StopInstances"], resources: [host.arn] },
+      ],
+    }) : undefined;
+
     return {
       stage,
       region,
       instanceId: host.id,
       parentApiUrl: $interpolate`http://${host.publicIp}:${parentPort}`,
+      ...(fleetControl ? { fleetControlUrl: fleetControl.url } : {}),
       artifactBucket: bucket.bucket,
       roleName: role.name,
       instanceProfileName: profile.name,

@@ -39,18 +39,7 @@ RestartSec=2
 [Install]
 WantedBy=multi-user.target
 UNIT
-cat > /etc/systemd/system/nanofetch-parent.service <<'UNIT'
-[Unit]
-Description=NanoFetch HTTP API and virtual socket relay
-Wants=nanofetch-enclave.service
-After=nanofetch-enclave.service network-online.target
-[Service]
-EnvironmentFile=/opt/nanofetch/config.env
-ExecStart=/opt/nanofetch/nanofetch-parent -listen 0.0.0.0:${NANOFETCH_PARENT_PORT} -enclave-cid 16 -policies-dir /opt/nanofetch/policies/feeds -ca-dir /opt/nanofetch/policies/ca
-Restart=on-failure
-[Install]
-WantedBy=multi-user.target
-UNIT
+install -m 644 build/nanofetch-parent.service /etc/systemd/system/nanofetch-parent.service
 systemctl daemon-reload
 systemctl enable --now nanofetch-enclave.service nanofetch-parent.service
 ready() {

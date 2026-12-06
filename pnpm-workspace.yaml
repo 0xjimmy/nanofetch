@@ -2,3 +2,8 @@ packages:
   - "packages/circuits"
   - "packages/policies"
   - "packages/tee"
+  - "packages/service"
+allowBuilds:
+  esbuild: true
+minimumReleaseAgeExclude:
+  - viem@2.58.10

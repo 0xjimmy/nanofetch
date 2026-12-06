@@ -4,13 +4,16 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "check": "go test ./...",
+    "check": "go test ./... && node --test fleet/*.test.ts",
     "nitro": "bash scripts/aws.sh",
-    "test:local": "bash scripts/test-local.sh",
+    "test:local": "go -C ../circuits test -tags barretenberg -count=1 ./cmd/nitro-proof",
     "sst:install": "sst install",
     "check:infra": "tsc --noEmit"
   },
   "devDependencies": {
     "sst": "4.17.2"
+  },
+  "dependencies": {
+    "@aws-sdk/client-ec2": "^3.1185.0"
   }
 }

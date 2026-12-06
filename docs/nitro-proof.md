@@ -26,11 +26,13 @@ The observation circuit supports the fixed Nitro NSM layout with 16 PCRs, four C
 
 ## Parent response and chain reuse
 
-The parent accepts `zk-nitro-v2` or `zk` when a proof release is configured. The caller supplies an independent nonzero challenge. The parent handles one proof job at a time and returns HTTP 429 when the prover is busy. `GET /health` reports whether the proof release is configured and whether a proof job is active.
+The parent only serves ZK observations. The caller supplies a nonzero challenge and can omit `evidenceKind` or set it to `zk-nitro-v2` or `zk`. The parent returns HTTP 503 until a proof release is installed. It handles one proof job at a time and returns HTTP 429 when busy. `GET /health` reports which evidence kind the parent can serve.
 
 The `zk-nitro-v2` response contains `profileId`, `protocolVersion`, both verification key digests, the public commitments and time bounds, `observationPayload`, `observationProof`, and ordered `chainLinks`. Binary payloads and proofs use base64. The response includes `rawEvidence` and the decoded `observation`. The response does not provide confidentiality for those values.
 
 The caller can send up to 16 `knownChainStates` digests. A matching digest lets the parent omit proofs for the corresponding prefix. Each omitted link has `cached: true`. The native verifier still checks a proof for every link against all the expected public inputs. The caller must keep the prefix proofs and use the same verification key. A `leafBindingHash` match is a cache hint. If the cached proof does not match the current link or its validity interval, request an uncached response.
+
+The gateway uses D1 to index verified links and R2 to store proof bytes. It restores cached links and checks the full proof with a native verifier before archiving or settling a request. The archive contains every proof inline. [Gateway and cache setup](../packages/service/README.md)
 
 ## What the Solidity verifiers check
 

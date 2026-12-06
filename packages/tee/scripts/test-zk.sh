@@ -22,17 +22,6 @@ cp "$release_dir/nitro_observation.vk" "$release_dir/nitro_chain.vk" "$release_d
 (cd ../circuits && go build -o "$dir/nitro-proof" ./cmd/nitro-proof)
 cp "${BB_BIN:-$(command -v bb)}" "$dir/bb"
 
-# Confirm the raw format still works with the proof release installed.
-raw_challenge=$(openssl rand -hex 32)
-jq -n --arg feed "$feed" --arg date "$date" --arg ca "$ca_hash" --arg hash "$hash" --arg challenge "$raw_challenge" \
-  '{evidenceKind:"raw-nitro-v2",feed:$feed,caDate:$date,expectedCaHash:$ca,expectedPolicyHash:$hash,challenge:$challenge}' > "$dir/request-raw.json"
-curl --fail-with-body --max-time 45 -sS -H 'Content-Type: application/json' --data-binary "@$dir/request-raw.json" \
-  -o "$dir/response-raw.json" "$endpoint/observe"
-jq -e 'keys == ["attestationDoc", "canonicalPayload", "evidenceKind"] and .evidenceKind == "raw-nitro-v2"' \
-  "$dir/response-raw.json" >/dev/null
-go run ./verify --response "$dir/response-raw.json" --policy "$dir/policy.json" --ca "$dir/ca.pem" \
-  --measurements "$dir/measurements.json" --challenge "$raw_challenge" > "$dir/verified-raw.json"
-
 # The cold request proves all four certificate links and the observation.
 challenge=$(openssl rand -hex 32)
 jq -n --arg feed "$feed" --arg date "$date" --arg ca "$ca_hash" --arg hash "$hash" --arg challenge "$challenge" \

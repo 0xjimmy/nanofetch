@@ -1,0 +1,16 @@
+[Unit]
+Description=NanoFetch HTTP API and virtual socket relay
+Wants=nanofetch-enclave.service network-online.target
+Requires=chronyd.service
+After=nanofetch-enclave.service network-online.target chronyd.service
+
+[Service]
+EnvironmentFile=/opt/nanofetch/config.env
+# Nitro signs with its own clock. Do not serve before the parent clock is synchronized.
+ExecStartPre=/usr/bin/chronyc waitsync 60 0.001 0 1
+ExecStart=/opt/nanofetch/nanofetch-parent -listen=0.0.0.0:${NANOFETCH_PARENT_PORT} -enclave-cid 16 -policies-dir /opt/nanofetch/policies/feeds -ca-dir /opt/nanofetch/policies/ca
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

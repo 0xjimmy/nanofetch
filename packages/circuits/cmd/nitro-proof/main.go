@@ -241,9 +241,12 @@ func cachedPrefixLen(links []evm.ChainLinkStatement, known []string) int {
 
 func run(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) error {
 	if len(args) < 1 {
-		return fmt.Errorf("usage: nitro-proof witness-obs|witness-chain-link|prove|verify [flags]")
+		return fmt.Errorf("usage: nitro-proof witness-obs|witness-chain-link|prove|verify|serve [flags]")
 	}
 	mode := args[0]
+	if mode == "serve" {
+		return serveVerifier(ctx, args[1:])
+	}
 	flags := flag.NewFlagSet(mode, flag.ContinueOnError)
 	bbPath := flags.String("bb", "bb", "Barretenberg CLI 6.0.0 executable")
 	noirExec := flags.String("noir-execute", "noir-execute", "Noir 1.0.0 witness executor")

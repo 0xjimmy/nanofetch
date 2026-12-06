@@ -5,9 +5,9 @@
 The Go package implements direct Nitro evidence v2. Every fetch produces one attestation that binds the result and policy to the measured program. An operator can run a fresh host with the same image. The consumer pins the release measurements, feed policy and HTTPS CA digest.
 
 1. Generate and validate the fixed policy with the policy package.
-2. Run the enclave and relay. Verify the raw observation with the Go CLI.
-3. Run the [TEE lifecycle](../packages/tee/README.md#run-the-checks) to exercise all feeds, restart the enclave on hardware, and remove the test stage.
-4. Run the [Barretenberg checks](../packages/circuits/README.md) for the observation proof and its certificate-link proofs. The native verifier also requires the raw verifier to accept the evidence.
+2. Run the [TEE lifecycle](../packages/tee/README.md#run-the-checks) to restart the enclave, verify cold and cached proofs on hardware, and remove the test stage.
+3. Run the [Barretenberg checks](../packages/circuits/README.md) for the observation proof and its certificate-link proofs. The native verifier checks the original Nitro evidence too.
+4. Run the [gateway checks](../packages/service/README.md#check-the-gateway) to verify D1 and R2 cache reuse and archive delivery.
 5. Qualify proof-only verification before adding an on-chain consumer. Resolve the [constraint diagnostic and application checks](nitro-proof.md#what-the-solidity-verifiers-check).
 
 The former registration and update design below records the v1 work, including the original service and backend research. For current implementation and acceptance criteria, use the v2 specification and package guide. [Current specification](spec.md) · [Go package](../packages/tee/README.md) · [Direct evidence acceptance plan](signed-observation-plan.md)
@@ -203,7 +203,7 @@ AcceptedCaBundles (updatable ONLY by caAdmin; cannot touch URL, params, schema, 
 - [x] **Stage 0. Fixed price policies.** The package ships a static JSON Schema and fixed BTC examples for Binance Spot, Binance Futures, Lighter, and Hyperliquid. The three commands generate a policy, verify its ID and hash, or fetch a verified curl.se PEM bundle. They write results to stdout. The caller owns any files it saves.
 - [x] **Stage 1 — Live AWS Nitro EC2 E2E (without ZK proving):**
   - [x] Root SST v4 stack (`sst.config.ts`: private S3 artifact bucket, least-privilege read-only EC2 IAM role + SSM Run Command / Session Manager without `ssm:GetParameter*`, dedicated zero-NAT VPC, canonical caller-CIDR security group, AL2023 Nitro-enabled EC2 instance) + repeatable lifecycle scripts (`scripts/e2e-{check-aws,up,test-aws,status,destroy}.sh`).
-  - [x] Go protocol codec/extractor (`packages/tee/protocol`), Nitro enclave binary (`packages/tee/enclave`), EC2 parent job API + vsock-to-TCP public-IP relay (`packages/tee/parent`), standalone `raw-nitro` verifier (`packages/tee/verify`), reproducible EIF build (`packages/tee/build/Dockerfile`), local live HTTPS E2E (`scripts/test-local.sh`), and live AWS Nitro hardware E2E verified on `c6i.xlarge` (`ap-southeast-2`, non-debug EIF, reproducible PCR0/1/2, live Hyperliquid & Binance observations verified against AWS Nitro Root-G1, and clean teardown).
+  - [x] Go protocol codec/extractor (`packages/tee/protocol`), Nitro enclave binary (`packages/tee/enclave`), EC2 parent job API + vsock-to-TCP public-IP relay (`packages/tee/parent`), standalone `raw-nitro` verifier (`packages/tee/verify`), reproducible EIF build (`packages/tee/build/Dockerfile`), local HTTPS test, and live AWS Nitro hardware check on `c6i.xlarge` (`ap-southeast-2`, non-debug EIF, reproducible PCR0/1/2, live Hyperliquid and Binance observations verified against AWS Nitro Root-G1, and clean teardown).
 - [ ] **Stage 2 — Native ProveKit circuits & EC2 proving (`packages/circuits`)**
 - [ ] **Stage 3 — Complete feed & interoperability coverage**
 - [ ] **Stage 4 — Release artifacts**
