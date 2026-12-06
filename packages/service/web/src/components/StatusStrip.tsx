@@ -1,85 +1,146 @@
+import { GlassButton } from "@/components/liquid-glass/glass-button";
+import { GlassTabs } from "@/components/liquid-glass/glass-tabs";
+import { useState } from "react";
 import type { ServiceHealthResponse } from "../../../src/types.ts";
-import { Badge } from "./Shared.tsx";
+import { RefreshIcon } from "./Icons.tsx";
+import { Badge, formatDate } from "./Shared.tsx";
+import { Alert, AlertDescription } from "./ui/alert.tsx";
+import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "./ui/card.tsx";
 
-export function StatusStrip({
-  onRefresh,
-  health,
-  loading,
-  error,
-  cacheEntries,
-}: {
+export function StatusStrip({ onRefresh, health, loading, error, checkedAt }: {
   onRefresh: () => void;
   health: ServiceHealthResponse | undefined;
   loading: boolean;
   error: string | undefined;
-  cacheEntries: number | undefined;
+  checkedAt: number | undefined;
 }) {
+  const [view, setView] = useState<"subsystems" | "measurements">("subsystems");
   const prover = health?.prover;
   const verifier = health?.verifier;
-  const fleetState = prover?.fleetState;
-  const zk = prover?.supportedEvidenceKinds.includes("zk-nitro-v2") === true;
+  const fleet = prover?.fleetState;
+  const sandbox = health?.sandbox === true;
   const archiveReady = health?.storage.d1Ready && health.storage.r2Ready;
-  const localStorage = health?.storage.kind === "memory";
-  const activeEntries = cacheEntries ?? health?.cacheAdapter.activeEntries;
-  const measurements = health?.measurements;
-  const verifierDown = verifier?.reachable === false;
-  const gatewayState = loading ? "Connecting" : verifierDown ? "Degraded" : health ? "Live" : error ? "Unavailable" : "Unknown";
+  const proverStatus = sandbox ? "Simulated" : fleet === "starting" ? "Starting" : fleet === "stopping" ? "Stopping"
+    : fleet === "stopped" ? "Standby" : prover?.reachable ? "Reachable"
+      : prover ? (prover.configured ? "Unreachable" : "Not configured") : "Unknown";
+
+  const rows: Array<{
+    name: string;
+    value: string;
+    detail: string;
+    tone?: "good" | "bad" | "progress" | "neutral";
+  }> = [
+    {
+      name: "Gateway",
+      value: loading && !health ? "Connecting" : error ? "Unavailable" : health?.ok ? "Live" : health ? "Degraded" : "Unknown",
+      tone: error || health?.ok === false ? "bad" : health?.ok ? "good" : "neutral",
+      detail: health?.runtime === "cloudflare-worker" ? "Cloudflare Worker" : health?.runtime === "node-dev" ? "Local Node gateway" : "Gateway runtime",
+    },
+    {
+      name: "Nitro prover",
+      value: proverStatus,
+      tone: sandbox ? "neutral" : fleet === "starting" || fleet === "stopping" ? "progress" : prover?.reachable ? "good" : proverStatus === "Unreachable" ? "bad" : "neutral",
+      detail: sandbox ? "No EC2 host" : prover?.activeJobs !== undefined ? `${prover.activeJobs} active jobs` : "Active job count unavailable",
+    },
+    {
+      name: "Native verifier",
+      value: sandbox ? "Simulated" : verifier?.reachable ? "Reachable" : verifier ? "Unreachable" : "Unknown",
+      tone: sandbox ? "neutral" : verifier?.reachable ? "good" : verifier ? "bad" : "neutral",
+      detail: sandbox ? "Sandbox adapter" : verifier?.error ?? "Checks completed evidence",
+    },
+    {
+      name: "Proof archive",
+      value: health?.storage.kind === "memory" ? "Local memory" : archiveReady ? "Ready" : health ? "Not ready" : "Unknown",
+      tone: archiveReady && !sandbox ? "good" : health && !archiveReady ? "bad" : "neutral",
+      detail: "Public historical evidence",
+    },
+    {
+      name: "Certificate proof cache",
+      value: health ? String(health.cacheAdapter.activeEntries) : "Unknown",
+      detail: health ? "Active cache entries" : "Cache count unavailable",
+    },
+    {
+      name: "Proof profile",
+      value: sandbox ? "Sandbox fixtures" : prover?.zkEnabled ? "Barretenberg ZK" : "Not reported",
+      detail: sandbox ? "Placeholder proofs" : prover?.profileId ?? "Gateway prover capabilities",
+    },
+  ];
 
   return (
-    <section className="status-panel" aria-label="Gateway status">
-      <div className="row">
-        <button className="button" type="button" disabled={loading} onClick={onRefresh}>Refresh status</button>
+    <div className="grid gap-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          {health?.measurements ? (
+            <GlassTabs
+              aria-label="Status views"
+              size="md"
+              value={view}
+              onValueChange={setView}
+              options={[
+                { value: "subsystems", label: "Subsystems" },
+                { value: "measurements", label: "Enclave PCRs" },
+              ]}
+            />
+          ) : null}
+          <p className="text-sm text-muted-foreground">
+            Last checked <span className="font-mono text-xs">{formatDate(checkedAt)}</span>
+          </p>
+        </div>
+        <GlassButton size="md" material="clear" icon={<RefreshIcon />} onClick={onRefresh} disabled={loading}>
+          {loading ? "Checking…" : "Refresh status"}
+        </GlassButton>
       </div>
-      {error && <div className="status-error" role="status">{error}</div>}
-      {!error && verifierDown && <div className="status-error" role="status">{verifier.error ?? "The gateway proof verifier is unavailable."}</div>}
-      <div className="status-grid">
-        <div className="status-cell">
-          <span className="field-label">Cloudflare Gateway</span>
-          <div><Badge tone={loading ? "progress" : verifierDown ? "bad" : health ? "good" : error ? "bad" : "neutral"}>{gatewayState}</Badge></div>
-          <span className="muted">{verifierDown ? "Native verifier unreachable" : health?.runtime === "node-dev" ? "Local Node gateway" : health?.runtime === "cloudflare-worker" ? "Cloudflare Worker" : "Gateway runtime"}</span>
+
+      {error && (
+        <Alert variant="destructive" role="status">
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
+      )}
+      {sandbox && (
+        <Alert>
+          <AlertDescription>The local sandbox does not contact AWS Nitro or the native verifier.</AlertDescription>
+        </Alert>
+      )}
+
+      {view === "subsystems" || !health?.measurements ? (
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          {rows.map(({ name, value, detail, tone }) => (
+            <Card key={name} className="gap-3 bg-card/85 py-4 backdrop-blur-sm">
+              <CardHeader className="flex flex-row items-center justify-between gap-2 px-5">
+                <CardTitle className="text-sm font-medium text-muted-foreground">{name}</CardTitle>
+                <Badge tone={tone}>{value}</Badge>
+              </CardHeader>
+              <CardContent className="px-5">
+                <p className="wrap-anywhere text-sm font-medium">{detail}</p>
+              </CardContent>
+            </Card>
+          ))}
         </div>
-        <div className="status-cell">
-          <span className="field-label">AWS Nitro EC2 Prover</span>
-          <div><Badge tone={prover?.reachable ? "good" : fleetState === "starting" || fleetState === "stopping" ? "progress"
-            : fleetState === "stopped" || fleetState === "unknown" || !prover ? "neutral" : "bad"}>
-            {prover?.reachable ? "Reachable" : fleetState === "stopped" ? "Stopped"
-              : fleetState === "starting" ? "Starting" : fleetState === "stopping" ? "Stopping"
-                : fleetState === "unknown" ? "State unknown"
-                : prover ? prover.configured ? "Unreachable" : "Not configured" : "Unknown"}
-          </Badge></div>
-          <span className="muted">Version {prover?.version ?? "—"} · Active jobs {prover?.activeJobs ?? "—"}</span>
-        </div>
-        <div className="status-cell">
-          <span className="field-label">Observation proof</span>
-          <div><Badge tone={zk ? "good" : "neutral"}>{zk ? "Barretenberg ZK"
-            : fleetState === "stopped" ? "Starts on request" : fleetState === "starting" ? "Waiting for Nitro"
-              : "ZK prover unavailable"}</Badge></div>
-          <span className="muted">{prover?.profileId ?? "Parent capability report"}</span>
-        </div>
-        <div className="status-cell">
-          <span className="field-label">D1 + R2 Archive</span>
-          <div><Badge tone={archiveReady ? "good" : health && !localStorage ? "bad" : "neutral"}>
-            {localStorage ? "Local memory" : archiveReady ? "Ready" : health ? "Not ready" : "Unknown"}
-          </Badge></div>
-          <span className="muted">Replay saved evidence</span>
-        </div>
-        <div className="status-cell">
-          <span className="field-label">Sub-Proof Cache</span>
-          <div><Badge tone={activeEntries !== undefined ? "good" : "neutral"}>{activeEntries ?? "—"} active</Badge></div>
-          <span className="muted">{health?.cacheAdapter.name ?? "Gateway cache"}</span>
-        </div>
-      </div>
-      <details className="measurement-drawer">
-        <summary>Enclave PCR0–2</summary>
-        {measurements ? (
-          <dl className="measurements">
-            <dt>Hash algorithm</dt><dd>{measurements.HashAlgorithm}</dd>
-            <dt>PCR0</dt><dd><code>{measurements.PCR0}</code></dd>
-            <dt>PCR1</dt><dd><code>{measurements.PCR1}</code></dd>
-            <dt>PCR2</dt><dd><code>{measurements.PCR2}</code></dd>
-          </dl>
-        ) : <p className="muted">Connect a gateway to read the enclave measurements.</p>}
-      </details>
-    </section>
+      ) : (
+        <Card className="bg-card/85 py-0 backdrop-blur-sm">
+          <CardHeader className="border-b border-border/60 px-6 py-5">
+            <CardTitle className="font-display text-xl">Enclave measurements</CardTitle>
+            <CardDescription>Pinned AWS Nitro PCR0–PCR2 digests ({health.measurements.HashAlgorithm}).</CardDescription>
+          </CardHeader>
+          <CardContent className="px-6 py-5">
+            <dl className="grid min-w-0 gap-4 text-sm sm:grid-cols-[9rem_minmax(0,1fr)]">
+              <dt className="text-muted-foreground">Hash algorithm</dt>
+              <dd className="font-mono text-xs">{health.measurements.HashAlgorithm}</dd>
+              <dt className="text-muted-foreground">PCR0</dt>
+              <dd><code>{health.measurements.PCR0}</code></dd>
+              <dt className="text-muted-foreground">PCR1</dt>
+              <dd><code>{health.measurements.PCR1}</code></dd>
+              <dt className="text-muted-foreground">PCR2</dt>
+              <dd><code>{health.measurements.PCR2}</code></dd>
+            </dl>
+          </CardContent>
+          <CardFooter className="justify-end border-t border-border/60 px-6 py-4">
+            <GlassButton type="button" size="md" material="clear" onClick={() => setView("subsystems")}>
+              Back to subsystems
+            </GlassButton>
+          </CardFooter>
+        </Card>
+      )}
+    </div>
   );
 }

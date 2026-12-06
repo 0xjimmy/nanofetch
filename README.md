@@ -9,7 +9,7 @@ NanoFetch turns public HTTPS responses into structured observations that an appl
 - **Verified observations.** Each result includes a Barretenberg observation proof and its Nitro certificate-link proofs. The verifier checks the proofs and the signed Nitro document.
 - **Fixed & dynamic price feeds.** The policy package ships 18 BTC definitions across Binance, Lighter and Hyperliquid, and self-hosted operators can add or edit custom HTTPS feeds via `nanofetch.config.json` or live in the `/admin` panel.
 - **One-command local sandbox & self-hosting.** Try everything locally with zero cloud accounts via `pnpm nf sandbox`, or deploy AWS prover-only or full AWS + Cloudflare stacks from the unified root [`sst.config.ts`](sst.config.ts) with `pnpm nf deploy`. [Self-Hosting Guide](docs/self-hosting.md)
-- **Hosted proof gateway & Admin Panel.** Single-origin Cloudflare Worker serving the API, Demo Console (`/`), browser offline WASM verifier, and Auth.js (Email + Passkey) Admin Panel (`/admin`) for live feed, pricing, payment network, and API key management. [Gateway setup](packages/service/README.md)
+- **Hosted proof gateway and web app.** The Cloudflare Worker serves the API, the Playground and browser verifier (`/demo`), the service status page (`/status`), and the developer guides (`/docs`). The Admin Panel (`/admin`) requires Auth.js email or passkey sign-in to manage feeds, payment settings, and API keys. [Gateway setup](packages/service/README.md)
 
 ## Quickstart & Self-Hosting
 

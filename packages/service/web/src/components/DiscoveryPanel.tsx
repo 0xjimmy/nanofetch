@@ -1,6 +1,12 @@
+import { GlassButton } from "@/components/liquid-glass/glass-button";
+import { GlassTabs } from "@/components/liquid-glass/glass-tabs";
 import { useEffect, useState } from "react";
 import { errorMessage, getLlmsTxt, getOpenApi, isRecord } from "../lib/api.ts";
+import { LoadingStatus } from "./Activity.tsx";
+import { RefreshIcon } from "./Icons.tsx";
 import { Badge, CodeBlock, CopyBlock } from "./Shared.tsx";
+import { Alert, AlertDescription } from "./ui/alert.tsx";
+import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "./ui/card.tsx";
 
 type Resource<T> =
   | { kind: "loading" }
@@ -15,6 +21,7 @@ function paymentInfo(api: Record<string, unknown>) {
 
 export function DiscoveryPanel({ baseUrl }: { baseUrl: string }) {
   const [rev, setRev] = useState(0);
+  const [apiTab, setApiTab] = useState<"offers" | "openapi">("offers");
   const [api, setApi] = useState<Resource<Record<string, unknown>>>({ kind: "loading" });
   const [llms, setLlms] = useState<Resource<string>>({ kind: "loading" });
 
@@ -41,52 +48,82 @@ export function DiscoveryPanel({ baseUrl }: { baseUrl: string }) {
   }
 
   return (
-    <section className="panel" aria-labelledby="discovery-title">
-      <header className="panel-header row split wrap">
-        <div>
-          <p className="eyebrow">Live API documentation</p>
-          <h2 id="discovery-title">Agent discovery</h2>
-          <p className="muted">Read the gateway contract and current payment offers.</p>
-        </div>
-        <button className="button" type="button" onClick={reload} disabled={api.kind === "loading" || llms.kind === "loading"}>
-          Reload discovery
-        </button>
-      </header>
-      <div className="panel-body discovery-grid">
-        <div className="flow">
-          <h3>GET /openapi.json</h3>
-          {api.kind === "loading" && <p className="muted" role="status">Loading OpenAPI…</p>}
-          {api.kind === "error" && <p className="inline-error" role="alert">{api.message}</p>}
-          {api.kind === "loaded" && (
-            <>
-              <div className="flow-small">
-                <h4>x-payment-info</h4>
-                {offers.length > 0 && (
-                  <ul className="offer-list">
-                    {offers.map((offer, index) => (
-                      <li key={index} className="row wrap split">
-                        <span>{String(offer.evidenceKind ?? "Evidence")}</span>
-                        <Badge tone="progress">{String(offer.price ?? offer.amount ?? "—")} {String(offer.asset ?? "")}</Badge>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-                {info === undefined ? <p className="muted">This gateway did not publish payment offers.</p> : <CodeBlock value={info} />}
-              </div>
-              <details className="code-drawer">
-                <summary>Full OpenAPI document</summary>
-                <CodeBlock value={api.data} />
-              </details>
-            </>
+    <Card aria-labelledby="discovery-title" className="bg-card/85 py-0 backdrop-blur-sm">
+      <CardHeader className="border-b border-border/60 px-6 py-5">
+        <p className="font-mono text-xs font-medium tracking-wider text-muted-foreground uppercase">Live API documentation</p>
+        <CardTitle id="discovery-title" className="font-display text-2xl tracking-tight">Agent discovery</CardTitle>
+        <CardDescription>Read the gateway contract and current payment offers.</CardDescription>
+      </CardHeader>
+
+      <CardContent className="grid min-w-0 gap-6 px-6 py-6 lg:grid-cols-2">
+        <div className="grid min-w-0 content-start gap-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="font-mono text-sm font-medium">GET /openapi.json</h3>
+            <GlassTabs
+              aria-label="OpenAPI view"
+              size="sm"
+              value={apiTab}
+              onValueChange={setApiTab}
+              options={[
+                { value: "offers", label: "Payment offers" },
+                { value: "openapi", label: "Full schema" },
+              ]}
+            />
+          </div>
+
+          {api.kind === "loading" && <LoadingStatus>Loading OpenAPI…</LoadingStatus>}
+          {api.kind === "error" && (
+            <Alert variant="destructive">
+              <AlertDescription>{api.message}</AlertDescription>
+            </Alert>
+          )}
+          {api.kind === "loaded" && apiTab === "offers" && (
+            <div className="grid min-w-0 content-start gap-3">
+              {offers.length > 0 && (
+                <ul className="grid gap-2">
+                  {offers.map((offer, index) => (
+                    <li key={index} className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-xl border bg-muted/40 px-3.5 py-2.5 text-sm">
+                      <span>{String(offer.evidenceKind ?? "Evidence")}</span>
+                      <Badge tone="progress">{String(offer.price ?? offer.amount ?? "—")} {String(offer.asset ?? "")}</Badge>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {info === undefined
+                ? <p className="wrap-anywhere text-sm text-muted-foreground">This gateway did not publish payment offers.</p>
+                : <div className="max-h-72 overflow-auto"><CodeBlock value={info} /></div>}
+            </div>
+          )}
+          {api.kind === "loaded" && apiTab === "openapi" && (
+            <div className="max-h-80 overflow-auto">
+              <CodeBlock value={api.data} />
+            </div>
           )}
         </div>
-        <div className="flow">
-          <h3>GET /llms.txt</h3>
-          {llms.kind === "loading" && <p className="muted" role="status">Loading agent instructions…</p>}
-          {llms.kind === "error" && <p className="inline-error" role="alert">{llms.message}</p>}
+
+        <div className="grid min-w-0 content-start gap-4">
+          <h3 className="font-mono text-sm font-medium">GET /llms.txt</h3>
+          {llms.kind === "loading" && <LoadingStatus>Loading agent instructions…</LoadingStatus>}
+          {llms.kind === "error" && (
+            <Alert variant="destructive">
+              <AlertDescription>{llms.message}</AlertDescription>
+            </Alert>
+          )}
           {llms.kind === "loaded" && <CopyBlock label="Agent instructions" value={llms.data} />}
         </div>
-      </div>
-    </section>
+      </CardContent>
+
+      <CardFooter className="justify-end border-t border-border/60 px-6 py-4">
+        <GlassButton
+          size="md"
+          material="clear"
+          icon={<RefreshIcon />}
+          onClick={reload}
+          disabled={api.kind === "loading" || llms.kind === "loading"}
+        >
+          Reload discovery
+        </GlassButton>
+      </CardFooter>
+    </Card>
   );
 }

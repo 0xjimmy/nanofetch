@@ -7,5 +7,11 @@ allowBuilds:
   workerd: true
   esbuild: true
   msgpackr-extract: false
+saveExact: true
+overrides:
+  # Patched versions for the local Wrangler runtime.
+  miniflare>sharp: 0.35.5
+  miniflare>undici: 7.30.1
+  miniflare>ws: 8.23.1
 minimumReleaseAgeExclude:
   - viem@2.58.10

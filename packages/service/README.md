@@ -107,7 +107,7 @@ pnpm --dir packages/service test:zk:fleet http://127.0.0.1:8787 "$NANOFETCH_FLEE
 
 ## Deploy with the Unified Root SST Stack (Recommended)
 
-Use the unified root [`sst.config.ts`](../../sst.config.ts) and `pnpm nf` CLI—no manual Cloudflare Tunnel, Cloudflare Access, or manual D1 SQL execution is required. `GatewayApp` reaches EC2 through the AWS VPC-attached streaming `NitroProverProxy` Lambda with bearer auth, verifies proofs via the stateless `NitroProofVerifier` Lambda, and serves the Demo Console and `/admin` panel from the same origin.
+Use the root [`sst.config.ts`](../../sst.config.ts) and the `pnpm nf` CLI. You do not need to set up Cloudflare Tunnel, Cloudflare Access, or run D1 SQL manually. `GatewayApp` reaches EC2 through the AWS VPC-attached `NitroProverProxy` Lambda with bearer authentication. It verifies proofs through the stateless `NitroProofVerifier` Lambda. The gateway serves the API, home page, Playground (`/demo`), status page (`/status`), guides (`/docs`), and Admin Panel (`/admin`) from one origin.
 
 1. Authenticate AWS CLI (`aws sso login` / `aws configure`) and Wrangler (`wrangler login` or `CLOUDFLARE_API_TOKEN`).
 2. Run preflight & deploy:
