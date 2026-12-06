@@ -1,7 +1,0 @@
-[package]
-name = "nitro_chain"
-type = "bin"
-compiler_version = "=1.0.0"
-
-[dependencies]
-nitro_common = { path = "../common" }

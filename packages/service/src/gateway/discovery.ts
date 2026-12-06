@@ -1,3 +1,4 @@
+import { PROFILE_ID,ZK_EVIDENCE } from "../protocol/statement.ts";
 import { PAYMENT_NETWORK } from "../payments/index.ts";
 import type { GatewayRuntimeSettings, VariantBrandInfo } from "../types.ts";
 
@@ -134,13 +135,10 @@ export function openApiDocument(
         operationId: "getArchive", parameters: [id],
         responses: { "200": json("Archived evidence.", "ArchiveDetail"), "404": json("Observation not found.", "Error") },
       } },
-      "/v1/cache": { get: {
-        operationId: "getCache", parameters: [query("profileId")],
-        responses: { "200": json("Active prover cache entries.", "Cache") },
-      } },
+
       "/v1/verify": { post: {
         operationId: "verify",
-        summary: "Verify a Barretenberg observation and its Nitro evidence",
+        summary: "Verify a NanoFetch observation proof",
         description: "Checks a complete ZK proof bundle against the caller's policy and challenge.",
         requestBody: body("VerifyRequest"),
         responses: {
@@ -162,6 +160,12 @@ export function openApiDocument(
         Bearer: { type: "http", scheme: "bearer" },
       },
       schemas: {
+        ProofEnvelope: {...object({
+          evidenceKind: {const:ZK_EVIDENCE},profileId:{const:PROFILE_ID},
+          publicPayload:{type:"string",contentEncoding:"base64",maxLength:352},
+          chainValidFromMs:{type:"string",pattern:"^[1-9][0-9]*$"},chainValidUntilMs:{type:"string",pattern:"^[1-9][0-9]*$"},
+          proof:{type:"string",contentEncoding:"base64",minLength:512,maxLength:512},
+        }),additionalProperties:false},
         Policy: object({ version: count, name: string, feedId: hash, request: record, output: array(record), time: record }),
         PolicyCatalog: object({ feeds: array(object({
           name: string, policyHash: hash, requestHash: hash, feedId: hash, policy: schema("Policy"),
@@ -176,7 +180,7 @@ export function openApiDocument(
         Observation: object({
           jobId: string, observationId: string, feedName: nullable(string), profileId: nullable(string),
           evidenceKind: string, protocolVersion: count, observedAtMs: count, header: record, decoded: record,
-          formatted: record, commitments: record, evidence: record, receipt: nullable(record),
+          formatted: record, commitments: record, evidence: schema("ProofEnvelope"), receipt: nullable(record),
           steps: array(record), timings: record,
         }),
         ArchiveSummary: object({
@@ -186,11 +190,11 @@ export function openApiDocument(
           receipt: nullable(record), createdAtMs: count,
         }),
         ArchiveList: object({ observations: array(schema("ArchiveSummary")), count }),
-        ArchiveDetail: { allOf: [schema("ArchiveSummary"), object({ r2Key: string, evidence: record, policy: schema("Policy") }, ["r2Key", "evidence"])] },
+        ArchiveDetail: { allOf: [schema("ArchiveSummary"), object({ r2Key: string, evidence: schema("ProofEnvelope"), policy: schema("Policy") }, ["r2Key", "evidence"])] },
         VerifyRequest: {
           ...object({
             ...selection,
-            evidence: record,
+            evidence: schema("ProofEnvelope"),
             expectedPolicyHash: hash, expectedCaHash: hash, expectedChallenge: hash,
           }, ["evidence", "expectedChallenge"]),
           ...feedOrPolicy,
@@ -201,9 +205,8 @@ export function openApiDocument(
         }, ["ok", "checks"]),
         Health: object({
           ok: { type: "boolean" }, service: string, runtime: string, storage: record, prover: record,
-          verifier: record, cacheAdapter: record, measurements: record, pricing,
+          verifier: record, measurements: record, pricing,
         }),
-        Cache: object({ adapter: string, activeEntries: count, entries: array(record) }),
         Job: object({
           jobId: string, authMode: string, status: string, steps: array(record),
           observationId: nullable(string), error: nullable(schema("Error")),
@@ -228,10 +231,10 @@ export function llmsText(
   const priceLines: string[] = [];
   if (settings) {
     if (settings.auth.mpp.enabled) {
-      priceLines.push(`- \`zk-nitro-v2\` (MPP) costs $${settings.auth.mpp.priceUsd} in ${networkName} ${asset}.`);
+      priceLines.push(`- \`zk-nitro-v3\` (MPP) costs $${settings.auth.mpp.priceUsd} in ${networkName} ${asset}.`);
     }
     if (settings.auth.x402.enabled) {
-      priceLines.push(`- \`zk-nitro-v2\` (x402) costs $${settings.auth.x402.priceUsd} in ${networkName} ${asset}.`);
+      priceLines.push(`- \`zk-nitro-v3\` (x402) costs $${settings.auth.x402.priceUsd} in ${networkName} ${asset}.`);
     }
     if (!settings.auth.mpp.enabled && !settings.auth.x402.enabled) {
       priceLines.push("- Machine payments are currently disabled; authenticate with an API key.");
@@ -272,8 +275,7 @@ export function llmsText(
     "- `GET /v1/health` checks the gateway and prover.",
     "- `GET /v1/jobs/{id}` returns the status for an `X-NanoFetch-Job-Id`.",
     "- `GET /v1/archive` lists observations. `GET /v1/archive/{id}` returns the evidence.",
-    "- `GET /v1/cache` lists active prover cache entries.",
-    "- `POST /v1/verify` checks the complete ZK proof, Nitro attestation, payload commitments, and expected challenge.",
+    "- `POST /v1/verify` checks the observation proof against the expected feed, CA, request, and challenge.",
     "- `GET /openapi.json` returns the route schemas.",
     "",
   ].join("\n");

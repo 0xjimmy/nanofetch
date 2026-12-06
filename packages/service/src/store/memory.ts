@@ -1,8 +1,9 @@
+import { PROFILE_ID, ZK_EVIDENCE } from "../protocol/statement.ts";
 import type {
-  ApiKeyRecord, CacheEntryMeta, GatewayRuntimeSettings, JobRecord, ManagedPolicyRecord,
+  ApiKeyRecord, GatewayRuntimeSettings, JobRecord, ManagedPolicyRecord,
   ObservationDetail, ObservationSummary, PurchaseRecord,
 } from "../types.ts";
-import type { ApiKeyUpdate, CacheBlob, ObservationFilter, ServiceStore, StoreHealth } from "./interface.ts";
+import type { ApiKeyUpdate, ObservationFilter, ServiceStore, StoreHealth } from "./interface.ts";
 import { deserializeArchivePayload, observationPage, observationR2Key, serializeArchivePayload } from "./interface.ts";
 
 function read<K, V>(map: Map<K, V>, key: K): V | null {
@@ -20,10 +21,9 @@ export class MemoryStore implements ServiceStore {
   private settings: GatewayRuntimeSettings | null = null;
   private readonly jobs = new Map<string, JobRecord>();
   private readonly observations = new Map<string, Omit<ObservationDetail, "evidence">>();
+  private readonly quotaOwners = new Map<string, string>();
   private readonly evidence = new Map<string, string>();
   private readonly purchases = new Map<string, PurchaseRecord>();
-  private readonly cache = new Map<string, CacheEntryMeta>();
-  private readonly cacheBlobs = new Map<string, Uint8Array>();
 
   async seedApiKey(key: ApiKeyRecord): Promise<void> {
     if (!this.keys.has(key.keyHash)) this.keys.set(key.keyHash, structuredClone(key));
@@ -87,8 +87,13 @@ export class MemoryStore implements ServiceStore {
   async completeApiKeyObservation(keyHash: string, detail: ObservationDetail): Promise<number | null> {
     if (!detail.receipt) throw new Error("Receipt is required when completing an API key observation");
     const key = this.keys.get(keyHash);
-    if (!key || key.disabled || key.quotaUsed >= key.quotaLimit) return null;
+    if (!key) return null;
+    if (this.observations.has(detail.observationId)) {
+      return this.quotaOwners.get(detail.observationId) === keyHash ? key.quotaLimit - key.quotaUsed : null;
+    }
+    if (key.disabled || key.quotaUsed >= key.quotaLimit) return null;
     this.saveObservationSync(detail);
+    this.quotaOwners.set(detail.observationId, keyHash);
     return key.quotaLimit - ++key.quotaUsed;
   }
 
@@ -123,7 +128,7 @@ export class MemoryStore implements ServiceStore {
   async listObservations(filter: ObservationFilter = {}): Promise<ObservationSummary[]> {
     const { limit, offset } = observationPage(filter);
     return [...this.observations.values()]
-      .filter((item) => (filter.feedName === undefined || item.feedName === filter.feedName)
+      .filter((item) => item.evidenceKind === ZK_EVIDENCE && item.profileId === PROFILE_ID && (filter.feedName === undefined || item.feedName === filter.feedName)
         && (filter.evidenceKind === undefined || item.evidenceKind === filter.evidenceKind)
         && (!filter.settledOnly || item.receipt !== null))
       .sort((left, right) => right.observedAtMs - left.observedAtMs || compareKeys(left.observationId, right.observationId))
@@ -133,7 +138,7 @@ export class MemoryStore implements ServiceStore {
 
   async getObservation(id: string): Promise<ObservationDetail | null> {
     const record = read(this.observations, id);
-    if (!record) return null;
+    if (!record || record.evidenceKind !== ZK_EVIDENCE || record.profileId !== PROFILE_ID) return null;
     const rawEvidence = this.evidence.get(record.r2Key);
     if (rawEvidence === undefined) throw new Error(`Missing archived evidence for observation ${id}`);
     return { ...record, ...deserializeArchivePayload(rawEvidence) };
@@ -161,39 +166,6 @@ export class MemoryStore implements ServiceStore {
     if (!existing) throw new Error(`Missing archived observation ${detail.observationId}`);
     await this.upsertPurchase(purchase);
     existing.receipt = structuredClone(detail.receipt);
-  }
-
-  async listCacheEntries(profileId?: string, nowMs = Date.now()): Promise<CacheEntryMeta[]> {
-    return [...this.cache.values()]
-      .filter((entry) => (profileId === undefined || entry.profileId === profileId) && entry.validUntilMs > nowMs)
-      .sort((left, right) => compareKeys(left.profileId, right.profileId) || compareKeys(left.cacheKey, right.cacheKey))
-      .map((entry) => structuredClone(entry));
-  }
-
-  async upsertCacheEntry(entry: CacheEntryMeta, blob?: CacheBlob): Promise<void> {
-    if (blob !== undefined) {
-      const bytes = typeof blob === "string" ? new TextEncoder().encode(blob) : new Uint8Array(blob);
-      this.cacheBlobs.set(entry.r2Key, bytes.slice());
-    }
-    this.cache.set(JSON.stringify([entry.profileId, entry.cacheKey]), structuredClone(entry));
-  }
-
-  async getCacheBlob(r2Key: string): Promise<Uint8Array | null> {
-    return this.cacheBlobs.get(r2Key)?.slice() ?? null;
-  }
-
-  async pruneExpiredCache(nowMs: number): Promise<number> {
-    let removed = 0;
-    const expiredBlobs = new Set<string>();
-    for (const [key, entry] of this.cache) {
-      if (entry.validUntilMs > nowMs) continue;
-      this.cache.delete(key);
-      expiredBlobs.add(entry.r2Key);
-      removed++;
-    }
-    for (const entry of this.cache.values()) expiredBlobs.delete(entry.r2Key);
-    for (const key of expiredBlobs) this.cacheBlobs.delete(key);
-    return removed;
   }
 
   async healthCheck(): Promise<StoreHealth> {

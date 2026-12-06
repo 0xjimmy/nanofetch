@@ -9,14 +9,6 @@ export interface SavedPaymentAttempt {
 }
 
 const ATTEMPT_STORAGE_KEY = "nanofetch:last-payment-attempt";
-const SELECTOR_RE = /^0x[0-9a-f]{8}$/i;
-
-export function parseCustomSelectors(raw: string | undefined): { valid: boolean; selectors: string[] } {
-  const configured = raw?.split(",").map((item) => item.trim().toLowerCase()).filter(Boolean) ?? [];
-  if (!configured.length) return { valid: true, selectors: [] };
-  if (configured.some((selector) => !SELECTOR_RE.test(selector))) return { valid: false, selectors: [] };
-  return { valid: true, selectors: configured };
-}
 
 export function loadSavedPaymentAttempt(): SavedPaymentAttempt | undefined {
   try {

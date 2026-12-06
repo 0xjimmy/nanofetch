@@ -3,12 +3,12 @@ import { afterEach, expect, it, vi } from "vitest";
 import { createApp } from "../../src/gateway/index.ts";
 import { createPaymentGate } from "../../src/payments/index.ts";
 import { sha256Hex } from "../../src/protocol/index.ts";
-import { testProofs, zkFixture as fixture } from "../../test/bb-fixture.ts";
+import { testProofs, zkFixture as fixture } from "../../test/proof-fixture.ts";
 import { MemoryStore } from "../../src/store/index.ts";
 import type { ProverObserveResult } from "../../src/prover/index.ts";
 import * as api from "../src/lib/api.ts";
 import { archivedCommitments, archivedStartedAtMs } from "../src/lib/evidence.ts";
-import { DEFAULT_VERIFIER_SELECTORS, payAndObserve, replayPaymentAttempt, submitCalldata } from "../src/lib/wallet.ts";
+import { CONSUME_SELECTOR, payAndObserve, replayPaymentAttempt, submitCalldata } from "../src/lib/wallet.ts";
 import type { SavedPaymentAttempt } from "../src/lib/wallet.ts";
 
 const gateway = "https://nanofetch.example";
@@ -32,7 +32,7 @@ async function setup() {
     store, runtime: "node-dev", proofs: testProofs(), nowMs: () => 1796434290500,
     prover: {
       configured: true, observe,
-      async health() { return { ok: true, supportedEvidenceKinds: ["zk-nitro-v2"] }; },
+      async health() { return { ok: true, supportedEvidenceKinds: ["zk-nitro-v3"] }; },
     },
     paymentGate: createPaymentGate({
       realm: "nanofetch.example", recipient: "0x0000000000000000000000000000000000000002",
@@ -55,7 +55,6 @@ it("reads discovery and unpaid payment terms without calling the prover", async 
   const { observe, settle } = await setup();
   expect((await api.getHealth(gateway)).prover.reachable).toBe(true);
   expect(await api.getPolicies(gateway)).toHaveLength(18);
-  expect(await api.getCache(gateway)).toEqual([]);
   expect((await api.getOpenApi(gateway)).openapi).toBe("3.1.0");
   expect(await api.getLlmsTxt(gateway)).toMatch(/NanoFetch/);
 
@@ -90,10 +89,10 @@ it("tracks the API key quota, reads the job, and verifies the archived payload",
   expect(api.createChallenge()).not.toBe(api.createChallenge());
 
   const saved = await api.getArchiveDetail(gateway, live.body.observationId);
-  const canonicalPayload = saved.evidence.rawEvidence?.canonicalPayload;
-  if (!canonicalPayload) throw new Error("Missing canonical payload.");
+  const canonicalPayload = saved.evidence.publicPayload;
+  if (typeof canonicalPayload!=="string") throw new Error("Missing canonical payload.");
   expect(archivedCommitments(canonicalPayload)).toEqual({
-    observationDigest: live.body.commitments.observationDigest, challenge: body.challenge,
+    challenge: body.challenge,
   });
   expect(archivedStartedAtMs(canonicalPayload)).toBe(1796434289838);
   const checked = await api.postVerify(gateway, { feed: body.feed, evidence: saved.evidence, expectedChallenge: body.challenge });
@@ -153,18 +152,18 @@ it.each(["mpp", "x402"] as const)("signs %s and does not settle a failed ZK requ
   expect(wrongUsd).toMatch(/maxAmount|Exceeds|amount|No method found/i);
   expect(settle).toHaveBeenCalledTimes(1);
   await expect(submitCalldata({
-    chainId: 84532, verifierAddress: "0x0000000000000000000000000000000000000003",
-    trustedVerifierAddress: "0x0000000000000000000000000000000000000004", trustedChainId: 1,
-    calldata: `${DEFAULT_VERIFIER_SELECTORS[0]}00`,
+    chainId: 84532, consumerAddress: "0x0000000000000000000000000000000000000003",
+    trustedConsumerAddress: "0x0000000000000000000000000000000000000004", trustedChainId: 1,
+    calldata: `${CONSUME_SELECTOR}00`,
   })).rejects.toThrow(/chain/i);
   await expect(submitCalldata({
-    chainId: 84532, verifierAddress: "0x0000000000000000000000000000000000000003",
-    trustedVerifierAddress: "0x0000000000000000000000000000000000000004", trustedChainId: 84532,
-    calldata: `${DEFAULT_VERIFIER_SELECTORS[0]}00`,
+    chainId: 84532, consumerAddress: "0x0000000000000000000000000000000000000003",
+    trustedConsumerAddress: "0x0000000000000000000000000000000000000004", trustedChainId: 84532,
+    calldata: `${CONSUME_SELECTOR}00`,
   })).rejects.toThrow(/pinned/i);
   await expect(submitCalldata({
-    chainId: 84532, verifierAddress: "0x0000000000000000000000000000000000000003",
-    trustedVerifierAddress: "0x0000000000000000000000000000000000000003", trustedChainId: 84532,
+    chainId: 84532, consumerAddress: "0x0000000000000000000000000000000000000003",
+    trustedConsumerAddress: "0x0000000000000000000000000000000000000003", trustedChainId: 84532,
     calldata: "0xdeadbeef",
   })).rejects.toThrow(/disallowed/i);
 
@@ -182,9 +181,9 @@ it.each(["mpp", "x402"] as const)("signs %s and does not settle a failed ZK requ
   });
   vi.stubGlobal("window", { location: { origin: "https://demo.example" }, ethereum: { request: txRequest } });
   const txHash = await submitCalldata({
-    chainId: 84532, verifierAddress: "0x0000000000000000000000000000000000000003",
-    trustedVerifierAddress: "0x0000000000000000000000000000000000000003", trustedChainId: 84532,
-    calldata: `${DEFAULT_VERIFIER_SELECTORS[0]}00`,
+    chainId: 84532, consumerAddress: "0x0000000000000000000000000000000000000003",
+    trustedConsumerAddress: "0x0000000000000000000000000000000000000003", trustedChainId: 84532,
+    calldata: `${CONSUME_SELECTOR}00`,
   });
   expect(txHash).toBe(sentTx);
   expect(txRequest.mock.calls.filter(([req]) => req.method === "eth_chainId").length).toBeGreaterThanOrEqual(2);
@@ -192,8 +191,8 @@ it.each(["mpp", "x402"] as const)("signs %s and does not settle a failed ZK requ
   forceWrongChainOnSend = true;
   sendCalls = 2;
   await expect(submitCalldata({
-    chainId: 84532, verifierAddress: "0x0000000000000000000000000000000000000003",
-    trustedVerifierAddress: "0x0000000000000000000000000000000000000003", trustedChainId: 84532,
-    calldata: `${DEFAULT_VERIFIER_SELECTORS[0]}00`,
+    chainId: 84532, consumerAddress: "0x0000000000000000000000000000000000000003",
+    trustedConsumerAddress: "0x0000000000000000000000000000000000000003", trustedChainId: 84532,
+    calldata: `${CONSUME_SELECTOR}00`,
   })).rejects.toThrow(/chain/i);
 });

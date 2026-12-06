@@ -1,4 +1,4 @@
-import { bytesToHex, sha256 } from "viem/utils";
+import { bytesToHex } from "viem/utils";
 import type {
   DecodedOutputValue,
   FeedPolicy,
@@ -13,18 +13,18 @@ export type InspectorResult =
   | { source: "queued"; observation: ObservationDetail; request?: ObserveGatewayRequest }
   | { source: "archive"; observation: ObservationDetail; request?: ObserveGatewayRequest };
 
-export function canonicalPayload(evidence: ProverObserveEnvelope) {
-  return evidence.canonicalPayload || evidence.rawEvidence?.canonicalPayload;
+export function publicPayload(evidence: ProverObserveEnvelope) {
+  return typeof evidence.publicPayload==="string" ? evidence.publicPayload:undefined;
 }
 
 export function archivedStartedAtMs(payload: string | undefined): number | undefined {
   if (!payload) return;
   try {
     const bytes = Uint8Array.from(atob(payload), (byte) => byte.charCodeAt(0));
-    if (bytes.length < 181) return;
+    if (bytes.length < 59) return;
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    if (view.getUint16(0) !== 2 || view.getUint16(179) !== bytes.length - 181) return;
-    const ms = view.getBigUint64(130);
+    if (view.getUint16(57) !== bytes.length - 59) return;
+    const ms = view.getBigUint64(0);
     return ms <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(ms) : undefined;
   } catch {
     return;
@@ -35,14 +35,10 @@ export function archivedCommitments(payload: string | undefined) {
   if (!payload) return {};
   try {
     const bytes = Uint8Array.from(atob(payload), (byte) => byte.charCodeAt(0));
-    if (bytes.length < 181) return {};
+    if (bytes.length < 59) return {};
     const view = new DataView(bytes.buffer);
-    if (view.getUint16(0) !== 2 || view.getUint16(179) !== bytes.length - 181) return {};
-    const domain = new TextEncoder().encode("nanofetch:observe:v2");
-    const input = new Uint8Array(domain.length + bytes.length);
-    input.set(domain);
-    input.set(bytes, domain.length);
-    return { challenge: bytesToHex(bytes.subarray(147, 179)).slice(2), observationDigest: sha256(input).slice(2) };
+    if (view.getUint16(57) !== bytes.length - 59) return {};
+    return { challenge: bytesToHex(bytes.subarray(25,57)).slice(2) };
   } catch {
     return {};
   }

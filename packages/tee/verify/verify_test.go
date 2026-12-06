@@ -285,8 +285,8 @@ func TestEnclaveAttestationAndParentRequiresProof(t *testing.T) {
 		status int
 	}{
 		{`{"feed":"a","feed":"b"}`, 400}, {`{"Feed":"a"}`, 400}, {`{"feed":"a","params":{}}`, 400},
-		{`{"feed":"a","evidenceKind":"zk"}`, 503},
-		{`{"feed":"a","evidenceKind":"zk-nitro-v2"}`, 503},
+		{`{"feed":"a","evidenceKind":"unsupported"}`, 400},
+		{`{"feed":"a","evidenceKind":"zk-nitro-v3"}`, 503},
 	} {
 		r, err := http.Post("http://"+parentHTTPAddr+"/observe", "application/json", strings.NewReader(tc.raw))
 		if err != nil {

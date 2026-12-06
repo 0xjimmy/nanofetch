@@ -82,24 +82,39 @@ Options:
       "--filters",
       ...tagFilters,
       "--query",
-      "Reservations[].Instances[].{volumes:BlockDeviceMappings[].Ebs.VolumeId,interfaces:NetworkInterfaces[].NetworkInterfaceId}",
+      "Reservations[].Instances[].{spot:SpotInstanceRequestId,volumes:BlockDeviceMappings[].Ebs.VolumeId,interfaces:NetworkInterfaces[].NetworkInterfaceId}",
       "--output",
       "json",
     ],
     { env: sstEnv },
   );
+  const spotRequests = new Set<string>();
   const attachedVolumes = new Set<string>();
   const attachedEnis = new Set<string>();
   if (attachedRes.ok) {
     try {
-      const rows = JSON.parse(attachedRes.stdout) as Array<{ volumes?: string[]; interfaces?: string[] }>;
+      const rows = JSON.parse(attachedRes.stdout) as Array<{ spot?: string; volumes?: string[]; interfaces?: string[] }>;
       for (const r of rows) {
+        if (r.spot) spotRequests.add(r.spot);
         for (const v of r.volumes ?? []) if (v) attachedVolumes.add(v);
         for (const eni of r.interfaces ?? []) if (eni) attachedEnis.add(eni);
       }
     } catch {
-      // ignore parse failure
+      console.error("Invalid EC2 instance inventory."); return 1;
     }
+  }
+
+  if (!attachedRes.ok) { console.error("Cannot list stage instances for Spot request cleanup."); return 1; }
+  const liveSpotFilter = "Name=state,Values=open,active,disabled";
+  const requests = runCapture("aws", [
+    "ec2", "describe-spot-instance-requests", "--filters", ...tagFilters, liveSpotFilter,
+    "--query", "SpotInstanceRequests[].SpotInstanceRequestId", "--output", "text",
+  ], { env: sstEnv });
+  if (!requests.ok) { console.error("Cannot list persistent Spot requests."); return 1; }
+  for (const id of requests.stdout.trim().split(/\s+/)) if (id) spotRequests.add(id);
+  if (spotRequests.size) {
+    const result = runCapture("aws", ["ec2","cancel-spot-instance-requests","--spot-instance-request-ids",...spotRequests],{env:sstEnv});
+    if (!result.ok) { console.error("Could not cancel the stage Spot requests."); return 1; }
   }
 
   if (!asJson) console.log(`Removing SST stage '${stage}' (${config.variant.id}, ${tier})...`);
@@ -135,8 +150,13 @@ Options:
       ],
       { env: sstEnv },
     );
-    if (inst.ok && inst.stdout.trim() !== "0") remaining.push(`ec2:instances=${inst.stdout.trim()}`);
+    if (!inst.ok || inst.stdout.trim() !== "0") remaining.push(`ec2:instances=${inst.ok ? inst.stdout.trim() : "unreadable"}`);
 
+    const spot = runCapture("aws", [
+      "ec2", "describe-spot-instance-requests", "--filters", ...tagFilters, liveSpotFilter,
+      "--query", "length(SpotInstanceRequests)", "--output", "text",
+    ], { env: sstEnv });
+    if (!spot.ok || spot.stdout.trim() !== "0") remaining.push("persistent Spot request still active or unreadable");
     const ec2Checks: Array<[string, string]> = [
       ["describe-volumes", "length(Volumes)"],
       ["describe-vpcs", "length(Vpcs)"],
@@ -150,16 +170,24 @@ Options:
       const r = runCapture("aws", ["ec2", op, "--filters", ...tagFilters, "--query", query, "--output", "text"], {
         env: sstEnv,
       });
-      if (r.ok && r.stdout.trim() !== "0") remaining.push(`${op}=${r.stdout.trim()}`);
+      if (!r.ok || r.stdout.trim() !== "0") remaining.push(`${op}=${r.ok ? r.stdout.trim() : "unreadable"}`);
     }
 
+    if (spotRequests.size) {
+      const byId = runCapture("aws", [
+        "ec2", "describe-spot-instance-requests", "--filters",
+        `Name=spot-instance-request-id,Values=${[...spotRequests].join(",")}`, liveSpotFilter,
+        "--query", "length(SpotInstanceRequests)", "--output", "text",
+      ], { env: sstEnv });
+      if (!byId.ok || byId.stdout.trim() !== "0") remaining.push("cannot confirm cancellation of all discovered Spot requests");
+    }
     if (attachedVolumes.size > 0) {
       const r = runCapture(
         "aws",
         ["ec2", "describe-volumes", "--filters", `Name=volume-id,Values=${Array.from(attachedVolumes).join(",")}`, "--query", "length(Volumes)", "--output", "text"],
         { env: sstEnv },
       );
-      if (r.ok && r.stdout.trim() !== "0") remaining.push(`attached-volumes=${r.stdout.trim()}`);
+      if (!r.ok || r.stdout.trim() !== "0") remaining.push(`attached-volumes=${r.ok ? r.stdout.trim() : "unreadable"}`);
     }
     if (attachedEnis.size > 0) {
       const r = runCapture(
@@ -167,7 +195,7 @@ Options:
         ["ec2", "describe-network-interfaces", "--filters", `Name=network-interface-id,Values=${Array.from(attachedEnis).join(",")}`, "--query", "length(NetworkInterfaces)", "--output", "text"],
         { env: sstEnv },
       );
-      if (r.ok && r.stdout.trim() !== "0") remaining.push(`attached-enis=${r.stdout.trim()}`);
+      if (!r.ok || r.stdout.trim() !== "0") remaining.push(`attached-enis=${r.ok ? r.stdout.trim() : "unreadable"}`);
     }
 
     if (manifest?.artifactBucket && stage !== "production") {

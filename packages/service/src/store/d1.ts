@@ -1,9 +1,9 @@
 import type { D1Database, R2Bucket } from "@cloudflare/workers-types";
 import type {
-  ApiKeyRecord, CacheEntryMeta, FeedPolicy, GatewayRuntimeSettings, JobRecord, ManagedPolicyRecord,
+  ApiKeyRecord, FeedPolicy, GatewayRuntimeSettings, JobRecord, ManagedPolicyRecord,
   ObservationDetail, ObservationSummary, PurchaseRecord,
 } from "../types.ts";
-import type { ApiKeyUpdate, CacheBlob, ObservationFilter, ServiceStore, StoreHealth } from "./interface.ts";
+import type { ApiKeyUpdate, ObservationFilter, ServiceStore, StoreHealth } from "./interface.ts";
 import { deserializeArchivePayload, observationPage, observationR2Key, serializeArchivePayload } from "./interface.ts";
 import { R2BlobStore } from "./r2.ts";
 
@@ -15,7 +15,6 @@ type ObservationRow = Omit<ObservationSummary, "decoded" | "receipt"> & {
   r2Key: string;
 };
 type PurchaseRow = Omit<PurchaseRecord, "receipt"> & { receiptJson: string | null };
-type CacheRow = Omit<CacheEntryMeta, "meta"> & { metaJson: string };
 type ManagedPolicyRow = {
   name: string;
   policyJson: string;
@@ -27,7 +26,7 @@ type ManagedPolicyRow = {
   updatedAtMs: number;
 };
 
-const REQUIRED_CORE_TABLES = ["api_keys", "jobs", "observations", "purchases", "prover_cache"] as const;
+const REQUIRED_CORE_TABLES = ["api_keys", "jobs", "observations", "purchases"] as const;
 
 function isMissingTableError(error: unknown): boolean {
   const msg = error instanceof Error ? error.message : String(error);
@@ -192,50 +191,34 @@ export class D1R2Store implements ServiceStore {
 
   async completeApiKeyObservation(keyHash: string, detail: ObservationDetail): Promise<number | null> {
     if (!detail.receipt) throw new Error("Receipt is required when completing an API key observation");
-    const r2Key = observationR2Key(detail.observationId);
+    // A concurrent attempt must never replace or delete the winning evidence.
+    const r2Key = observationR2Key(detail.observationId + "/" + crypto.randomUUID());
     await this.blobs.putJson(r2Key, serializeArchivePayload(detail));
-    const insertObs = this.db.prepare(`
+    const insert = this.db.prepare(`
       INSERT INTO observations (
         observation_id, feed_name, feed_id, policy_hash, request_hash, ca_bundle_hash, observed_at_ms,
         source_timestamp_ms, evidence_kind, profile_id, protocol_version, decoded_json, r2_key,
-        receipt_json, created_at_ms
+        receipt_json, created_at_ms, quota_key_hash
       )
-      SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-      WHERE EXISTS (
-        SELECT 1 FROM api_keys WHERE key_hash = ? AND disabled = 0 AND quota_used < quota_limit
-      )
-      ON CONFLICT(observation_id) DO UPDATE SET
-        feed_name = excluded.feed_name, feed_id = excluded.feed_id, policy_hash = excluded.policy_hash,
-        request_hash = excluded.request_hash, ca_bundle_hash = excluded.ca_bundle_hash,
-        observed_at_ms = excluded.observed_at_ms, source_timestamp_ms = excluded.source_timestamp_ms,
-        evidence_kind = excluded.evidence_kind, profile_id = excluded.profile_id,
-        protocol_version = excluded.protocol_version, decoded_json = excluded.decoded_json,
-        r2_key = excluded.r2_key, receipt_json = excluded.receipt_json
+      SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, key_hash FROM api_keys
+      WHERE key_hash = ? AND disabled = 0 AND quota_used < quota_limit
+      ON CONFLICT(observation_id) DO NOTHING
     `).bind(
       detail.observationId, detail.feedName, detail.feedId, detail.policyHash, detail.requestHash,
       detail.caBundleHash, detail.observedAtMs, detail.sourceTimestampMs, detail.evidenceKind,
       detail.profileId, detail.protocolVersion, JSON.stringify(detail.decoded), r2Key,
-      jsonOrNull(detail.receipt), detail.createdAtMs,
-      keyHash,
+      jsonOrNull(detail.receipt), detail.createdAtMs, keyHash,
     );
-    const updateQuota = this.db.prepare(`
-      UPDATE api_keys SET quota_used = quota_used + 1
-      WHERE key_hash = ? AND disabled = 0 AND quota_used < quota_limit
-      RETURNING quota_limit - quota_used AS remaining
-    `).bind(keyHash);
-    let quotaResult;
-    try {
-      [, quotaResult] = await this.db.batch<{ remaining: number }>([insertObs, updateQuota]);
-    } catch (error) {
-      await this.blobs.remove(r2Key).catch(() => {});
-      throw error;
-    }
-    const remaining = quotaResult?.results?.[0]?.remaining;
-    if (typeof remaining !== "number") {
-      await this.blobs.remove(r2Key).catch(() => {});
-      return null;
-    }
-    return remaining;
+    const read = this.db.prepare(`
+      SELECT r2_key AS r2Key, quota_limit - quota_used AS remaining FROM observations
+      JOIN api_keys ON observations.quota_key_hash = api_keys.key_hash
+      WHERE observation_id = ? AND key_hash = ?
+    `).bind(detail.observationId, keyHash);
+    // If the database response is lost after commit, the archive still owns its object.
+    const [, saved] = await this.db.batch<{ r2Key: string; remaining: number }>([insert, read]);
+    const row = saved?.results[0];
+    if (row?.r2Key !== r2Key) await this.blobs.remove(r2Key);
+    return row?.remaining ?? null;
   }
 
   async createJob(job: JobRecord): Promise<void> {
@@ -312,7 +295,7 @@ export class D1R2Store implements ServiceStore {
         source_timestamp_ms AS sourceTimestampMs, evidence_kind AS evidenceKind, profile_id AS profileId,
         protocol_version AS protocolVersion, decoded_json AS decodedJson, r2_key AS r2Key, receipt_json AS receiptJson,
         created_at_ms AS createdAtMs FROM observations
-      WHERE (?1 IS NULL OR feed_name = ?1) AND (?2 IS NULL OR evidence_kind = ?2)
+      WHERE evidence_kind = 'zk-nitro-v3' AND profile_id = 'nitro-direct-gnark-groth16-bn254-1' AND (?1 IS NULL OR feed_name = ?1) AND (?2 IS NULL OR evidence_kind = ?2)
         AND (?3 = 0 OR receipt_json IS NOT NULL)
       ORDER BY observed_at_ms DESC, observation_id ASC LIMIT ?4 OFFSET ?5
     `).bind(filter.feedName ?? null, filter.evidenceKind ?? null, settledOnly, limit, offset).all<ObservationRow>();
@@ -325,7 +308,7 @@ export class D1R2Store implements ServiceStore {
         request_hash AS requestHash, ca_bundle_hash AS caBundleHash, observed_at_ms AS observedAtMs,
         source_timestamp_ms AS sourceTimestampMs, evidence_kind AS evidenceKind, profile_id AS profileId,
         protocol_version AS protocolVersion, decoded_json AS decodedJson, r2_key AS r2Key, receipt_json AS receiptJson,
-        created_at_ms AS createdAtMs FROM observations WHERE observation_id = ?
+        created_at_ms AS createdAtMs FROM observations WHERE observation_id = ? AND evidence_kind = 'zk-nitro-v3' AND profile_id = 'nitro-direct-gnark-groth16-bn254-1'
     `).bind(id).first<ObservationRow>();
     if (!row) return null;
     const raw = await this.blobs.getText(row.r2Key);
@@ -377,44 +360,10 @@ export class D1R2Store implements ServiceStore {
     return { ...fields, receipt: parseOrNull(receiptJson) };
   }
 
-  async listCacheEntries(profileId?: string, nowMs = Date.now()): Promise<CacheEntryMeta[]> {
-    const { results } = await this.db.prepare(`
-      SELECT profile_id AS profileId, cache_key AS cacheKey, valid_until_ms AS validUntilMs,
-        r2_key AS r2Key, meta_json AS metaJson FROM prover_cache
-      WHERE (?1 IS NULL OR profile_id = ?1) AND valid_until_ms > ?2 ORDER BY profile_id, cache_key
-    `).bind(profileId ?? null, nowMs).all<CacheRow>();
-    return results.map(({ metaJson, ...fields }) => ({ ...fields, meta: JSON.parse(metaJson) }));
-  }
-
-  async upsertCacheEntry(entry: CacheEntryMeta, blob?: CacheBlob): Promise<void> {
-    if (blob !== undefined) await this.blobs.putBlob(entry.r2Key, blob);
-    await this.db.prepare(`
-      INSERT INTO prover_cache (profile_id, cache_key, valid_until_ms, r2_key, meta_json) VALUES (?, ?, ?, ?, ?)
-      ON CONFLICT(profile_id, cache_key) DO UPDATE SET valid_until_ms = excluded.valid_until_ms,
-        r2_key = excluded.r2_key, meta_json = excluded.meta_json
-    `).bind(entry.profileId, entry.cacheKey, entry.validUntilMs, entry.r2Key, JSON.stringify(entry.meta)).run();
-  }
-
-  async getCacheBlob(r2Key: string): Promise<Uint8Array | null> {
-    return this.blobs.getBlob(r2Key);
-  }
-
-  async pruneExpiredCache(nowMs: number): Promise<number> {
-    const { results } = await this.db.prepare(`
-      DELETE FROM prover_cache WHERE valid_until_ms <= ? RETURNING r2_key AS r2Key
-    `).bind(nowMs).all<{ r2Key: string }>();
-    for (const key of new Set(results.map(({ r2Key }) => r2Key))) {
-      const referenced = await this.db.prepare("SELECT 1 AS present FROM prover_cache WHERE r2_key = ? LIMIT 1")
-        .bind(key).first<number>("present");
-      if (referenced === null) await this.blobs.remove(key);
-    }
-    return results.length;
-  }
-
   async healthCheck(): Promise<StoreHealth> {
     const [d1, r2] = await Promise.allSettled([
       this.db.prepare(
-        "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('api_keys','jobs','observations','purchases','prover_cache')",
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('api_keys','jobs','observations','purchases')",
       ).bind().all<{ name: string }>(),
       this.blobs.checkReady(),
     ]);

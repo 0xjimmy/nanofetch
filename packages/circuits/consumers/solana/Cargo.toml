@@ -1,0 +1,12 @@
+[package]
+name = "nanofetch-price-consumer"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "lib"]
+
+[dependencies]
+solana-program = "=2.3.0"
+solana-bn254 = "=3.2.1"

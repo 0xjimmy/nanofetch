@@ -6,21 +6,18 @@ export function StatusStrip({
   health,
   loading,
   error,
-  cacheEntries,
 }: {
   onRefresh: () => void;
   health: ServiceHealthResponse | undefined;
   loading: boolean;
   error: string | undefined;
-  cacheEntries: number | undefined;
 }) {
   const prover = health?.prover;
   const verifier = health?.verifier;
   const fleetState = prover?.fleetState;
-  const zk = prover?.supportedEvidenceKinds.includes("zk-nitro-v2") === true;
+  const zk = prover?.supportedEvidenceKinds.includes("zk-nitro-v3") === true;
   const archiveReady = health?.storage.d1Ready && health.storage.r2Ready;
   const localStorage = health?.storage.kind === "memory";
-  const activeEntries = cacheEntries ?? health?.cacheAdapter.activeEntries;
   const measurements = health?.measurements;
   const verifierDown = verifier?.reachable === false;
   const gatewayState = loading ? "Connecting" : verifierDown ? "Degraded" : health ? "Live" : error ? "Unavailable" : "Unknown";
@@ -51,7 +48,7 @@ export function StatusStrip({
         </div>
         <div className="status-cell">
           <span className="field-label">Observation proof</span>
-          <div><Badge tone={zk ? "good" : "neutral"}>{zk ? "Barretenberg ZK"
+          <div><Badge tone={zk ? "good" : "neutral"}>{zk ? "Nitro proof"
             : fleetState === "stopped" ? "Starts on request" : fleetState === "starting" ? "Waiting for Nitro"
               : "ZK prover unavailable"}</Badge></div>
           <span className="muted">{prover?.profileId ?? "Parent capability report"}</span>
@@ -63,11 +60,7 @@ export function StatusStrip({
           </Badge></div>
           <span className="muted">Replay saved evidence</span>
         </div>
-        <div className="status-cell">
-          <span className="field-label">Sub-Proof Cache</span>
-          <div><Badge tone={activeEntries !== undefined ? "good" : "neutral"}>{activeEntries ?? "—"} active</Badge></div>
-          <span className="muted">{health?.cacheAdapter.name ?? "Gateway cache"}</span>
-        </div>
+
       </div>
       <details className="measurement-drawer">
         <summary>Enclave PCR0–2</summary>

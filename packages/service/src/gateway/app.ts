@@ -6,7 +6,7 @@ import type { PaymentGate } from "../payments/index.ts";
 import { parseStrictJson } from "../protocol/index.ts";
 import type { NitroTrustConfig } from "../protocol/index.ts";
 import { ZK_EVIDENCE } from "../prover/zk.ts";
-import type { BbProofs, ProverClient } from "../prover/index.ts";
+import type { Proofs, ProverClient } from "../prover/index.ts";
 import type { ServiceStore } from "../store/index.ts";
 import type {
   GatewayRuntimeSettings,
@@ -18,7 +18,6 @@ import { llmsText, openApiDocument } from "./discovery.ts";
 import type { ObservationQueue } from "./observation-work.ts";
 import { buildDefaultRuntimeSettings, resolveActiveRuntime } from "./runtime-config.ts";
 import { registerArchiveRoutes } from "./routes/archive.ts";
-import { registerCacheRoute } from "./routes/cache.ts";
 import { registerHealthRoute } from "./routes/health.ts";
 import { registerJobRoute } from "./routes/jobs.ts";
 import { registerObserveRoute } from "./routes/observe.ts";
@@ -39,7 +38,7 @@ type ClaimPurchase = (purchase: PurchaseRecord, options?: ClaimPurchaseOptions) 
 export interface GatewayOptions {
   store: ServiceStore;
   prover: ProverClient;
-  proofs: BbProofs;
+  proofs: Proofs;
   paymentGate?: PaymentGate;
   mppSecretKey?: string;
   runtimeDefaults?: GatewayRuntimeSettings;
@@ -157,7 +156,6 @@ export function createApp(options: GatewayOptions): Hono {
   registerObserveRoute(app, deps);
   registerJobRoute(app, deps);
   registerArchiveRoutes(app, deps);
-  registerCacheRoute(app, deps);
   registerVerifyRoute(app, deps);
   options.registerExtraRoutes?.(app, deps);
   app.get("/openapi.json", async (c) => {

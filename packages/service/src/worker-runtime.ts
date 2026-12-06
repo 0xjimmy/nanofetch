@@ -11,7 +11,7 @@ import { buildDefaultRuntimeSettings } from "./gateway/runtime-config.ts";
 import type { NitroFleet } from "./fleet/object.ts";
 import { createPaymentGate } from "./payments/index.ts";
 import { parseNitroTrustEnv, sha256Hex } from "./protocol/index.ts";
-import { HttpProverClient, ZK_EVIDENCE, httpBbProofs } from "./prover/index.ts";
+import { HttpProverClient, ZK_EVIDENCE, httpProofs } from "./prover/index.ts";
 import { D1R2Store } from "./store/index.ts";
 
 export interface WorkerBindings {
@@ -22,9 +22,6 @@ export interface WorkerBindings {
   NANOFETCH_FLEET_CONTROL_TOKEN?: string;
   FleetControlToken?: string;
   NANOFETCH_FLEET_IDLE_SECONDS?: string;
-  NANOFETCH_PROVER_ACCESS_CLIENT_ID?: string;
-  NANOFETCH_PROVER_ACCESS_CLIENT_SECRET?: string;
-  ProverAccessClientSecret?: string;
   SERVICE_DB?: D1Database;
   EVIDENCE_BUCKET?: R2Bucket;
   ServiceDb?: D1Database;
@@ -45,22 +42,18 @@ export interface WorkerBindings {
   NANOFETCH_PROVER_URL?: string;
   ProverToken?: string;
   NANOFETCH_PROVER_TOKEN?: string;
-  BbVerifierToken?: string;
-  NANOFETCH_BB_VERIFIER_URL?: string;
-  NANOFETCH_BB_VERIFIER_TOKEN?: string;
-  NANOFETCH_BB_OBSERVATION_VK_SHA256?: string;
-  NANOFETCH_BB_CHAIN_VK_SHA256?: string;
+  VerifierToken?: string;
+  NANOFETCH_VERIFIER_URL?: string;
+  NANOFETCH_VERIFIER_TOKEN?: string;
   DemoApiKey?: string;
   DEMO_API_KEY?: string;
   MPP_RECIPIENT?: string;
   MPP_REALM?: string;
   X402_FACILITATOR_URL?: string;
   PRICE_ZK_USD?: string;
-  VERIFIER_CONTRACT_ADDRESS?: string;
-  VERIFIER_CHAIN_ID?: string;
+  CONSUMER_CONTRACT_ADDRESS?: string;
+  CONSUMER_CHAIN_ID?: string;
   PAYMENT_RPC_URL?: string;
-  NITRO_ROOT_PEM?: string;
-  NITRO_EXPECTED_PCRS?: string;
   TRUSTED_CA_HASHES?: string;
 }
 
@@ -139,40 +132,29 @@ export async function gatewayDependencies(env: WorkerBindings): Promise<GatewayD
 
   const token = linkedSecret(resources, "ProverToken") ??
     configured(env.ProverToken) ?? configured(env.NANOFETCH_PROVER_TOKEN);
-  const accessId = configured(env.NANOFETCH_PROVER_ACCESS_CLIENT_ID);
-  const accessSecret = linkedSecret(resources, "ProverAccessClientSecret") ?? configured(env.ProverAccessClientSecret)
-    ?? configured(env.NANOFETCH_PROVER_ACCESS_CLIENT_SECRET);
   const baseUrl = configured(env.NANOFETCH_PROVER_URL) ?? "";
-  if (!!accessId !== !!accessSecret || (accessId && !baseUrl.startsWith("https://"))) {
-    throw new Error("Cloudflare Access requires both service credentials and an HTTPS prover URL.");
-  }
   const prover = new HttpProverClient({
     baseUrl,
     ...(token === undefined ? {} : { token }),
-    ...(accessId && accessSecret ? { access: { clientId: accessId, clientSecret: accessSecret } } : {}),
   });
-  const verifierAddress = configured(env.VERIFIER_CONTRACT_ADDRESS);
-  const chain = configured(env.VERIFIER_CHAIN_ID);
+  const consumerAddress = configured(env.CONSUMER_CONTRACT_ADDRESS);
+  const chain = configured(env.CONSUMER_CHAIN_ID);
   const chainId = Number(chain ?? "84532");
-  const contracts = (verifierAddress || chain) && Number.isSafeInteger(chainId) && chainId > 0
-    ? { chainId, ...(verifierAddress === undefined ? {} : { verifierAddress }) }
+  const contracts = (consumerAddress || chain) && Number.isSafeInteger(chainId) && chainId > 0
+    ? { chainId, ...(consumerAddress === undefined ? {} : { consumerAddress }) }
     : undefined;
 
   const pricing = { ...DEFAULT_PRICING };
   const zkPrice = configured(env.PRICE_ZK_USD);
   if (zkPrice !== undefined) pricing[ZK_EVIDENCE] = zkPrice;
-  const proofToken = linkedSecret(resources, "BbVerifierToken") ?? configured(env.BbVerifierToken)
-    ?? configured(env.NANOFETCH_BB_VERIFIER_TOKEN);
-  const proofs = httpBbProofs({
-    url: configured(env.NANOFETCH_BB_VERIFIER_URL) ?? "",
+  const proofToken = linkedSecret(resources, "VerifierToken") ?? configured(env.VerifierToken)
+    ?? configured(env.NANOFETCH_VERIFIER_TOKEN);
+  const proofs = httpProofs({
+    url: configured(env.NANOFETCH_VERIFIER_URL) ?? "",
     token: proofToken ?? "",
-    observationVkSha256: configured(env.NANOFETCH_BB_OBSERVATION_VK_SHA256) ?? VARIANT_CONFIG.proofRelease.observationVkSha256,
-    chainVkSha256: configured(env.NANOFETCH_BB_CHAIN_VK_SHA256) ?? VARIANT_CONFIG.proofRelease.chainVkSha256,
     allowLoopback: true,
   });
   const nitroTrust = parseNitroTrustEnv({
-    NITRO_ROOT_PEM: configured(env.NITRO_ROOT_PEM),
-    NITRO_EXPECTED_PCRS: configured(env.NITRO_EXPECTED_PCRS),
     TRUSTED_CA_HASHES: configured(env.TRUSTED_CA_HASHES),
   });
 

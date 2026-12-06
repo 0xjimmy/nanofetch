@@ -1,27 +1,12 @@
-import { createECDH, createSign, generateKeyPairSync } from "node:crypto";
-import { readFile } from "node:fs/promises";
-import { fileURLToPath } from "node:url";
-
-import { VARIANT_CONFIG } from "../config/variant.generated.ts";
 import {
   bytesToHex,
   findFeedByName,
-  resolveRequestAndHash,
-  sha256Bytes,
-  sha256Hex,
   validateAndHashPolicy,
 } from "../protocol/index.ts";
 import type { ServiceStore } from "../store/interface.ts";
 import type { FeedPolicy, ObserveFailure, ProverObserveEnvelope, ProverObserveRequest } from "../types.ts";
 import type { ProverClient, ProverObserveOptions, ProverObserveResult } from "./client.ts";
-import { BB_PROFILE, BbProofs, ZK_EVIDENCE } from "./zk.ts";
-
-// Keep Node crypto imports used only if needed; avoid unused warnings
-void createECDH;
-void createSign;
-void generateKeyPairSync;
-
-const DEV_CA_HASH = VARIANT_CONFIG.trustedCaHashes[0] ?? "e356a5219f234da64b8589947e3a6f1ed9fc0906358c8d354d804bf3c0ff2f12";
+import { PROFILE_ID, Proofs, ZK_EVIDENCE } from "./zk.ts";
 
 function encodeBase64(bytes: Uint8Array): string {
   return Buffer.from(bytes).toString("base64");
@@ -151,25 +136,12 @@ function encodeScalarField(type: string, value: unknown): Uint8Array {
   throw new Error(`Unsupported sandbox output type: ${type}`);
 }
 
+const sandboxMarker = encodeBase64(new TextEncoder().encode("SANDBOX".padEnd(384, ".")));
+
 export async function createSandboxRuntime(options: { store: ServiceStore }): Promise<{
   prover: ProverClient;
-  proofs: BbProofs;
-  seedSampleArchive: () => Promise<void>;
+  proofs: Proofs;
 }> {
-  const pins = {
-    observationVkSha256: VARIANT_CONFIG.proofRelease.observationVkSha256,
-    chainVkSha256: VARIANT_CONFIG.proofRelease.chainVkSha256,
-  };
-
-  // Load the real Nitro v2 fixture from packages/tee/verify/testdata/nitro-v2.json for archive demo replay.
-  let rawFixture: { evidenceKind: "raw-nitro-v2"; canonicalPayload: string; attestationDoc: string } | undefined;
-  try {
-    const fixtureUrl = new URL("../../../tee/verify/testdata/nitro-v2.json", import.meta.url);
-    rawFixture = JSON.parse(await readFile(fileURLToPath(fixtureUrl), "utf8"));
-  } catch {
-    rawFixture = undefined;
-  }
-
   const prover: ProverClient = {
     configured: true,
     async health() {
@@ -178,7 +150,7 @@ export async function createSandboxRuntime(options: { store: ServiceStore }): Pr
         version: 2,
         activeJobs: 0,
         zkEnabled: true,
-        profileId: BB_PROFILE,
+        profileId: PROFILE_ID,
         supportedEvidenceKinds: [ZK_EVIDENCE],
         raw: { ok: true, sandbox: true, zkEnabled: true, proofBusy: false },
       };
@@ -201,8 +173,6 @@ export async function createSandboxRuntime(options: { store: ServiceStore }): Pr
           return fail(400, { stage: "input", code: "invalid_request", message: "Supply a feed or inline policy." });
         }
 
-        const { policyHash } = await validateAndHashPolicy(policy);
-        const { requestHash } = await resolveRequestAndHash(policy);
         const startedAtMs = Date.now();
 
         const fetchHeaders = new Headers({ "User-Agent": "NanoFetch/2", "Accept-Encoding": "identity" });
@@ -236,10 +206,8 @@ export async function createSandboxRuntime(options: { store: ServiceStore }): Pr
           }
         }
         const packedParts: Uint8Array[] = [];
-        const decodedMap: Record<string, unknown> = {};
         for (const field of policy.output) {
           const val = evalSimplePath(upstreamJson, field.expr ?? "$", vars);
-          decodedMap[field.name ?? "value"] = typeof val === "bigint" ? val.toString() : val;
           packedParts.push(encodeScalarField(field.type, val));
         }
         const packedResult = joinChunks(packedParts);
@@ -252,22 +220,8 @@ export async function createSandboxRuntime(options: { store: ServiceStore }): Pr
           sourceTimestampMs = policy.time.sourceTimestampUnit === "s" ? rawTs * 1000 : rawTs;
         }
         const challengeHex = req.challenge ?? bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
-        const canonicalPayload = joinChunks([
-          uint16BE(2),
-          hexToBytes(policy.feedId),
-          hexToBytes(policyHash),
-          hexToBytes(requestHash),
-          hexToBytes(DEV_CA_HASH),
-          uint64BE(startedAtMs),
-          new Uint8Array([hasSourceTime]),
-          uint64BE(sourceTimestampMs),
-          hexToBytes(challengeHex),
-          uint16BE(packedResult.byteLength),
-          packedResult,
-        ]);
-
-        const states = Array.from({ length: 5 }, (_, i) => String(i + 1).repeat(64));
         const obsPayload = joinChunks([
+          uint64BE(startedAtMs),
           uint64BE(observedAtMs),
           new Uint8Array([hasSourceTime]),
           uint64BE(sourceTimestampMs),
@@ -275,45 +229,16 @@ export async function createSandboxRuntime(options: { store: ServiceStore }): Pr
           uint16BE(packedResult.byteLength),
           packedResult,
         ]);
-        const resultDigest = bytesToHex(await sha256Bytes("nanofetch:result:v2", obsPayload));
         const validFromMs = observedAtMs - 3_600_000;
         const validUntilMs = observedAtMs + 3_600_000;
 
         const envelope: ProverObserveEnvelope = {
           evidenceKind: ZK_EVIDENCE,
-          profileId: BB_PROFILE,
-          protocolVersion: 2,
-          observationVkSha256: pins.observationVkSha256,
-          chainVkSha256: pins.chainVkSha256,
-          policyHash,
-          resultHash: resultDigest,
-          leafBindingHash: states[4]!,
-          observedAtMs,
-          validFromMs,
-          validUntilMs,
-          observationPayload: encodeBase64(obsPayload),
-          observationProof: encodeBase64(new Uint8Array([0x53, 0x41, 0x4e, 0x44])), // "SAND" sandbox stub
-          chainLinks: states.slice(0, 4).map((state, idx) => ({
-            inStateHash: state,
-            outStateHash: states[idx + 1]!,
-            isLeaf: idx === 3,
-            validFromMs: idx === 3 ? validFromMs : 0,
-            validUntilMs: idx === 3 ? validUntilMs : 0,
-            cached: false,
-            proof: encodeBase64(new Uint8Array([0x53, 0x41, 0x4e, idx])),
-          })),
-          rawEvidence: {
-            evidenceKind: "raw-nitro-v2",
-            canonicalPayload: encodeBase64(canonicalPayload),
-            attestationDoc: encodeBase64(new Uint8Array([0x53, 0x41, 0x4e, 0x44])),
-          },
-          observation: {
-            verified: true,
-            sandbox: true,
-            feed: policy.name,
-            observedAtMs,
-            decoded: decodedMap,
-          },
+          profileId: PROFILE_ID,
+          publicPayload: encodeBase64(obsPayload),
+          chainValidFromMs: String(validFromMs),
+          chainValidUntilMs: String(validUntilMs),
+          proof: sandboxMarker,
         };
         const totalMs = Math.max(enclaveMs + 1, Math.round(performance.now() - started));
         return {
@@ -332,63 +257,9 @@ export async function createSandboxRuntime(options: { store: ServiceStore }): Pr
     },
   };
 
-  // Sandbox proof verifier accepts sandbox-tagged synthetic envelopes locally without calling AWS or bb.
-  const proofs = new BbProofs(
-    pins,
-    async () => {},
-    async () => ({ ok: true }),
-  );
-
-  async function seedSampleArchive() {
-    if (!rawFixture) return;
-    const entry = await findFeedByName("hyperliquid-perp-btc-mark", options.store);
-    if (!entry) return;
-    const states = Array.from({ length: 5 }, (_, i) => String(i + 1).repeat(64));
-    const observedAtMs = 1796434290163;
-    await options.store.saveObservation({
-      observationId: "obs_sandbox_sample_btc_mark",
-      feedName: entry.name,
-      feedId: entry.feedId,
-      policyHash: entry.policyHash,
-      requestHash: entry.requestHash,
-      caBundleHash: DEV_CA_HASH,
-      observedAtMs,
-      sourceTimestampMs: null,
-      evidenceKind: ZK_EVIDENCE,
-      profileId: BB_PROFILE,
-      protocolVersion: 2,
-      decoded: { coin: "BTC", markPrice: "4407800000000" },
-      receipt: { protocol: "api-key", status: "quota_used" },
-      createdAtMs: Date.now(),
-      r2Key: "observations/obs_sandbox_sample_btc_mark.json",
-      policy: entry.policy,
-      evidence: {
-        evidenceKind: ZK_EVIDENCE,
-        profileId: BB_PROFILE,
-        protocolVersion: 2,
-        ...pins,
-        policyHash: await sha256Hex("sandbox-sample"),
-        resultHash: await sha256Hex("sandbox-result"),
-        leafBindingHash: states[4]!,
-        observedAtMs,
-        validFromMs: 1796434200000,
-        validUntilMs: 1796436000000,
-        observationPayload: "AQ==",
-        observationProof: "AQ==",
-        chainLinks: states.slice(0, 4).map((state, i) => ({
-          inStateHash: state,
-          outStateHash: states[i + 1]!,
-          isLeaf: i === 3,
-          validFromMs: i === 3 ? 1796434200000 : 0,
-          validUntilMs: i === 3 ? 1796436000000 : 0,
-          cached: false,
-          proof: "Ag==",
-        })),
-        rawEvidence: rawFixture,
-        observation: { coin: "BTC", markPrice: "4407800000000" },
-      },
-    });
-  }
-
-  return { prover, proofs, seedSampleArchive };
+  // This runtime is available only through the local sandbox entry point.
+  const proofs = new Proofs(async ({ evidence }) => {
+    if (evidence.proof !== sandboxMarker) throw new Error("Invalid sandbox response.");
+  });
+  return { prover, proofs };
 }
