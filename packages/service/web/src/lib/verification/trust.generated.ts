@@ -1,1 +1,1 @@
-export const VK_SHA256 = "";
+export const VK_SHA256 = "a7a13695fed5e3d8c92ce830befb92b3772af4c0e8bd85e576c49c7e3f4f59de";

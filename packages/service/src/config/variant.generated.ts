@@ -23,8 +23,8 @@ export const VARIANT_CONFIG = {
       "e356a5219f234da64b8589947e3a6f1ed9fc0906358c8d354d804bf3c0ff2f12"
   ] as readonly string[],
   proofRelease: {
-    vkSha256: "",
-    manifestSha256: "",
+    vkSha256: "a7a13695fed5e3d8c92ce830befb92b3772af4c0e8bd85e576c49c7e3f4f59de",
+    manifestSha256: "d0bf2f31fe9d24561c1714f483da4f9e4af5e1e17ae3d90a38dc3b9e2ef4f637",
   },
   defaults: {
     allowInlinePolicies: true,
