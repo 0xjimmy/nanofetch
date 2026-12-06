@@ -86,6 +86,7 @@ export default $config({
     const { existsSync, readFileSync } = await import("node:fs");
     const { isIPv4 } = await import("node:net");
     const { join, relative, resolve } = await import("node:path");
+    const { selectNitroAvailabilityZone } = await import("./scripts/nf/ec2-placement.ts");
     const parseOptionalCidr = (raw: string | undefined): string | undefined => {
       const cidr = raw?.trim();
       if (!cidr || cidr === "none") return undefined;
@@ -124,6 +125,19 @@ export default $config({
       ? process.env["NANOFETCH_FLEET_ENABLED"] === "1"
       : cfg.aws.fleet.enabled;
     const verifierMode = (process.env["NANOFETCH_VERIFIER_MODE"]?.trim() || cfg.aws.verifier.mode) as "aws-lambda" | "external";
+
+    const { names: availableZones } = await aws.getAvailabilityZones({
+      state: "available",
+      filters: [{ name: "zone-type", values: ["availability-zone"] }],
+    });
+    const offeredZones = availableZones.length === 0 ? [] : (await aws.ec2.getInstanceTypeOfferings({
+      locationType: "availability-zone",
+      filters: [
+        { name: "instance-type", values: [instanceType] },
+        { name: "location", values: availableZones },
+      ],
+    })).locations;
+    const defaultZone = selectNitroAvailabilityZone(instanceType, offeredZones);
 
     const caHashes = Array.from(new Set([
       cfg.trust.ca.sha256,
@@ -212,12 +226,26 @@ export default $config({
       vpcId: vpc.id,
       tags: { ...tags, Name: `${variantId}-${stage}-igw` },
     });
+    const subnetCidr = "10.42.1.0/24";
+    const existingSubnets = aws.ec2.getSubnetsOutput({
+      filters: [
+        { name: "vpc-id", values: [vpc.id] },
+        { name: "cidr-block", values: [subnetCidr] },
+      ],
+    });
+    const availabilityZone = existingSubnets.ids.apply(async ([id]) => {
+      if (!id) return defaultZone;
+      const existing = await aws.ec2.getSubnet({ id });
+      return selectNitroAvailabilityZone(instanceType, offeredZones, existing.availabilityZone);
+    });
+    // AWS does not allow two subnets with this CIDR in the same VPC.
     const subnet = new aws.ec2.Subnet("NitroPublicSubnet", {
       vpcId: vpc.id,
-      cidrBlock: "10.42.1.0/24",
+      cidrBlock: subnetCidr,
+      availabilityZone,
       mapPublicIpOnLaunch: true,
       tags: { ...tags, Name: `${variantId}-${stage}-public-a` },
-    });
+    }, { deleteBeforeReplace: true });
     const routes = new aws.ec2.RouteTable("NitroPublicRouteTable", {
       vpcId: vpc.id,
       routes: [{ cidrBlock: "0.0.0.0/0", gatewayId: igw.id }],

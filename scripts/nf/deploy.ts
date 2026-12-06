@@ -6,7 +6,8 @@ import { fetchCaBundle } from "../../packages/policies/scripts/ca.ts";
 import { requireProviderAuth } from "./auth.ts";
 import { isValidStageName, loadConfig, type DeploymentTier, type NanoFetchConfig } from "./config.ts";
 import { applyRemoteD1Migrations } from "./d1.ts";
-import { findRepoRoot, flagBool, flagString, parseArgs, printJson, runCapture, runStreaming, withLocalBinPath } from "./exec.ts";
+import { ENV_SCHEMA } from "./env-schema.ts";
+import { commandFailureDetail, findRepoRoot, flagBool, flagString, parseArgs, printJson, runCapture, runStreaming, withLocalBinPath } from "./exec.ts";
 import { saveManifest, type DeploymentManifest } from "./manifest.ts";
 import { fetchOrLocateProofRelease } from "./proof.ts";
 import { buildSstEnv, ensureStageSecrets, readStageSecretsMap } from "./secrets.ts";
@@ -277,14 +278,26 @@ Options:
   let verifyRes: Awaited<ReturnType<typeof runVerifyDeploy>>;
   let instanceId = "";
   try {
+    const stageSecrets = readStageSecretsMap(stage, sstEnv);
+    const proverToken = stageSecrets.get("ProverToken");
+    if (!proverToken) throw new Error("SST did not return the provisioned ProverToken.");
     const sstRes = await runStreaming("sst", ["deploy", "--stage", stage], {
       cwd: rootDir,
       env: sstEnv,
       silent: asJson,
     });
     if (!sstRes.ok) {
-      if (asJson) printJson({ ok: false, phase: "sst-deploy", error: sstRes.stderr });
-      else console.error(`sst deploy failed.`);
+      if (asJson) {
+        const secretEnvVars = [
+          ...ENV_SCHEMA.filter((spec) => spec.sensitive).map((spec) => spec.name),
+          "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "CLOUDFLARE_API_KEY",
+        ];
+        const error = commandFailureDetail(sstRes, [
+          ...stageSecrets.values(),
+          ...secretEnvVars.map((name) => sstEnv[name] ?? ""),
+        ]);
+        printJson({ ok: false, phase: "sst-deploy", error });
+      } else console.error("sst deploy failed.");
       return 1;
     }
 
@@ -313,9 +326,6 @@ Options:
     }
 
     // Step 6: Sync policies, pinned CA bundle, reproducible tee-src.tar.gz, and proof release tarball to S3
-    const stageSecrets = readStageSecretsMap(stage, sstEnv);
-    const proverToken = stageSecrets.get("ProverToken");
-    if (!proverToken) throw new Error("SST did not return the provisioned ProverToken.");
     const workDir = mkdtempSync(join(tmpdir(), `nf-deploy-${stage}-`));
     let actualPcrs: [string, string, string] | undefined;
 
