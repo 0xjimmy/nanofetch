@@ -9,7 +9,6 @@ Self-host NanoFetch—or fork and launch your own verifiable HTTPS oracle varian
 | **Tier 1: Local Sandbox** (`sandbox`) | Local Node gateway + Demo UI + Admin Panel + simulated observations | **None** | **$0/mo** | **$0/hr** | Evaluating the UI/Admin Panel, prototyping custom feeds, CI smoke tests |
 | **Tier 2: Prover-Only** (`prover-only`) | AWS Nitro EC2 + `NitroProverProxy` VPC streaming Lambda + `NitroProofVerifier` stateless Lambda + `NitroFleetControl` + S3 | **AWS only** | **~$2.45/mo** *(30 GB gp3 EBS + S3; EC2 stopped idle)* | **$0.2564/hr on 6 Dec 2026 in us-east-1c** *(`c8a.4xlarge`)* | Direct prover integrations, backend services, custom gateways |
 | **Tier 3: Full Hosted** (`hosted`) | Everything in Tier 2 + Cloudflare Worker (`GatewayApp` serving API + Demo UI + `/admin` from one origin), D1, R2, and `NitroFleet` Durable Object | **AWS + Cloudflare** | **~$7.45/mo** *(Workers Paid $5 + EBS $2.40 + S3)* | **$0.2564/hr on 6 Dec 2026 in us-east-1c** *(`c8a.4xlarge`)* | Public or private hosted oracle with an archive, x402/MPP/API keys, and Admin Panel |
-| **Tier 4: AWS-Only Full Gateway** *(planned)* | API Gateway + Lambda + DynamoDB + S3 (no Cloudflare account) | AWS only | Planned | Planned | Single-cloud hosted gateway without Cloudflare |
 
 Run `pnpm nf cost` (or `pnpm nf cost --tier prover-only --active-hours-per-day 2 --json`) for an itemized estimate using your `nanofetch.config.json`.
 

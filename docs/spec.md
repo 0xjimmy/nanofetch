@@ -6,22 +6,22 @@ NanoFetch is an open-source oracle for public HTTPS APIs. A feed defines the req
 
 For example, a settlement contract can require a BTC trade price from Binance. It can check the venue, trading pair, price units, and age before it uses the price. An app or agent can buy that observation on demand. If the service is unavailable, another operator can run the same feed and produce a proof that the contract accepts.
 
-### High-level infrastructure map
+### High-level architecture
 
-An app can use the hosted gateway or contact an operator directly. The app can check the result locally or submit it to a contract.
+An app can use the Cloudflare hosted gateway or contact an operator's AWS Nitro prover directly. The app can check the Groth16 proof locally or submit it to an EVM or Solana contract.
 
 ```mermaid
 flowchart TD
     caller["App, agent,<br/>or relayer"]
-    gateway["Hosted proof<br/>gateway"]
-    operator["Operator's<br/>Nitro prover"]
+    gateway["Cloudflare gateway<br/>(Workers, D1, R2, DO, UI & /admin)"]
+    prover["AWS Nitro prover<br/>(VPC Lambda proxy -> EC2 + Nitro enclave)"]
     source["Upstream<br/>HTTPS API"]
-    verifier["EVM, Solana, or<br/>off-chain verifier"]
-    caller <-->|"Hosted request and result"| gateway
-    gateway <-->|"Fresh proof job"| operator
-    caller <-->|"Direct request and result"| operator
-    operator <-->|"Authenticated HTTPS"| source
-    caller -->|"Payload and evidence"| verifier
+    verifier["EVM, Solana, browser WASM,<br/>or native verifier"]
+    caller <-->|"Hosted request and proof"| gateway
+    gateway <-->|"Fresh proof job"| prover
+    caller <-->|"Direct request and proof"| prover
+    prover <-->|"Authenticated TLS 1.3"| source
+    caller -->|"Payload and Groth16 proof"| verifier
 ```
 
 ## What the consumer trusts
@@ -35,7 +35,8 @@ Nitro authenticates the image measurements and signs data supplied by the measur
 | Upstream | The endpoint reports the fact accurately. An exchange can serve an incorrect price over an authentic TLS connection. |
 | HTTPS roots | The selected authorities certify the origin correctly. The enclave checks the server name, chain and certificate time. |
 | AWS Nitro | Hardware isolation protects the TLS session. The Nitro PKI authenticates the release measurements, time and digest. |
-| Release and policy | The consumer obtains expected measurements, policy bytes and CA digest from sources it trusts. The consumer trusts its own verification code and clock. |
+| Release and policy | The consumer obtains expected measurements, policy bytes, CA digest and verification key from sources it trusts. The consumer trusts its own verification code and clock. |
+| Proving system | The `gnark` Groth16 circuit soundly constrains the Nitro attestation, certificate chain, measurements and payload digest, the setup ceremony has at least one honest participant, and BN254 pairing assumptions hold. The envelope profile (`evidenceKind` / `profileId`) decouples the proving scheme from the enclave payload so it can be replaced by a fast post-quantum backend when practical. |
 
 The host can delay, withhold or select a valid observation. Freshness, a caller challenge and application state control when the consumer can use it.
 
@@ -47,7 +48,7 @@ The 18 example policies cover BTC mark, index, oracle, last, bid and ask prices 
 
 ## From request to verified observation
 
-### Low-level infrastructure map
+### Request-to-proof flow
 
 ```mermaid
 sequenceDiagram
