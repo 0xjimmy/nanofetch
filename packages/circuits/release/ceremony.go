@@ -23,9 +23,10 @@ type Contribution struct {
 }
 type Transcript struct {
 	Circuit      string         `json:"circuitSha256"`
-	Phase1Beacon string         `json:"phase1Beacon"`
+	Ptau         *Contribution  `json:"ptau,omitempty"`
+	Phase1Beacon string         `json:"phase1Beacon,omitempty"`
 	Phase2Beacon string         `json:"phase2Beacon"`
-	Phase1       []Contribution `json:"phase1"`
+	Phase1       []Contribution `json:"phase1,omitempty"`
 	Phase2       []Contribution `json:"phase2"`
 }
 
@@ -43,19 +44,30 @@ func Finalize(dir, pin, dest string) error {
 	if _, err = protocol.DecodeObject(raw, &spec); err != nil {
 		return err
 	}
-	if len(spec.Phase1) == 0 || len(spec.Phase2) == 0 {
-		return errors.New("missing ceremony contributions")
+	if len(spec.Phase2) == 0 {
+		return errors.New("missing phase two ceremony contributions")
 	}
-	first, err := protocol.ParseHex32(spec.Phase1Beacon, "phase one beacon")
-	if err != nil {
-		return err
+	hasPtau := spec.Ptau != nil
+	hasPhase1 := len(spec.Phase1) > 0
+	if hasPtau == hasPhase1 {
+		return errors.New("ceremony must specify either ptau or phase1 contributions, not both")
 	}
 	second, err := protocol.ParseHex32(spec.Phase2Beacon, "phase two beacon")
 	if err != nil {
 		return err
 	}
-	if first == ([32]byte{}) || second == ([32]byte{}) || first == second {
-		return errors.New("expected distinct public beacons")
+	if second == ([32]byte{}) {
+		return errors.New("expected nonzero phase two beacon")
+	}
+	var first [32]byte
+	if hasPhase1 {
+		first, err = protocol.ParseHex32(spec.Phase1Beacon, "phase one beacon")
+		if err != nil {
+			return err
+		}
+		if first == ([32]byte{}) || first == second {
+			return errors.New("expected distinct public beacons")
+		}
 	}
 	var system cs.R1CS
 	if err = readPinned(dir, "observation.r1cs", spec.Circuit, &system); err != nil {
@@ -70,18 +82,30 @@ func Finalize(dir, pin, dest string) error {
 		}
 		return readPinned(dir, item.File, item.SHA256, dst)
 	}
-	previous := mpc.NewPhase1(ecc.NextPowerOfTwo(uint64(system.GetNbConstraints())))
-	for _, item := range spec.Phase1 {
-		var next mpc.Phase1
-		if err = read(item, &next); err != nil {
+	domainSize := ecc.NextPowerOfTwo(uint64(system.GetNbConstraints()))
+	var commons mpc.SrsCommons
+	if hasPtau {
+		if !filepath.IsLocal(spec.Ptau.File) || filepath.Base(spec.Ptau.File) != spec.Ptau.File {
+			return errors.New("invalid ptau filename")
+		}
+		commons, err = LoadPtauCommons(filepath.Join(dir, spec.Ptau.File), spec.Ptau.SHA256, domainSize)
+		if err != nil {
 			return err
 		}
-		if err = previous.Verify(&next); err != nil {
-			return err
+	} else {
+		previous := mpc.NewPhase1(domainSize)
+		for _, item := range spec.Phase1 {
+			var next mpc.Phase1
+			if err = read(item, &next); err != nil {
+				return err
+			}
+			if err = previous.Verify(&next); err != nil {
+				return err
+			}
+			previous = &next
 		}
-		previous = &next
+		commons = previous.Seal(first[:])
 	}
-	commons := previous.Seal(first[:])
 	var initial mpc.Phase2
 	evaluations := initial.Initialize(&system, &commons)
 	last := &initial
