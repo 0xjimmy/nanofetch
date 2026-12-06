@@ -1,8 +1,9 @@
 import type { D1Database, R2Bucket } from "@cloudflare/workers-types";
 import type {
-  ApiKeyRecord, CacheEntryMeta, JobRecord, ObservationDetail, ObservationSummary, PurchaseRecord,
+  ApiKeyRecord, CacheEntryMeta, FeedPolicy, GatewayRuntimeSettings, JobRecord, ManagedPolicyRecord,
+  ObservationDetail, ObservationSummary, PurchaseRecord,
 } from "../types.ts";
-import type { CacheBlob, ObservationFilter, ServiceStore, StoreHealth } from "./interface.ts";
+import type { ApiKeyUpdate, CacheBlob, ObservationFilter, ServiceStore, StoreHealth } from "./interface.ts";
 import { deserializeArchivePayload, observationPage, observationR2Key, serializeArchivePayload } from "./interface.ts";
 import { R2BlobStore } from "./r2.ts";
 
@@ -15,6 +16,23 @@ type ObservationRow = Omit<ObservationSummary, "decoded" | "receipt"> & {
 };
 type PurchaseRow = Omit<PurchaseRecord, "receipt"> & { receiptJson: string | null };
 type CacheRow = Omit<CacheEntryMeta, "meta"> & { metaJson: string };
+type ManagedPolicyRow = {
+  name: string;
+  policyJson: string;
+  policyHash: string;
+  requestHash: string;
+  feedId: string;
+  enabled: number;
+  source: string;
+  updatedAtMs: number;
+};
+
+const REQUIRED_CORE_TABLES = ["api_keys", "jobs", "observations", "purchases", "prover_cache"] as const;
+
+function isMissingTableError(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message : String(error);
+  return /no such table/i.test(msg);
+}
 
 function jsonOrNull(value: object | null): string | null {
   return value === null ? null : JSON.stringify(value);
@@ -30,9 +48,11 @@ function toObservationSummary(row: ObservationRow): ObservationSummary {
 }
 
 export class D1R2Store implements ServiceStore {
+  private readonly db: D1Database;
   private readonly blobs: R2BlobStore;
 
-  constructor(private readonly db: D1Database, bucket: R2Bucket) {
+  constructor(db: D1Database, bucket: R2Bucket) {
+    this.db = db;
     this.blobs = new R2BlobStore(bucket);
   }
 
@@ -49,6 +69,117 @@ export class D1R2Store implements ServiceStore {
         created_at_ms AS createdAtMs FROM api_keys WHERE key_hash = ?
     `).bind(keyHash).first<ApiKeyRow>();
     return row && { ...row, disabled: row.disabled !== 0 };
+  }
+
+  async listApiKeys(): Promise<ApiKeyRecord[]> {
+    const { results } = await this.db.prepare(`
+      SELECT key_hash AS keyHash, label, quota_limit AS quotaLimit, quota_used AS quotaUsed, disabled,
+        created_at_ms AS createdAtMs FROM api_keys ORDER BY created_at_ms DESC, key_hash ASC
+    `).bind().all<ApiKeyRow>();
+    return results.map((row) => ({ ...row, disabled: row.disabled !== 0 }));
+  }
+
+  async updateApiKey(keyHash: string, patch: ApiKeyUpdate): Promise<ApiKeyRecord | null> {
+    const existing = await this.getApiKeyByHash(keyHash);
+    if (!existing) return null;
+    const label = patch.label ?? existing.label;
+    const quotaLimit = patch.quotaLimit ?? existing.quotaLimit;
+    const disabled = patch.disabled ?? existing.disabled;
+    await this.db.prepare(`
+      UPDATE api_keys SET label = ?, quota_limit = ?, disabled = ? WHERE key_hash = ?
+    `).bind(label, quotaLimit, Number(disabled), keyHash).run();
+    return { ...existing, label, quotaLimit, disabled };
+  }
+
+  async deleteApiKey(keyHash: string): Promise<boolean> {
+    const res = await this.db.prepare("DELETE FROM api_keys WHERE key_hash = ?").bind(keyHash).run();
+    return (res.meta?.changes ?? 0) > 0;
+  }
+
+  async listManagedPolicies(): Promise<ManagedPolicyRecord[]> {
+    try {
+      const { results } = await this.db.prepare(`
+        SELECT name, policy_json AS policyJson, policy_hash AS policyHash, request_hash AS requestHash,
+          feed_id AS feedId, enabled, source, updated_at_ms AS updatedAtMs
+        FROM gateway_policies ORDER BY name ASC
+      `).bind().all<ManagedPolicyRow>();
+      return results.map((row) => ({
+        name: row.name,
+        policy: JSON.parse(row.policyJson) as FeedPolicy,
+        policyHash: row.policyHash,
+        requestHash: row.requestHash,
+        feedId: row.feedId,
+        enabled: row.enabled !== 0,
+        source: row.source === "bundled" ? "bundled" : "custom",
+        updatedAtMs: row.updatedAtMs,
+      }));
+    } catch (error) {
+      if (isMissingTableError(error)) return [];
+      throw error;
+    }
+  }
+
+  async getManagedPolicy(name: string): Promise<ManagedPolicyRecord | null> {
+    try {
+      const row = await this.db.prepare(`
+        SELECT name, policy_json AS policyJson, policy_hash AS policyHash, request_hash AS requestHash,
+          feed_id AS feedId, enabled, source, updated_at_ms AS updatedAtMs
+        FROM gateway_policies WHERE name = ?
+      `).bind(name).first<ManagedPolicyRow>();
+      if (!row) return null;
+      return {
+        name: row.name,
+        policy: JSON.parse(row.policyJson) as FeedPolicy,
+        policyHash: row.policyHash,
+        requestHash: row.requestHash,
+        feedId: row.feedId,
+        enabled: row.enabled !== 0,
+        source: row.source === "bundled" ? "bundled" : "custom",
+        updatedAtMs: row.updatedAtMs,
+      };
+    } catch (error) {
+      if (isMissingTableError(error)) return null;
+      throw error;
+    }
+  }
+
+  async upsertManagedPolicy(record: ManagedPolicyRecord): Promise<void> {
+    await this.db.prepare(`
+      INSERT INTO gateway_policies (
+        name, policy_json, policy_hash, request_hash, feed_id, enabled, source, updated_at_ms
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(name) DO UPDATE SET
+        policy_json = excluded.policy_json, policy_hash = excluded.policy_hash,
+        request_hash = excluded.request_hash, feed_id = excluded.feed_id,
+        enabled = excluded.enabled, source = excluded.source, updated_at_ms = excluded.updated_at_ms
+    `).bind(
+      record.name, JSON.stringify(record.policy), record.policyHash, record.requestHash,
+      record.feedId, Number(record.enabled), record.source, record.updatedAtMs,
+    ).run();
+  }
+
+  async deleteManagedPolicy(name: string): Promise<boolean> {
+    const res = await this.db.prepare("DELETE FROM gateway_policies WHERE name = ?").bind(name).run();
+    return (res.meta?.changes ?? 0) > 0;
+  }
+
+  async getGatewaySettings(): Promise<GatewayRuntimeSettings | null> {
+    try {
+      const row = await this.db.prepare(
+        "SELECT settings_json AS settingsJson FROM gateway_settings WHERE id = 1",
+      ).bind().first<{ settingsJson: string }>();
+      return row ? (JSON.parse(row.settingsJson) as GatewayRuntimeSettings) : null;
+    } catch (error) {
+      if (isMissingTableError(error)) return null;
+      throw error;
+    }
+  }
+
+  async saveGatewaySettings(settings: GatewayRuntimeSettings): Promise<void> {
+    await this.db.prepare(`
+      INSERT INTO gateway_settings (id, settings_json, updated_at_ms) VALUES (1, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET settings_json = excluded.settings_json, updated_at_ms = excluded.updated_at_ms
+    `).bind(JSON.stringify(settings), settings.updatedAtMs).run();
   }
 
   async consumeApiKeyQuota(keyHash: string): Promise<number | null> {
@@ -282,9 +413,13 @@ export class D1R2Store implements ServiceStore {
 
   async healthCheck(): Promise<StoreHealth> {
     const [d1, r2] = await Promise.allSettled([
-      this.db.prepare("SELECT ? AS ready").bind(1).first<number>("ready"),
+      this.db.prepare(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('api_keys','jobs','observations','purchases','prover_cache')",
+      ).bind().all<{ name: string }>(),
       this.blobs.checkReady(),
     ]);
-    return { d1Ready: d1.status === "fulfilled" && d1.value === 1, r2Ready: r2.status === "fulfilled" && r2.value };
+    const tables = d1.status === "fulfilled" ? new Set(d1.value.results.map((r) => r.name)) : new Set<string>();
+    const d1Ready = REQUIRED_CORE_TABLES.every((t) => tables.has(t));
+    return { d1Ready, r2Ready: r2.status === "fulfilled" && r2.value };
   }
 }

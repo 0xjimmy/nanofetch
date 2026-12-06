@@ -250,10 +250,64 @@ export interface CacheEntryMeta {
   meta: Record<string, unknown>;
 }
 
+export type PaymentNetworkPreset = "base-sepolia-usdc" | "base-mainnet-usdc" | "custom";
+
+export interface PaymentNetworkSpec {
+  preset: PaymentNetworkPreset;
+  chainId: number;
+  network: string;
+  name: string;
+  symbol: string;
+  address: `0x${string}`;
+  decimals: number;
+  eip712Name: string;
+  eip712Version: string;
+}
+
+export interface ManagedPolicyRecord {
+  name: string;
+  policy: FeedPolicy;
+  policyHash: string;
+  requestHash: string;
+  feedId: string;
+  enabled: boolean;
+  source: "bundled" | "custom";
+  updatedAtMs: number;
+}
+
+export interface GatewayRuntimeSettings {
+  allowInlinePolicies: boolean;
+  demoKeyEnabled: boolean;
+  auth: {
+    apiKey: { enabled: boolean };
+    x402: { enabled: boolean; priceUsd: string };
+    mpp: { enabled: boolean; priceUsd: string };
+  };
+  payments: {
+    network: PaymentNetworkSpec;
+    recipient: string;
+    realm: string;
+    facilitatorUrl: string;
+    rpcUrl: string;
+  };
+  updatedAtMs: number;
+}
+
+export interface VariantBrandInfo {
+  id: string;
+  name: string;
+  shortMark: string;
+  tagline: string;
+  description: string;
+  defaultFeed: string;
+}
+
 export interface ServiceHealthResponse {
   ok: boolean;
   service: "nanofetch-service";
   runtime: "cloudflare-worker" | "node-dev";
+  sandbox?: boolean;
+  brand?: VariantBrandInfo;
   storage: {
     kind: "d1-r2" | "memory";
     d1Ready: boolean;
@@ -280,6 +334,18 @@ export interface ServiceHealthResponse {
   };
   measurements: ReleaseMeasurements["Measurements"];
   pricing: Record<string, string>;
+  auth?: {
+    apiKeyEnabled: boolean;
+    x402Enabled: boolean;
+    x402PriceUsd: string;
+    mppEnabled: boolean;
+    mppPriceUsd: string;
+    paymentsConfigured: boolean;
+    demoKeyEnabled: boolean;
+    allowInlinePolicies: boolean;
+    paymentNetwork: PaymentNetworkSpec;
+    adminAuthEnabled: boolean;
+  };
   contracts?: {
     chainId: number;
     verifierAddress?: string;
@@ -292,6 +358,9 @@ export interface PolicyCatalogEntry {
   market: string;
   pair: string;
   priceType: string;
+  description?: string;
+  enabled?: boolean;
+  source?: "bundled" | "custom";
   feedId: string;
   policyHash: string;
   requestHash: string;

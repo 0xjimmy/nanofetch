@@ -65,11 +65,15 @@ To keep a host running for local gateway development, run `pnpm --dir packages/t
 
 ## Configure on-demand start and stop
 
-Use a separate stage for fleet control. Set the SST secret `FleetControlToken` in both the AWS and Cloudflare stacks to the same random token. Set `NANOFETCH_FLEET_ENABLED=1` when you run `nitro up`. The AWS stack adds a Lambda endpoint with permission to describe, start, and stop the one Nitro host. Use the `fleetControlUrl` output as the Worker controller URL.
+The recommended way to deploy a persistent prover with on-demand fleet control (no Cloudflare Tunnel or static public IP needed) is the unified root stack via `pnpm nf deploy`:
 
-To keep the proof endpoint stable across EC2 restarts, create a named Cloudflare Tunnel that routes to the parent's local port. Protect the published hostname with an Access policy for the gateway's service token. Put the tunnel connector token in AWS Secrets Manager as a plain secret value. Set `NANOFETCH_TUNNEL_SECRET_ARN` to that secret's ARN before `nitro up`. The setup grants the host access to that one secret and installs the connector as a boot service. The token file is readable only by root.
+```sh
+pnpm nf deploy --stage my-prover --tier prover-only --stop-after-verify
+```
 
-After setup, test the host's ZK health through the authenticated tunnel. Stop the dedicated host once before the first gateway request if you want the test to begin from standby. The Worker starts it on the next authorized queued request. The parent waits for the EC2 clock to synchronize before it accepts proof jobs. The Worker stops the host after five minutes with no queued or active proof jobs. Use `nitro destroy <stage>` when you no longer need the stage.
+The root [`sst.config.ts`](../../sst.config.ts) provisions `NitroHost`, `NitroProverProxy` (an AWS regional API Gateway endpoint backed by a VPC Lambda reaching EC2's static private IP over the private VPC with bearer token auth and zero public EC2 inbound ports), `NitroProofVerifier` (stateless native Barretenberg verifier Lambda), and `NitroFleetControl`. The parent supports optional bearer auth via `-auth-token` / `NANOFETCH_PROVER_TOKEN` (loaded from `/opt/nanofetch/prover-token.env`) and emits 20-second NDJSON keepalive heartbeats while proving. See [Self-Hosting Guide](../../docs/self-hosting.md) for details.
+
+For standalone single-package `packages/tee` stages, you can still run `NANOFETCH_FLEET_ENABLED=1 pnpm --dir packages/tee nitro up <stage>` (with optional `NANOFETCH_TUNNEL_SECRET_ARN` if using a legacy Cloudflare Tunnel) and tear down with `pnpm --dir packages/tee nitro destroy <stage>`.
 
 The demo compares all three PCRs with `packages/tee/measurements.json`. To use a different approved release, set `NANOFETCH_MEASUREMENTS` to the absolute path to its release file. The Dockerfile pins the Go builder by digest. The application image has one static binary with a fixed file timestamp. The x86-64 demo uses the Amazon Linux 2023 Nitro CLI and boot files from RPM release `1.5.3-0.amzn2023`.
 

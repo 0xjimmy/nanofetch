@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
+import { VARIANT_CONFIG } from "../../src/config/variant.generated.ts";
 import type { ObservationDetail, ObserveGatewayRequest, PolicyCatalogEntry, ServiceHealthResponse } from "../../src/types.ts";
+import { AdminPanel } from "./components/AdminPanel.tsx";
 import { ArchivePanel } from "./components/ArchivePanel.tsx";
 import { DiscoveryPanel } from "./components/DiscoveryPanel.tsx";
 import { PipelineSteps, useJob } from "./components/PipelineSteps.tsx";
@@ -19,10 +21,23 @@ const tabs = [
   { id: "workbench", label: "Workbench" },
   { id: "archive", label: "Archive Replay" },
   { id: "discovery", label: "Agent Discovery" },
+  { id: "admin", label: "Admin" },
 ] satisfies ReadonlyArray<{ id: string; label: string }>;
+
+function initialTabFromPath(): string {
+  return window.location.pathname.startsWith("/admin") ? "admin" : "workbench";
+}
 
 export function App() {
   const [revision, setRevision] = useState(0);
+  const [brand, setBrand] = useState<{
+    id: string; name: string; shortMark: string; tagline: string; description: string; themeColor: string;
+  }>(() => ({ ...VARIANT_CONFIG.variant }));
+  const [sandbox, setSandbox] = useState(false);
+
+  useEffect(() => {
+    document.title = `${brand.name} — ${brand.tagline}`;
+  }, [brand.name, brand.tagline]);
 
   function refresh() {
     setRevision((value) => value + 1);
@@ -31,22 +46,35 @@ export function App() {
   return (
     <main className="console">
       <header className="masthead">
-        <div className="wordmark"><span className="brand-mark" aria-hidden="true">N</span> NanoFetch</div>
-        <p className="eyebrow">Demo console</p>
-        <h1>Verifiable HTTPS Oracle</h1>
-        <p className="muted">Make an HTTPS observation, inspect the payment terms, or replay saved evidence.</p>
+        <div className="wordmark">
+          <span className="brand-mark" aria-hidden="true">{brand.shortMark}</span>
+          <span>{brand.name}</span>
+          {sandbox && <span className="badge badge-progress">Local Sandbox (No AWS Nitro)</span>}
+        </div>
+        <p className="eyebrow">Demo &amp; operator console</p>
+        <h1>{brand.tagline}</h1>
+        <p className="muted">{brand.description}</p>
       </header>
-      <Workspace baseUrl={INITIAL_URL} {...{ revision, refresh }} />
+      <Workspace
+        baseUrl={INITIAL_URL}
+        revision={revision}
+        refresh={refresh}
+        onHealthLoaded={(data) => {
+          if (data?.brand) setBrand({ ...VARIANT_CONFIG.variant, ...data.brand });
+          setSandbox(Boolean(data?.sandbox));
+        }}
+      />
     </main>
   );
 }
 
-function Workspace({ baseUrl, revision, refresh }: {
+function Workspace({ baseUrl, revision, refresh, onHealthLoaded }: {
   baseUrl: string;
   revision: number;
   refresh: () => void;
+  onHealthLoaded: (health: ServiceHealthResponse | undefined) => void;
 }) {
-  const [tab, setTab] = useState("workbench");
+  const [tab, setTab] = useState(initialTabFromPath);
   const [health, setHealth] = useState<ServiceHealthResponse>();
   const [loading, setLoading] = useState(true);
   const [gatewayError, setGatewayError] = useState<string>();
@@ -68,6 +96,20 @@ function Workspace({ baseUrl, revision, refresh }: {
   const job = useJob(baseUrl, "jobId" in run ? run.jobId : undefined, busy);
 
   useEffect(() => {
+    const onPopState = () => setTab(initialTabFromPath());
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
+
+  function selectTab(next: string) {
+    setTab(next);
+    const targetPath = next === "admin" ? "/admin" : "/";
+    if (window.location.pathname !== targetPath) {
+      window.history.pushState(null, "", targetPath);
+    }
+  }
+
+  useEffect(() => {
     let active = true;
     let fleet = false;
     let timer: number | undefined;
@@ -81,10 +123,12 @@ function Workspace({ baseUrl, revision, refresh }: {
         fleet = phase !== undefined;
         if (phase === "starting" || phase === "stopping") interval = 2_000;
         setHealth(data);
+        onHealthLoaded(data);
         setGatewayError(undefined);
       } catch (error) {
         if (!active) return;
         setHealth(undefined);
+        onHealthLoaded(undefined);
         setGatewayError(errorMessage(error));
       } finally {
         if (active) {
@@ -204,6 +248,7 @@ function Workspace({ baseUrl, revision, refresh }: {
       const response = wallet
         ? await (await import("./lib/wallet.ts")).payAndObserve({
           baseUrl, body, maxAmount, requestId: proposedId, protocol: mode,
+          ...(health?.auth?.paymentNetwork ? { paymentNetwork: health.auth.paymentNetwork } : {}),
           onAttempt: (attempt) => {
             submitted = true;
             saveAttempt(attempt);
@@ -247,7 +292,7 @@ function Workspace({ baseUrl, revision, refresh }: {
       <StatusStrip {...{ health, loading, cacheEntries }} onRefresh={refreshGateway} error={gatewayError} />
       <nav className="navigation" aria-label="Console views">
         {tabs.map(({ id, label }) => <button key={id} type="button"
-          aria-current={tab === id ? "page" : undefined} onClick={() => setTab(id)}>{label}</button>)}
+          aria-current={tab === id ? "page" : undefined} onClick={() => selectTab(id)}>{label}</button>)}
       </nav>
       <div hidden={tab !== "workbench"} className="console-grid">
         <Workbench {...{ baseUrl, policies, policyError, health, busy, quota }} onClearQuota={() => setQuota(undefined)} onRun={observe} />
@@ -266,7 +311,8 @@ function Workspace({ baseUrl, revision, refresh }: {
         <ResultInspector result={archived} {...{ health, policies }} />
       </div>}
       {tab === "discovery" && <DiscoveryPanel baseUrl={baseUrl} />}
-      <footer className="footer"><span>NanoFetch</span><span>HTTPS observation console</span></footer>
+      {tab === "admin" && <AdminPanel baseUrl={baseUrl} onSettingsChanged={refresh} />}
+      <footer className="footer"><span>{health?.brand?.name ?? VARIANT_CONFIG.variant.name}</span><span>HTTPS observation console</span></footer>
     </>
   );
 }

@@ -18,10 +18,14 @@ type State = Awaited<ReturnType<ObservationQueue["status"]>>;
 type Row = { payload: string; admitted_ms: number };
 
 export class FleetQueue implements ObservationQueue {
+  private readonly storage: DurableObjectStorage;
+  private readonly idleMs: number;
   private readonly sql;
   private advancing = false;
 
-  constructor(private readonly storage: DurableObjectStorage, private readonly idleMs = 300_000) {
+  constructor(storage: DurableObjectStorage, idleMs = 300_000) {
+    this.storage = storage;
+    this.idleMs = idleMs;
     this.sql = storage.sql;
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS tasks (

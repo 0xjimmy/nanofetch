@@ -1,11 +1,11 @@
 import { Credential } from "mppx";
-import { evm } from "mppx/server";
 import { Header } from "mppx/x402";
 import { getAddress, isAddress, isHex, recoverTypedDataAddress } from "viem";
 
 import { canonicalJson, sha256Hex } from "../protocol/index.ts";
 import type { ServiceStore } from "../store/index.ts";
-import type { ApiKeyRecord, ObserveFailure } from "../types.ts";
+import type { ApiKeyRecord, ObserveFailure, PaymentNetworkSpec } from "../types.ts";
+import { PAYMENT_NETWORK_PRESETS } from "./networks.ts";
 
 export interface Eip3009Authorization {
   from: `0x${string}`;
@@ -75,14 +75,15 @@ function extractSignature(raw: unknown): `0x${string}` | undefined {
 export async function verifyEip3009CredentialSignature(
   auth: Eip3009Authorization,
   signature: `0x${string}`,
+  network: PaymentNetworkSpec = PAYMENT_NETWORK_PRESETS["base-sepolia-usdc"],
 ): Promise<boolean> {
   try {
     const signer = await recoverTypedDataAddress({
       domain: {
-        chainId: evm.assets.baseSepolia.USDC.chainId,
-        name: "USDC",
-        version: "2",
-        verifyingContract: evm.assets.baseSepolia.USDC.address,
+        chainId: network.chainId,
+        name: network.eip712Name,
+        version: network.eip712Version,
+        verifyingContract: network.address,
       },
       types: TRANSFER_WITH_AUTHORIZATION_TYPES,
       primaryType: "TransferWithAuthorization",

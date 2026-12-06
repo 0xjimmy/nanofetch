@@ -157,9 +157,11 @@ export function parseBbEvidence(value: unknown, pins: KeyPins): BbEvidence {
 export class BbProofs {
   readonly cacheNamespace: string;
   readonly health: HealthCheck;
+  readonly verify: Verify;
   private readonly pins: KeyPins;
 
-  constructor(pins: KeyPins, readonly verify: Verify, health?: HealthCheck) {
+  constructor(pins: KeyPins, verify: Verify, health?: HealthCheck) {
+    this.verify = verify;
     this.pins = {
       observationVkSha256: digest(pins.observationVkSha256, "observation verification key pin"),
       chainVkSha256: digest(pins.chainVkSha256, "chain verification key pin"),

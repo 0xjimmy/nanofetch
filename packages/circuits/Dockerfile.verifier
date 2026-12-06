@@ -1,0 +1,27 @@
+# Standalone native Barretenberg verifier container (fallback for Fly.io, Cloud Run, ECS, or VPS).
+# Build from the repository root after preparing or fetching a proof release:
+#   docker build -f packages/circuits/Dockerfile.verifier \
+#     --build-arg PROOF_RELEASE_DIR=packages/circuits/target/release \
+#     -t nanofetch-verifier .
+FROM public.ecr.aws/amazonlinux/amazonlinux:2023
+
+ARG PROOF_RELEASE_DIR=packages/circuits/target/release
+
+RUN dnf install -y ca-certificates && dnf clean all
+
+WORKDIR /opt/nanofetch
+COPY ${PROOF_RELEASE_DIR}/nitro-proof /opt/nanofetch/proof/nitro-proof
+COPY ${PROOF_RELEASE_DIR}/bb /opt/nanofetch/proof/bb
+COPY ${PROOF_RELEASE_DIR}/nitro_observation.vk /opt/nanofetch/proof/nitro_observation.vk
+COPY ${PROOF_RELEASE_DIR}/nitro_chain.vk /opt/nanofetch/proof/nitro_chain.vk
+COPY ${PROOF_RELEASE_DIR}/profile.json /opt/nanofetch/proof/profile.json
+COPY packages/tee/measurements.json /opt/nanofetch/measurements.json
+
+RUN chmod 755 /opt/nanofetch/proof/nitro-proof /opt/nanofetch/proof/bb
+
+ENV HOME=/tmp \
+    NANOFETCH_PROOF_RELEASE=/opt/nanofetch/proof \
+    NANOFETCH_MEASUREMENTS=/opt/nanofetch/measurements.json
+
+EXPOSE 8791
+ENTRYPOINT ["/opt/nanofetch/proof/nitro-proof", "serve", "--listen", "0.0.0.0:8791"]

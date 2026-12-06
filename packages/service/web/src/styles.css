@@ -232,3 +232,12 @@ thead { background: var(--panel); }
   .pipeline-context { padding-inline: .8rem; }
   .pipeline-steps .step-label { font-size: .85rem; }
 }
+
+.admin-auth-panel { max-width: 36rem; }
+.admin-toggle-grid { display: grid; gap: .6rem; }
+.admin-price-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .8rem; }
+.checkbox-row { display: flex; align-items: center; gap: .55rem; font-weight: 600; cursor: pointer; }
+.checkbox-row input[type="checkbox"] { width: auto; min-height: auto; margin: 0; }
+.status-banner { padding: .65rem .8rem; border: 1px solid var(--good-line); background: var(--good-bg); color: var(--good); }
+.divider { border: 0; border-top: 1px solid var(--line); margin: .2rem 0; width: 100%; }
+@media (max-width: 720px) { .admin-price-grid { grid-template-columns: 1fr; } }

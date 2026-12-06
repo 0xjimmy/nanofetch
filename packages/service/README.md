@@ -31,10 +31,17 @@ When the queue empties, the Durable Object waits five minutes before it checks t
 | `GET /v1/cache` | List unexpired certificate-link cache entries without storage keys. |
 | `POST /v1/verify` | Headless API helper to verify a complete proof bundle at its signed time (returns HTTP 503 if the native verifier is unavailable). Supply the `feed` or `policy`, `evidence`, and the caller's `expectedChallenge`. |
 | `GET /openapi.json` and `GET /llms.txt` | Get the API and payment instructions. |
+| `GET /admin` and `/api/auth/*` | Same-origin Admin Panel (Auth.js Email + Passkey) for managing dynamic policies, x402/MPP/API-key auth & pricing, payment networks, and API keys. |
 
 ## Run the service locally
 
-Install the workspace dependencies, Wrangler, and the [pinned proof tools](../circuits/README.md). Prepare a verified proof release and start a [Nitro stage](../tee/README.md#run-the-checks). Use the approved Nitro measurements and CA digest.
+For a **zero-cloud local sandbox** (in-memory store, live HTTPS sandbox fetcher, pre-seeded real Nitro fixture, Demo UI + Admin Panel):
+
+```sh
+pnpm nf sandbox
+```
+
+To run against a live AWS Nitro stage and local native Barretenberg verifier, install the workspace dependencies, Wrangler, and the [pinned proof tools](../circuits/README.md). Prepare a verified proof release and start a [Nitro stage](../tee/README.md#run-the-checks). Use the approved Nitro measurements and CA digest.
 
 Set these variables for the local gateway. Keep the token and API key in an untracked environment file.
 
@@ -98,17 +105,23 @@ To test fleet control, use a dedicated stopped Nitro stage. Set `NANOFETCH_FLEET
 pnpm --dir packages/service test:zk:fleet http://127.0.0.1:8787 "$NANOFETCH_FLEET_CONTROL_URL" "$(pwd)/.tmp/fleet-e2e"
 ```
 
-## Deploy to Cloudflare with SST
+## Deploy with the Unified Root SST Stack (Recommended)
 
-1. Install the providers with `pnpm --dir packages/service sst:install` and run `pnpm --dir packages/service check:infra`.
-2. Set the `BbVerifierToken`, `MppSecretKey`, `ProverToken`, and `DemoApiKey` SST secrets for the stage. Use the same verifier token for the native verifier and the Worker. For fleet control, also set `FleetControlToken` to the AWS stage's token.
-3. Run the native verifier with the trusted release. Put both the native verifier and Nitro parent behind authenticated HTTPS endpoints. The parent does not check bearer tokens, so its proxy must check them. For a Cloudflare Access-protected tunnel, set `NANOFETCH_PROVER_ACCESS_CLIENT_ID` and the `ProverAccessClientSecret` SST secret for the service token.
-4. Set the prover and verifier URLs, verification key pins, and CA hashes from the local setup table. For payments, set `MPP_RECIPIENT` and, if needed, `MPP_REALM`, `X402_FACILITATOR_URL`, and `PAYMENT_RPC_URL`. Set `PRICE_ZK_USD` to change the default price of USD 0.01.
-5. Run `pnpm --dir packages/service exec sst deploy --stage <stage>`. Use the `d1Id` output to apply the [D1 migration](migrations/0001_init.sql) before sending traffic.
+Use the unified root [`sst.config.ts`](../../sst.config.ts) and `pnpm nf` CLI—no manual Cloudflare Tunnel, Cloudflare Access, or manual D1 SQL execution is required. `GatewayApp` reaches EC2 through the AWS VPC-attached streaming `NitroProverProxy` Lambda with bearer auth, verifies proofs via the stateless `NitroProofVerifier` Lambda, and serves the Demo Console and `/admin` panel from the same origin.
 
-For fleet control, also set `NANOFETCH_FLEET_CONTROL_URL` to the AWS output of that name. Use a stable authenticated URL for `NANOFETCH_PROVER_URL`. The public IPv4 address of a stopped EC2 instance can change when it starts. The [TEE guide](../tee/README.md#configure-on-demand-start-and-stop) describes the AWS setup. If a published tunnel times out on long proof requests, use a private route or configure the proxy's origin read timeout for the proof deadline.
+1. Authenticate AWS CLI (`aws sso login` / `aws configure`) and Wrangler (`wrangler login` or `CLOUDFLARE_API_TOKEN`).
+2. Run preflight & deploy:
 
 ```sh
-cd packages/service
-pnpm exec wrangler d1 execute <d1Id> --remote --file=migrations/0001_init.sql
+pnpm sst:install
+pnpm nf doctor --tier hosted --stage staging
+pnpm nf deploy --stage staging --tier hosted --stop-after-verify
+```
+
+`pnpm nf deploy` automatically builds `web/dist`, ensures internal SST secrets (`ProverToken`, `FleetControlToken`, `BbVerifierToken`, `MppSecretKey`, `AuthSecret`), deploys AWS + Cloudflare resources in one pass, verifies live enclave `PCR0–PCR2`, applies all D1 migrations (`0001_init.sql` + `0002_admin_and_auth.sql`), and verifies live endpoints. See [Self-Hosting Guide](../../docs/self-hosting.md) and [Operations Runbooks](../../docs/operations.md) for full details.
+
+To apply D1 migrations manually to an existing stage:
+
+```sh
+pnpm nf d1 migrate --stage <stage>
 ```

@@ -25,7 +25,7 @@ export function registerVerifyRoute(app: Hono, deps: GatewayDependencies): void 
           throw new Error(key + " must contain 64 lowercase hexadecimal characters.");
         }
       }
-      const { policy, policyHash, requestHash } = await resolvePolicy(value);
+      const { policy, policyHash, requestHash } = await resolvePolicy(value, deps, true);
       const decoded = await decodeEvidence(evidence, policy);
       const { header } = decoded;
       if (header.feedId !== policy.feedId || header.policyHash !== policyHash || header.requestHash !== requestHash

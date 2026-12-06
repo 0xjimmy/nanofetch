@@ -1,4 +1,5 @@
 import { useId, useState } from "react";
+import { VARIANT_CONFIG } from "../../../src/config/variant.generated.ts";
 import type { DecodedOutputValue, PolicyCatalogEntry, ServiceHealthResponse } from "../../../src/types.ts";
 import { decodeBase64Json, errorMessage, jsonText } from "../lib/api.ts";
 import { archivedCommitments, archivedStartedAtMs, canonicalPayload, formatArchived } from "../lib/evidence.ts";
@@ -25,11 +26,11 @@ function displayValue(value: unknown) {
   return String(value);
 }
 
-function download(id: string, value: unknown) {
+function download(id: string, value: unknown, prefix: string = VARIANT_CONFIG.variant.id) {
   const href = URL.createObjectURL(new Blob([jsonText(value)], { type: "application/json" }));
   const link = document.createElement("a");
   link.href = href;
-  link.download = `nanofetch-${id.replace(/[^a-zA-Z0-9_-]/g, "_")}.json`;
+  link.download = `${prefix}-${id.replace(/[^a-zA-Z0-9_-]/g, "_")}.json`;
   link.click();
   window.setTimeout(() => URL.revokeObjectURL(href), 1_000);
 }
@@ -179,7 +180,7 @@ function Result({
       <div className="row wrap">
         <button className="button button-primary" type="button" disabled={!knownPolicy || !payload || !expectedChallenge || verification.kind === "running"}
           onClick={() => void verify()}>{verification.kind === "running" ? "Verifying in browser…" : "Verify ZK proof (in browser)"}</button>
-        <button className="button" type="button" onClick={() => download(observationId, { ...observation, request, commitments })}>
+        <button className="button" type="button" onClick={() => download(observationId, { ...observation, request, commitments }, health?.brand?.id ?? VARIANT_CONFIG.variant.id)}>
           Download Evidence JSON
         </button>
         {canSubmitCalldata && <button className="button" type="button" disabled={transaction?.kind === "running"}

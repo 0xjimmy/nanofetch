@@ -1,0 +1,92 @@
+{
+  "$schema": "./nanofetch.config.schema.json",
+  "schemaVersion": 1,
+  "variant": {
+    "id": "nanofetch",
+    "name": "NanoFetch",
+    "shortMark": "N",
+    "tagline": "Verifiable HTTPS Oracle",
+    "description": "Make an HTTPS observation, inspect the payment terms, or replay saved evidence.",
+    "themeColor": "#ffffff"
+  },
+  "tier": "hosted",
+  "feeds": {
+    "dir": "packages/policies/feeds",
+    "defaultFeed": "hyperliquid-perp-btc-mark"
+  },
+  "trust": {
+    "ca": {
+      "date": "2026-12-03",
+      "sha256": "e356a5219f234da64b8589947e3a6f1ed9fc0906358c8d354d804bf3c0ff2f12",
+      "additionalTrustedHashes": []
+    },
+    "measurementsPath": "packages/tee/measurements.json",
+    "proofRelease": {
+      "source": "auto",
+      "version": "v2-bb6.0.0-noir1.0.0",
+      "url": "",
+      "sha256": "",
+      "localDir": "packages/circuits/target/release",
+      "observationVkSha256": "be8ac4436bc617e2181792ce2684989aa48ea341d4b82018d79fa213613200ac",
+      "chainVkSha256": "40591dc7ac0d85384f06ff1afd33b0cd0b2513ded4fe927ee8f2f6d20b4b4e0a"
+    }
+  },
+  "aws": {
+    "region": "us-east-1",
+    "instanceType": "c6i.2xlarge",
+    "enclaveCpus": 2,
+    "enclaveMemoryMib": 512,
+    "parentPort": 8080,
+    "proofMaxAgeMs": 360000,
+    "fleet": {
+      "enabled": true,
+      "idleSeconds": 300
+    },
+    "verifier": {
+      "mode": "aws-lambda",
+      "externalUrl": ""
+    }
+  },
+  "cloudflare": {
+    "productionDomain": "nanofetch.0xjimmy.xyz",
+    "compatibilityDate": "2026-12-01"
+  },
+  "gateway": {
+    "corsOrigins": ["*"],
+    "allowInlinePolicies": true,
+    "demoKey": {
+      "enabled": false,
+      "quotaLimit": 100
+    },
+    "auth": {
+      "apiKey": {
+        "enabled": true
+      },
+      "x402": {
+        "enabled": true,
+        "priceUsd": "0.01"
+      },
+      "mpp": {
+        "enabled": true,
+        "priceUsd": "0.01"
+      }
+    },
+    "payments": {
+      "preset": "base-sepolia-usdc",
+      "recipient": "",
+      "realm": "nanofetch",
+      "facilitatorUrl": "https://x402.org/facilitator",
+      "rpcUrl": ""
+    },
+    "admin": {
+      "emails": [],
+      "emailDelivery": "cloudflare",
+      "emailFrom": ""
+    },
+    "contracts": {
+      "chainId": 84532,
+      "verifierAddress": "",
+      "selectors": []
+    }
+  }
+}

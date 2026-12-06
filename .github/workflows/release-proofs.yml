@@ -1,0 +1,74 @@
+name: Release Proof Artifacts
+
+on:
+  push:
+    tags:
+      - "circuits-v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Proof release version tag (e.g. v2-bb6.0.0-noir1.0.0)"
+        required: true
+        default: "v2-bb6.0.0-noir1.0.0"
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-proof-release:
+    name: Build & Publish Pinned Proof Release (linux/amd64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - uses: pnpm/action-setup@v4
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build pinned Noir 1.0.0 + Barretenberg 6.0.0 release via Docker
+        run: pnpm nf proof build --docker --force
+
+      - name: Verify SHA256SUMS and VK pins
+        run: pnpm nf proof verify --json
+
+      - name: Package release tarball & checksum
+        id: pkg
+        env:
+          VER: ${{ github.event_name == 'push' && github.ref_name || inputs.version }}
+        run: |
+          [[ "$VER" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]]
+          ARCHIVE="nanofetch-proof-release-${VER}-linux-amd64.tar.gz"
+          tar -C packages/circuits/target/release -czf "$ARCHIVE" \
+            nitro_observation.json nitro_observation.vk \
+            nitro_chain.json nitro_chain.vk \
+            ObservationVerifier.sol ChainVerifier.sol \
+            bb noir-execute nitro-proof profile.json SHA256SUMS
+          sha256sum "$ARCHIVE" > "${ARCHIVE}.sha256"
+          echo "archive=$ARCHIVE" >> "$GITHUB_OUTPUT"
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          cat "${ARCHIVE}.sha256"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: proof-release-${{ steps.pkg.outputs.version }}
+          path: |
+            ${{ steps.pkg.outputs.archive }}
+            ${{ steps.pkg.outputs.archive }}.sha256
+
+      - name: Publish GitHub Release on circuits-v* tag
+        if: startsWith(github.ref, 'refs/tags/circuits-v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${{ github.ref_name }}" \
+            "${{ steps.pkg.outputs.archive }}" \
+            "${{ steps.pkg.outputs.archive }}.sha256" \
+            --title "NanoFetch Proof Release ${{ github.ref_name }}" \
+            --notes "Reproducible x86-64 Noir 1.0.0 + Barretenberg 6.0.0 proof release tarball and SHA-256 digest."

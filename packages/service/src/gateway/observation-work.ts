@@ -5,7 +5,7 @@ import type { BbEvidence } from "../prover/zk.ts";
 import type { PaymentQuote } from "../payments/index.ts";
 import { checkLiveFreshness } from "../protocol/index.ts";
 import type { DecodedObservation, FeedPolicy, JobRecord, JobStepName, JobStepStatus, ObservationDetail, ObserveFailure, ProverObserveRequest, PurchaseRecord } from "../types.ts";
-import { JOB_HEADER } from "./app.ts";
+import { getDepsRuntime, JOB_HEADER } from "./app.ts";
 import type { GatewayDependencies } from "./app.ts";
 import { decodeEvidence, makeResponse, verifyObservationEvidence } from "./routes/observe.ts";
 
@@ -28,6 +28,7 @@ export interface SelectedObservation {
   policyHash: string;
   requestHash: string;
   evidenceKind: typeof ZK_EVIDENCE;
+  source?: "bundled" | "custom" | "inline";
 }
 
 type PaymentBuyer = PaymentQuote & {
@@ -80,8 +81,13 @@ function timing(job: JobRecord, name: JobStepName, durationMs: number) {
 }
 
 export class ObservationError extends Error {
-  constructor(readonly failure: ObserveFailure, readonly status: number) {
+  readonly failure: ObserveFailure;
+  readonly status: number;
+
+  constructor(failure: ObserveFailure, status: number) {
     super(failure.message);
+    this.failure = failure;
+    this.status = status;
   }
 }
 
@@ -257,7 +263,8 @@ export async function finishObservation(
     evidenceKind: envelope.evidenceKind, profileId: envelope.profileId, protocolVersion: envelope.protocolVersion,
     decoded: decoded.values, receipt: null, createdAtMs: Date.now(),
     r2Key: `observations/${observationId}.json`, evidence: envelope,
-    ...(selected.feedName === null ? { policy: selected.policy } : {}),
+    // Snapshot inline and admin-managed custom policies in R2 so later admin edits or deletions never break archive replay.
+    ...(selected.feedName === null || selected.source === "custom" ? { policy: selected.policy } : {}),
   };
   const headers = new Headers();
   if (buyer.mode === "api-key") {
@@ -281,13 +288,15 @@ export async function finishObservation(
     return json(job, makeResponse(job, observation, decoded, proverMs), 200, headers);
   }
 
-  const gate = deps.paymentGate;
+  const activeRuntime = await getDepsRuntime(deps);
+  const gate = activeRuntime.paymentGate ?? deps.paymentGate;
   if (!gate || !await eligibleForProof(deps, work)) {
     return failObservation(job, save, { stage: "payment", code: "payment_expired", message: "The payment authorization expired or is unavailable." }, 402);
   }
   const nowMs = (deps.nowMs ?? Date.now)();
   const provisional: PurchaseRecord = {
-    purchaseId: buyer.purchaseId, payer: buyer.payer, protocol: buyer.mode, amount: buyer.amount, asset: "USDC",
+    purchaseId: buyer.purchaseId, payer: buyer.payer, protocol: buyer.mode, amount: buyer.amount,
+    asset: gate.network.symbol,
     txHash: null, receipt: null, observationId, status: "reserved", createdAtMs: nowMs,
   };
   if (!await deps.claimPurchase(provisional, {

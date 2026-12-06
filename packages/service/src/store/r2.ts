@@ -2,7 +2,11 @@ import type { R2Bucket } from "@cloudflare/workers-types";
 import type { CacheBlob } from "./interface.ts";
 
 export class R2BlobStore {
-  constructor(private readonly bucket: R2Bucket) {}
+  private readonly bucket: R2Bucket;
+
+  constructor(bucket: R2Bucket) {
+    this.bucket = bucket;
+  }
 
   async putJson(key: string, value: unknown): Promise<void> {
     await this.bucket.put(key, JSON.stringify(value), { httpMetadata: { contentType: "application/json" } });

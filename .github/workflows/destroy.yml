@@ -1,0 +1,79 @@
+name: Destroy Stage
+
+on:
+  workflow_dispatch:
+    inputs:
+      stage:
+        description: "SST stage name to tear down"
+        required: true
+        type: string
+      tier:
+        description: "Deployment tier of the stage"
+        required: true
+        default: "hosted"
+        type: choice
+        options:
+          - hosted
+          - prover-only
+      confirm_production:
+        description: "Only required for stage 'production': enter '<variant-id>-production' (e.g. nanofetch-production)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: deploy-${{ inputs.stage }}
+  cancel-in-progress: false
+
+jobs:
+  destroy:
+    name: Destroy (${{ inputs.stage }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    environment: ${{ inputs.stage }}
+    env:
+      AWS_RUNTIME_PERMISSIONS_BOUNDARY: ${{ vars.AWS_RUNTIME_PERMISSIONS_BOUNDARY }}
+      AWS_DEPLOY_ROLE: ${{ secrets.AWS_ROLE_ARN || vars.AWS_ROLE_ARN }}
+      HAS_AWS_KEYS: ${{ secrets.AWS_ACCESS_KEY_ID != '' }}
+      AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_DEFAULT_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_DEFAULT_ACCOUNT_ID || vars.CLOUDFLARE_DEFAULT_ACCOUNT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - uses: pnpm/action-setup@v4
+
+      - name: Configure AWS credentials (OIDC)
+        if: env.AWS_DEPLOY_ROLE != ''
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOY_ROLE }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Configure AWS credentials (IAM keys fallback)
+        if: env.AWS_DEPLOY_ROLE == '' && env.HAS_AWS_KEYS == 'true'
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Install workspace dependencies & SST providers
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm sst:install
+
+      - name: Destroy stage & verify zero orphans
+        env:
+          STAGE: ${{ inputs.stage }}
+          TIER: ${{ inputs.tier }}
+          CONFIRM: ${{ inputs.confirm_production }}
+        run: pnpm nf destroy --stage "$STAGE" --tier "$TIER" --confirm-production="$CONFIRM" --yes --json

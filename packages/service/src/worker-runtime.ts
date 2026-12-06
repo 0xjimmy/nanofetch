@@ -1,8 +1,13 @@
-import type { D1Database, DurableObjectNamespace, ExecutionContext, R2Bucket } from "@cloudflare/workers-types";
+import type { D1Database, DurableObjectNamespace, ExecutionContext, R2Bucket, SendEmail } from "@cloudflare/workers-types";
 import { isAddress } from "viem";
 
+import { createD1AuthAdapter } from "./auth/adapter.ts";
+import type { AdminAuthOptions } from "./auth/config.ts";
+import { VARIANT_CONFIG } from "./config/variant.generated.ts";
 import { createApp, DEFAULT_PRICING } from "./gateway/index.ts";
 import type { GatewayDependencies } from "./gateway/app.ts";
+import { registerAdminAndAuthRoutes } from "./gateway/routes/admin.ts";
+import { buildDefaultRuntimeSettings } from "./gateway/runtime-config.ts";
 import type { NitroFleet } from "./fleet/object.ts";
 import { createPaymentGate } from "./payments/index.ts";
 import { parseNitroTrustEnv, sha256Hex } from "./protocol/index.ts";
@@ -10,6 +15,8 @@ import { HttpProverClient, ZK_EVIDENCE, httpBbProofs } from "./prover/index.ts";
 import { D1R2Store } from "./store/index.ts";
 
 export interface WorkerBindings {
+  ASSETS?: { fetch(request: Request): Promise<Response> };
+  ADMIN_EMAIL?: SendEmail;
   NITRO_FLEET?: DurableObjectNamespace<NitroFleet>;
   NANOFETCH_FLEET_CONTROL_URL?: string;
   NANOFETCH_FLEET_CONTROL_TOKEN?: string;
@@ -24,6 +31,17 @@ export interface WorkerBindings {
   EvidenceBucket?: R2Bucket;
   MppSecretKey?: string;
   MPP_SECRET_KEY?: string;
+  AuthSecret?: string;
+  AUTH_SECRET?: string;
+  AuthResendKey?: string;
+  AUTH_RESEND_KEY?: string;
+  AdminApiToken?: string;
+  ADMIN_API_TOKEN?: string;
+  ADMIN_EMAILS?: string;
+  AUTH_EMAIL_FROM?: string;
+  AUTH_URL?: string;
+  CORS_ORIGINS?: string;
+  DEMO_API_KEY_QUOTA?: string;
   NANOFETCH_PROVER_URL?: string;
   ProverToken?: string;
   NANOFETCH_PROVER_TOKEN?: string;
@@ -45,6 +63,8 @@ export interface WorkerBindings {
   NITRO_EXPECTED_PCRS?: string;
   TRUSTED_CA_HASHES?: string;
 }
+
+const seededDemoKeyHashes = new Set<string>();
 
 export function configured(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() && value.trim() !== "unset" ? value.trim() : undefined;
@@ -92,11 +112,17 @@ export async function gatewayDependencies(env: WorkerBindings): Promise<GatewayD
   if (!db || !bucket) return null;
   const store = new D1R2Store(db, bucket);
   const demoKey = linkedSecret(resources, "DemoApiKey") ?? configured(env.DemoApiKey) ?? configured(env.DEMO_API_KEY);
+  const demoQuotaRaw = Number(configured(env.DEMO_API_KEY_QUOTA) ?? String(VARIANT_CONFIG.defaults.demoKeyQuotaLimit));
+  const demoQuota = Number.isSafeInteger(demoQuotaRaw) && demoQuotaRaw > 0 ? demoQuotaRaw : 100;
   if (demoKey) {
-    await store.seedApiKey({
-      keyHash: await sha256Hex(demoKey), label: "Demo", quotaLimit: 100, quotaUsed: 0,
-      disabled: false, createdAtMs: Date.now(),
-    });
+    const keyHash = await sha256Hex(demoKey);
+    if (!seededDemoKeyHashes.has(keyHash)) {
+      await store.seedApiKey({
+        keyHash, label: "Demo", quotaLimit: demoQuota, quotaUsed: 0,
+        disabled: false, createdAtMs: Date.now(),
+      });
+      seededDemoKeyHashes.add(keyHash);
+    }
   }
 
   const secretKey = linkedSecret(resources, "MppSecretKey") ??
@@ -106,7 +132,7 @@ export async function gatewayDependencies(env: WorkerBindings): Promise<GatewayD
   const rpcUrl = configured(env.PAYMENT_RPC_URL);
   if (recipient && !isAddress(recipient)) throw new Error("Invalid MPP recipient.");
   const paymentGate = secretKey && recipient && isAddress(recipient) ? createPaymentGate({
-    recipient, secretKey, realm: configured(env.MPP_REALM) ?? "nanofetch",
+    recipient, secretKey, realm: configured(env.MPP_REALM) ?? VARIANT_CONFIG.variant.id,
     ...(facilitatorUrl === undefined ? {} : { facilitatorUrl }),
     ...(rpcUrl === undefined ? {} : { rpcUrl }),
   }) : undefined;
@@ -140,8 +166,8 @@ export async function gatewayDependencies(env: WorkerBindings): Promise<GatewayD
   const proofs = httpBbProofs({
     url: configured(env.NANOFETCH_BB_VERIFIER_URL) ?? "",
     token: proofToken ?? "",
-    observationVkSha256: configured(env.NANOFETCH_BB_OBSERVATION_VK_SHA256) ?? "",
-    chainVkSha256: configured(env.NANOFETCH_BB_CHAIN_VK_SHA256) ?? "",
+    observationVkSha256: configured(env.NANOFETCH_BB_OBSERVATION_VK_SHA256) ?? VARIANT_CONFIG.proofRelease.observationVkSha256,
+    chainVkSha256: configured(env.NANOFETCH_BB_CHAIN_VK_SHA256) ?? VARIANT_CONFIG.proofRelease.chainVkSha256,
     allowLoopback: true,
   });
   const nitroTrust = parseNitroTrustEnv({
@@ -149,10 +175,53 @@ export async function gatewayDependencies(env: WorkerBindings): Promise<GatewayD
     NITRO_EXPECTED_PCRS: configured(env.NITRO_EXPECTED_PCRS),
     TRUSTED_CA_HASHES: configured(env.TRUSTED_CA_HASHES),
   });
+
+  const corsRaw = configured(env.CORS_ORIGINS);
+  const corsOrigins = corsRaw
+    ? (corsRaw === "*" ? "*" : corsRaw.split(",").map((s) => s.trim()).filter(Boolean))
+    : "*";
+
+  const authSecret = linkedSecret(resources, "AuthSecret") ?? configured(env.AuthSecret) ?? configured(env.AUTH_SECRET);
+  const authResendKey = linkedSecret(resources, "AuthResendKey") ?? configured(env.AuthResendKey) ?? configured(env.AUTH_RESEND_KEY);
+  const adminApiToken = linkedSecret(resources, "AdminApiToken") ?? configured(env.AdminApiToken) ?? configured(env.ADMIN_API_TOKEN);
+  const adminEmails = (configured(env.ADMIN_EMAILS) ?? "")
+    .split(",")
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+  const authEmailFrom = configured(env.AUTH_EMAIL_FROM) ?? `${VARIANT_CONFIG.variant.name} Admin <no-reply@nanofetch.0xjimmy.xyz>`;
+
+  const adminAuthConfigured = Boolean(authSecret && adminEmails.length > 0);
+  const adminAuth: AdminAuthOptions = {
+    adapter: createD1AuthAdapter(db),
+    ...(env.ADMIN_EMAIL ? { sendEmail: (message) => env.ADMIN_EMAIL!.send(message) } : {}),
+    secret: authSecret ?? "",
+    adminEmails,
+    emailFrom: authEmailFrom,
+    brandName: VARIANT_CONFIG.variant.name,
+    ...(authResendKey ? { resendApiKey: authResendKey } : {}),
+    ...(adminApiToken ? { adminApiToken } : {}),
+  };
+
+  const runtimeDefaults = buildDefaultRuntimeSettings({
+    priceZkUsd: pricing[ZK_EVIDENCE],
+    demoKeyEnabled: Boolean(demoKey) && VARIANT_CONFIG.defaults.demoKeyEnabled,
+    ...(recipient ? { recipient } : {}),
+    ...(configured(env.MPP_REALM) ? { realm: configured(env.MPP_REALM)! } : {}),
+    ...(facilitatorUrl ? { facilitatorUrl } : {}),
+    ...(rpcUrl ? { rpcUrl } : {}),
+  });
+
   return {
     store, prover, proofs, pricing, nitroTrust, runtime: "cloudflare-worker",
+    runtimeDefaults,
+    corsOrigins,
+    adminAuthEnabled: adminAuthConfigured,
+    ...(secretKey ? { mppSecretKey: secretKey } : {}),
     ...(paymentGate ? { paymentGate } : {}),
     ...(contracts ? { contracts } : {}),
+    registerExtraRoutes(app, deps) {
+      registerAdminAndAuthRoutes(app, deps, adminAuth);
+    },
     async claimPurchase(purchase, claimOptions) {
       const staleBeforeMs = claimOptions?.staleBeforeMs ?? -1;
       const reclaimReserved = claimOptions?.reclaimReserved ? 1 : 0;
@@ -179,6 +248,15 @@ export async function gatewayDependencies(env: WorkerBindings): Promise<GatewayD
 export default {
   async fetch(request: Request, env: WorkerBindings, _ctx: ExecutionContext): Promise<Response> {
     try {
+      const url = new URL(request.url);
+      const isApiPath = url.pathname.startsWith("/v1/")
+        || url.pathname.startsWith("/api/")
+        || url.pathname === "/openapi.json"
+        || url.pathname === "/llms.txt";
+      if (!isApiPath && env.ASSETS) {
+        return await env.ASSETS.fetch(request);
+      }
+
       const options = await gatewayDependencies(env);
       if (!options) {
         return Response.json({ code: "storage_unavailable", message: "The D1 or R2 binding is missing." }, { status: 503 });
@@ -193,7 +271,11 @@ export default {
           lookup: (key, includeRecent) => stub.lookup(key, includeRecent),
         };
       }
-      return await createApp(options).fetch(request);
+      const response = await createApp(options).fetch(request);
+      if (response.status === 404 && !isApiPath && env.ASSETS) {
+        return await env.ASSETS.fetch(request);
+      }
+      return response;
     } catch (error) {
       console.error("Worker request failed:", error);
       return Response.json({ code: "worker_unavailable", message: "The Worker could not serve the request." }, { status: 503 });

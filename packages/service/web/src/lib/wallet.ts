@@ -3,8 +3,9 @@ import { evm } from "mppx/evm/client";
 import { createWalletClient, custom, defineChain, isAddress, isHex, parseUnits, toFunctionSelector } from "viem";
 import type { EIP1193Provider } from "viem";
 import { toAccount } from "viem/accounts";
-import { baseSepolia } from "viem/chains";
-import type { ObserveGatewayRequest } from "../../../src/types.ts";
+import { base, baseSepolia } from "viem/chains";
+import { PAYMENT_NETWORK_PRESETS } from "../../../src/payments/networks.ts";
+import type { ObserveGatewayRequest, PaymentNetworkSpec } from "../../../src/types.ts";
 import { isRecord, observeInit, observeUrl, readObserveResponse } from "./api.ts";
 import type { SavedPaymentAttempt } from "./storage.ts";
 
@@ -28,12 +29,39 @@ function walletProvider() {
   return window.ethereum;
 }
 
+function viemChainFor(network: PaymentNetworkSpec) {
+  if (network.chainId === baseSepolia.id) return baseSepolia;
+  if (network.chainId === base.id) return base;
+  return defineChain({
+    id: network.chainId,
+    name: network.name,
+    nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
+    rpcUrls: { default: { http: [] } },
+  });
+}
+
+function mppxCurrencyFor(network: PaymentNetworkSpec) {
+  if (network.preset === "base-sepolia-usdc") return evm.assets.baseSepolia.USDC;
+  if (network.preset === "base-mainnet-usdc") return evm.assets.base.USDC;
+  return evm.assets.define({
+    address: network.address,
+    decimals: network.decimals,
+    network: network.network as `eip155:${number}`,
+    transfer: {
+      type: "eip3009",
+      name: network.eip712Name,
+      version: network.eip712Version,
+    },
+  });
+}
+
 export async function payAndObserve({
   baseUrl,
   body,
   maxAmount,
   protocol,
   requestId,
+  paymentNetwork,
   onAttempt,
 }: {
   baseUrl: string;
@@ -41,17 +69,20 @@ export async function payAndObserve({
   maxAmount: string;
   protocol: "mpp" | "x402";
   requestId: string;
+  paymentNetwork?: PaymentNetworkSpec;
   onAttempt: (attempt: SavedPaymentAttempt) => void;
 }) {
+  const network = paymentNetwork ?? PAYMENT_NETWORK_PRESETS["base-sepolia-usdc"];
+  const chain = viemChainFor(network);
   const url = new URL(observeUrl(baseUrl, requestId), window.location.origin);
-  const wallet = createWalletClient({ chain: baseSepolia, transport: custom(walletProvider()) });
+  const wallet = createWalletClient({ chain, transport: custom(walletProvider()) });
   const [address] = await wallet.requestAddresses();
   if (!address) throw new Error("Select an account in your wallet.");
-  if (await wallet.getChainId() !== baseSepolia.id) {
-    await wallet.switchChain({ id: baseSepolia.id });
+  if (await wallet.getChainId() !== chain.id) {
+    await wallet.switchChain({ id: chain.id });
   }
-  const maxAtomic = parseUnits(maxAmount, 6);
-  const expectedUsdc = evm.assets.baseSepolia.USDC.address.toLowerCase();
+  const maxAtomic = parseUnits(maxAmount, network.decimals);
+  const expectedToken = network.address.toLowerCase();
   const account = toAccount({
     address,
     signMessage: () => Promise.reject(new Error("This payment uses an EIP-3009 typed authorization, not message signing.")),
@@ -62,11 +93,11 @@ export async function payAndObserve({
       const domain = parameters.domain;
       if (!isRecord(domain)) throw new Error("The payment is missing its signing domain.");
       const { chainId, name, verifyingContract, version } = domain;
-      if ((chainId !== baseSepolia.id && chainId !== BigInt(baseSepolia.id))
+      if ((chainId !== network.chainId && chainId !== BigInt(network.chainId))
         || typeof verifyingContract !== "string" || !isAddress(verifyingContract)
-        || verifyingContract.toLowerCase() !== expectedUsdc
-        || name !== "USDC" || version !== "2") {
-        throw new Error("The payment is not a pinned Base Sepolia USDC EIP-3009 domain.");
+        || verifyingContract.toLowerCase() !== expectedToken
+        || name !== network.eip712Name || version !== network.eip712Version) {
+        throw new Error(`The payment is not a pinned ${network.name} ${network.symbol} EIP-3009 domain.`);
       }
       const msg = "message" in parameters && isRecord(parameters.message) ? parameters.message : undefined;
       if (!msg || typeof msg.from !== "string" || msg.from.toLowerCase() !== address.toLowerCase()
@@ -106,8 +137,8 @@ export async function payAndObserve({
     methods: [evm.charge({
       account,
       maxAmount,
-      networks: [baseSepolia.id],
-      currencies: [evm.assets.baseSepolia.USDC],
+      networks: [network.chainId],
+      currencies: [mppxCurrencyFor(network)],
     })],
     fetch: (input, init) => {
       const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
@@ -124,7 +155,7 @@ export async function payAndObserve({
     acceptPaymentPolicy: "never",
     maxPaymentRetries: 1,
     polyfill: false,
-    requireHttps: true,
+    requireHttps: window.location.protocol === "https:",
   });
 
   return readObserveResponse(await client.fetch(url, observeInit(body)));
@@ -168,12 +199,14 @@ export async function submitCalldata({
   }
   const targetChain = trustedChainId === baseSepolia.id
     ? baseSepolia
-    : defineChain({
-      id: trustedChainId,
-      name: `Chain ${trustedChainId}`,
-      nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
-      rpcUrls: { default: { http: [] } },
-    });
+    : trustedChainId === base.id
+      ? base
+      : defineChain({
+        id: trustedChainId,
+        name: `Chain ${trustedChainId}`,
+        nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
+        rpcUrls: { default: { http: [] } },
+      });
   const wallet = createWalletClient({ chain: targetChain, transport: custom(walletProvider()) });
   const [account] = await wallet.requestAddresses();
   if (!account) throw new Error("Select an account in your wallet.");

@@ -8,10 +8,15 @@
     "node": ">=24.0.0"
   },
   "scripts": {
-    "check": "pnpm -r check"
+    "check": "pnpm -r check && tsc -p tsconfig.scripts.json --noEmit && node --test scripts/nf/*.test.ts && pnpm nf variant sync --check",
+    "check:infra": "tsc -p tsconfig.infra.json --noEmit",
+    "sst:install": "sst install",
+    "nf": "node scripts/nf.ts"
   },
   "devDependencies": {
     "@types/node": "^24.10.0",
-    "typescript": "5.9.3"
+    "sst": "4.17.2",
+    "typescript": "5.9.3",
+    "wrangler": "4.135.0"
   }
 }

@@ -3,7 +3,8 @@ import { evm, Mppx } from "mppx/server";
 import { Header, Types } from "mppx/x402";
 import { getAddress, isAddress, keccak256, pad, parseUnits, toBytes } from "viem";
 
-import type { PaymentReceiptSummary } from "../types.ts";
+import type { PaymentNetworkSpec, PaymentReceiptSummary } from "../types.ts";
+import { PAYMENT_NETWORK_PRESETS } from "./networks.ts";
 
 export type FacilitatorLike = Types.Facilitator;
 
@@ -14,6 +15,9 @@ export const PAYMENT_NETWORK = "eip155:84532";
 export interface PaymentQuote {
   amount: string;
   requestHash: string;
+  protocol?: "mpp" | "x402";
+  x402Amount?: string;
+  mppAmount?: string;
 }
 
 export type PaymentPrecheck =
@@ -41,6 +45,8 @@ export interface OnChainSettlementResult {
 }
 
 export interface PaymentGate {
+  readonly network: PaymentNetworkSpec;
+  readonly protocols: { readonly x402: boolean; readonly mpp: boolean };
   precheckMppx(request: Request, quote: PaymentQuote): Promise<PaymentPrecheck>;
   settleMppx(
     request: Request,
@@ -54,6 +60,8 @@ interface MppxOptions {
   recipient: `0x${string}`;
   secretKey: string;
   realm: string;
+  network?: PaymentNetworkSpec;
+  protocols?: { x402?: boolean; mpp?: boolean };
   facilitator?: FacilitatorLike;
   facilitatorUrl?: string;
   rpcUrl?: string;
@@ -65,6 +73,21 @@ const TRANSFER_TOPIC = keccak256(toBytes("Transfer(address,address,uint256)")).t
 const TX_HASH_RE = /^0x[0-9a-f]{64}$/i;
 const UINT256_WORD_RE = /^0x[0-9a-f]{64}$/i;
 
+export function toMppxCurrency(network: PaymentNetworkSpec) {
+  if (network.preset === "base-sepolia-usdc") return evm.assets.baseSepolia.USDC;
+  if (network.preset === "base-mainnet-usdc") return evm.assets.base.USDC;
+  return evm.assets.define({
+    address: network.address,
+    decimals: network.decimals,
+    network: network.network as `eip155:${number}`,
+    transfer: {
+      type: "eip3009",
+      name: network.eip712Name,
+      version: network.eip712Version,
+    },
+  });
+}
+
 export function buildReconciledReceipt(params: {
   protocol: "mpp" | "x402";
   amount: string;
@@ -72,9 +95,11 @@ export function buildReconciledReceipt(params: {
   payer: `0x${string}`;
   purchaseId: string;
   transaction: `0x${string}`;
+  network?: string;
 }): PaymentReceiptSummary {
   const timestamp = new Date().toISOString();
   const payer = getAddress(params.payer);
+  const network = params.network ?? PAYMENT_NETWORK;
   const mppHeaderValue = Receipt.serialize({
     method: "evm",
     status: "success",
@@ -85,7 +110,7 @@ export function buildReconciledReceipt(params: {
     const headerValue = Header.encodePaymentResponse({
       success: true,
       transaction: params.transaction,
-      network: PAYMENT_NETWORK,
+      network,
       payer,
     });
     return {
@@ -94,7 +119,7 @@ export function buildReconciledReceipt(params: {
       status: "settled",
       amount: params.amount,
       asset: params.asset,
-      network: PAYMENT_NETWORK,
+      network,
       payer,
       reference: params.transaction,
       purchaseId: params.purchaseId,
@@ -110,7 +135,7 @@ export function buildReconciledReceipt(params: {
     status: "settled",
     amount: params.amount,
     asset: params.asset,
-    network: PAYMENT_NETWORK,
+    network,
     payer,
     reference: params.transaction,
     purchaseId: params.purchaseId,
@@ -120,36 +145,102 @@ export function buildReconciledReceipt(params: {
   };
 }
 
+function filterChallengeHeaders(
+  response: Response,
+  allowMpp: boolean,
+  allowX402: boolean,
+): Response {
+  const headers = new Headers(response.headers);
+  if (!allowMpp) headers.delete("WWW-Authenticate");
+  if (!allowX402) headers.delete("PAYMENT-REQUIRED");
+  return new Response(response.body, { status: response.status, headers });
+}
+
 export function createPaymentGate(options: MppxOptions): PaymentGate {
+  const network = options.network ?? PAYMENT_NETWORK_PRESETS["base-sepolia-usdc"];
+  const currency = toMppxCurrency(network);
+  const protocols = {
+    x402: options.protocols?.x402 ?? true,
+    mpp: options.protocols?.mpp ?? true,
+  };
   const facilitator = options.facilitator ??
     httpFacilitator(options.facilitatorUrl ?? DEFAULT_FACILITATOR_URL);
 
-  function charge(facade: FacilitatorLike, quote: PaymentQuote) {
+  function charge(facade: FacilitatorLike, amount: string, requestHash: string) {
     const mppx = Mppx.create({
       secretKey: options.secretKey,
       realm: options.realm,
       methods: [
         evm.charge({
-          currency: PAYMENT_ASSET,
+          currency,
           recipient: options.recipient,
           x402: { facilitator: facade, routeBinding: "resource" },
         }),
       ],
     });
     return mppx.charge({
-      amount: quote.amount,
+      amount,
       description: "NanoFetch observation",
       scope: "nanofetch:observe",
       // MPP and mppx-bound x402 sign these terms. Standard x402 binds the resource URL.
-      meta: { requestHash: quote.requestHash },
+      meta: { requestHash },
     });
   }
 
+  async function buildCombinedChallenge(request: Request, quote: PaymentQuote): Promise<Response> {
+    const blank = () => new Request(request.url, { method: request.method });
+    const x402Amount = quote.x402Amount ?? quote.amount;
+    const mppAmount = quote.mppAmount ?? quote.amount;
+    const dummyFacade: FacilitatorLike = {
+      verify: () => Promise.resolve({ isValid: false }),
+      settle: () => Promise.resolve({ success: false, network: network.network, transaction: "" }),
+    };
+
+    if (protocols.x402 && protocols.mpp && x402Amount !== mppAmount) {
+      const [mppRes, x402Res] = await Promise.all([
+        charge(dummyFacade, mppAmount, quote.requestHash)(blank()),
+        charge(dummyFacade, x402Amount, quote.requestHash)(blank()),
+      ]);
+      const headers = new Headers(mppRes.status !== 200 ? mppRes.challenge.headers : undefined);
+      headers.delete("PAYMENT-REQUIRED");
+      if (x402Res.status !== 200) {
+        const paymentRequired = x402Res.challenge.headers.get("PAYMENT-REQUIRED");
+        if (paymentRequired) headers.set("PAYMENT-REQUIRED", paymentRequired);
+      }
+      const body = mppRes.status !== 200 ? mppRes.challenge.body : null;
+      return new Response(body, { status: 402, headers });
+    }
+
+    const amount = protocols.x402 && !protocols.mpp ? x402Amount : mppAmount;
+    const fresh = await charge(dummyFacade, amount, quote.requestHash)(blank());
+    if (fresh.status !== 200) {
+      return filterChallengeHeaders(fresh.challenge, protocols.mpp, protocols.x402);
+    }
+    return new Response(null, { status: 402 });
+  }
+
   // Check the configuration at startup, even if the first request uses an API key.
-  charge(facilitator, { amount: "0.001", requestHash: "startup" });
+  charge(facilitator, "0.001", "startup");
 
   return {
+    network,
+    protocols,
+
     async precheckMppx(request, quote) {
+      if (!protocols.x402 && !protocols.mpp) {
+        return { ok: false, response: new Response(null, { status: 402 }) };
+      }
+      // If unauthenticated (or disabled protocol), return a properly filtered/priced 402 challenge.
+      const hasX402 = request.headers.has("PAYMENT-SIGNATURE");
+      const hasMpp = /^Payment(?:\s|$)/i.test(request.headers.get("Authorization") ?? "");
+      if ((!hasX402 && !hasMpp) || (hasX402 && !protocols.x402) || (hasMpp && !protocols.mpp)) {
+        return { ok: false, response: await buildCombinedChallenge(request, quote) };
+      }
+
+      const activeAmount = hasX402
+        ? (quote.x402Amount ?? quote.amount)
+        : (quote.mppAmount ?? quote.amount);
+
       let payer: string | undefined;
       let verifyCalled = false;
       const runCharge = charge({
@@ -162,21 +253,19 @@ export function createPaymentGate(options: MppxOptions): PaymentGate {
           // mppx renders this receipt internally. Never send it to the client.
           return { success: true, network: requirements.network, transaction: "pending" };
         },
-      }, quote);
+      }, activeAmount, quote.requestHash);
+
       let result: Awaited<ReturnType<typeof runCharge>>;
       try {
         result = await runCharge(request);
       } catch {
-        const fresh = await runCharge(new Request(request.url, { method: request.method }));
-        if (fresh.status !== 200) return { ok: false, response: fresh.challenge };
-        return { ok: false, response: new Response(null, { status: 402 }) };
+        return { ok: false, response: await buildCombinedChallenge(request, quote) };
       }
       if (result.status !== 200) {
         if (!verifyCalled && result.challenge.status >= 500) {
-          const fresh = await runCharge(new Request(request.url, { method: request.method }));
-          if (fresh.status !== 200) return { ok: false, response: fresh.challenge };
+          return { ok: false, response: await buildCombinedChallenge(request, quote) };
         }
-        return { ok: false, response: result.challenge };
+        return { ok: false, response: filterChallengeHeaders(result.challenge, protocols.mpp, protocols.x402) };
       }
       if (!payer) throw new Error("The payment does not contain an EIP-3009 payer.");
       return { ok: true, payer };
@@ -185,6 +274,9 @@ export function createPaymentGate(options: MppxOptions): PaymentGate {
     async settleMppx(request, quote, payment) {
       let transaction: string | undefined;
       let outcome: "rejected" | "unknown" = "rejected";
+      const amount = payment.protocol === "x402"
+        ? (quote.x402Amount ?? quote.amount)
+        : (quote.mppAmount ?? quote.amount);
       const result = await charge({
         verify: (payload, requirements) => facilitator.verify(payload, requirements),
         async settle(payload, requirements) {
@@ -195,9 +287,15 @@ export function createPaymentGate(options: MppxOptions): PaymentGate {
           else outcome = "rejected";
           return settled;
         },
-      }, quote)(request);
+      }, amount, quote.requestHash)(request);
 
-      if (result.status !== 200) return { ok: false, response: result.challenge, outcome };
+      if (result.status !== 200) {
+        return {
+          ok: false,
+          response: filterChallengeHeaders(result.challenge, protocols.mpp, protocols.x402),
+          outcome,
+        };
+      }
       const headers = result.withReceipt(new Response()).headers;
       const headerName = payment.protocol === "mpp" ? "Payment-Receipt" : "PAYMENT-RESPONSE";
       const headerValue = headers.get(headerName);
@@ -211,9 +309,9 @@ export function createPaymentGate(options: MppxOptions): PaymentGate {
           protocol: payment.protocol,
           method: "evm/charge",
           status: "settled",
-          amount: quote.amount,
-          asset: "USDC",
-          network: PAYMENT_NETWORK,
+          amount,
+          asset: network.symbol,
+          network: network.network,
           payer: payment.payer,
           reference: transaction,
           purchaseId: payment.purchaseId,
@@ -237,7 +335,7 @@ export function createPaymentGate(options: MppxOptions): PaymentGate {
         let expectedValue: bigint;
         try {
           expectedValue = BigInt(params.value);
-          const requiredValue = parseUnits(params.amount, PAYMENT_ASSET.decimals);
+          const requiredValue = parseUnits(params.amount, network.decimals);
           if (expectedValue < requiredValue) return null;
         } catch {
           return null;
@@ -249,7 +347,7 @@ export function createPaymentGate(options: MppxOptions): PaymentGate {
         const paddedFrom = pad(getAddress(params.from), { size: 32 }).toLowerCase();
         const paddedRecipient = pad(getAddress(options.recipient), { size: 32 }).toLowerCase();
         const nonceLower = params.nonce.toLowerCase();
-        const assetLower = PAYMENT_ASSET.address.toLowerCase();
+        const assetLower = network.address.toLowerCase();
 
         const blockHex = await rpcCall(options.rpcUrl!, "eth_blockNumber", []);
         if (typeof blockHex !== "string" || !/^0x[0-9a-f]+$/i.test(blockHex)) return null;
@@ -257,7 +355,7 @@ export function createPaymentGate(options: MppxOptions): PaymentGate {
         const fromBlock = latestBlock > 9_000n ? latestBlock - 9_000n : 0n;
 
         const logs = await rpcCall(options.rpcUrl!, "eth_getLogs", [{
-          address: PAYMENT_ASSET.address,
+          address: network.address,
           fromBlock: `0x${fromBlock.toString(16)}`,
           toBlock: "latest",
           topics: [AUTH_USED_TOPIC, paddedFrom, nonceLower],

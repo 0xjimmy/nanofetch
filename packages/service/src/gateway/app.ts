@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 
+import { VARIANT_CONFIG } from "../config/variant.generated.ts";
 import type { PaymentGate } from "../payments/index.ts";
 import { parseStrictJson } from "../protocol/index.ts";
 import type { NitroTrustConfig } from "../protocol/index.ts";
@@ -8,11 +9,14 @@ import { ZK_EVIDENCE } from "../prover/zk.ts";
 import type { BbProofs, ProverClient } from "../prover/index.ts";
 import type { ServiceStore } from "../store/index.ts";
 import type {
+  GatewayRuntimeSettings,
   ObservationDetail,
   PurchaseRecord, ServiceHealthResponse,
+  VariantBrandInfo,
 } from "../types.ts";
 import { llmsText, openApiDocument } from "./discovery.ts";
 import type { ObservationQueue } from "./observation-work.ts";
+import { buildDefaultRuntimeSettings, resolveActiveRuntime } from "./runtime-config.ts";
 import { registerArchiveRoutes } from "./routes/archive.ts";
 import { registerCacheRoute } from "./routes/cache.ts";
 import { registerHealthRoute } from "./routes/health.ts";
@@ -37,6 +41,11 @@ export interface GatewayOptions {
   prover: ProverClient;
   proofs: BbProofs;
   paymentGate?: PaymentGate;
+  mppSecretKey?: string;
+  runtimeDefaults?: GatewayRuntimeSettings;
+  brand?: VariantBrandInfo;
+  sandbox?: boolean;
+  adminAuthEnabled?: boolean;
   queue?: ObservationQueue;
   pricing?: typeof DEFAULT_PRICING;
   runtime: ServiceHealthResponse["runtime"];
@@ -50,18 +59,68 @@ export interface GatewayOptions {
   claimPurchase?: ClaimPurchase;
   recordSettledPurchase?: (purchase: PurchaseRecord, detail: ObservationDetail) => Promise<void>;
   saveObservationReceipt?: (detail: ObservationDetail) => Promise<void>;
+  registerExtraRoutes?: (app: Hono, deps: GatewayDependencies) => void;
 }
 
 export interface GatewayDependencies extends GatewayOptions {
   pricing: typeof DEFAULT_PRICING;
+  runtimeDefaults?: GatewayRuntimeSettings;
+  brand?: VariantBrandInfo;
   claimPurchase: ClaimPurchase;
+  getActiveRuntime?: () => Promise<{ settings: GatewayRuntimeSettings; paymentGate?: PaymentGate }>;
+}
+
+export async function getDepsRuntime(deps: GatewayDependencies): Promise<{ settings: GatewayRuntimeSettings; paymentGate?: PaymentGate }> {
+  if (deps.getActiveRuntime) return deps.getActiveRuntime();
+  const defaults = deps.runtimeDefaults ?? buildDefaultRuntimeSettings({
+    priceZkUsd: deps.pricing[ZK_EVIDENCE],
+    ...(deps.paymentGate ? { paymentNetwork: deps.paymentGate.network } : {}),
+  });
+  return resolveActiveRuntime({
+    store: deps.store,
+    defaults,
+    ...(deps.paymentGate ? { staticPaymentGate: deps.paymentGate } : {}),
+    ...(deps.mppSecretKey ? { mppSecretKey: deps.mppSecretKey } : {}),
+  });
+}
+
+export function getDepsBrand(deps: GatewayDependencies): VariantBrandInfo {
+  return deps.brand ?? {
+    id: VARIANT_CONFIG.variant.id,
+    name: VARIANT_CONFIG.variant.name,
+    shortMark: VARIANT_CONFIG.variant.shortMark,
+    tagline: VARIANT_CONFIG.variant.tagline,
+    description: VARIANT_CONFIG.variant.description,
+    defaultFeed: VARIANT_CONFIG.defaultFeed,
+  };
 }
 
 export function createApp(options: GatewayOptions): Hono {
   const claims = new Set<string>();
+  const pricing = { ...DEFAULT_PRICING, ...options.pricing };
+  const runtimeDefaults = options.runtimeDefaults ?? buildDefaultRuntimeSettings({
+    priceZkUsd: pricing[ZK_EVIDENCE],
+    ...(options.paymentGate ? { paymentNetwork: options.paymentGate.network } : {}),
+  });
+  const brand: VariantBrandInfo = options.brand ?? {
+    id: VARIANT_CONFIG.variant.id,
+    name: VARIANT_CONFIG.variant.name,
+    shortMark: VARIANT_CONFIG.variant.shortMark,
+    tagline: VARIANT_CONFIG.variant.tagline,
+    description: VARIANT_CONFIG.variant.description,
+    defaultFeed: VARIANT_CONFIG.defaultFeed,
+  };
   const deps: GatewayDependencies = {
     ...options,
-    pricing: { ...DEFAULT_PRICING, ...options.pricing },
+    pricing,
+    runtimeDefaults,
+    brand,
+    getActiveRuntime: () => resolveActiveRuntime({
+      store: options.store,
+      defaults: runtimeDefaults,
+      ...(options.paymentGate ? { staticPaymentGate: options.paymentGate } : {}),
+      ...(options.mppSecretKey ? { mppSecretKey: options.mppSecretKey } : {}),
+    }),
     claimPurchase: options.claimPurchase ?? (async (purchase, claimOptions) => {
       if (claims.has(purchase.purchaseId)) return false;
       claims.add(purchase.purchaseId);
@@ -82,15 +141,17 @@ export function createApp(options: GatewayOptions): Hono {
     }),
   };
   const app = new Hono();
-  app.use("*", cors({
+  app.use("/v1/*", cors({
     origin: options.corsOrigins ?? "*",
-    allowMethods: ["GET", "POST", "OPTIONS"],
+    allowMethods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allowHeaders: ["Content-Type", "Authorization", "X-API-Key", "PAYMENT-SIGNATURE"],
     exposeHeaders: [
       "WWW-Authenticate", "Payment-Receipt", "PAYMENT-REQUIRED", "PAYMENT-RESPONSE",
       JOB_HEADER, "X-RateLimit-Remaining", "X-RateLimit-Limit", "Retry-After",
     ],
   }));
+  app.use("/openapi.json", cors({ origin: options.corsOrigins ?? "*", allowMethods: ["GET", "OPTIONS"] }));
+  app.use("/llms.txt", cors({ origin: options.corsOrigins ?? "*", allowMethods: ["GET", "OPTIONS"] }));
   registerHealthRoute(app, deps);
   registerPoliciesRoute(app, deps);
   registerObserveRoute(app, deps);
@@ -98,8 +159,15 @@ export function createApp(options: GatewayOptions): Hono {
   registerArchiveRoutes(app, deps);
   registerCacheRoute(app, deps);
   registerVerifyRoute(app, deps);
-  app.get("/openapi.json", (c) => c.json(openApiDocument(deps.pricing)));
-  app.get("/llms.txt", (c) => c.text(llmsText(deps.pricing, new URL(c.req.url).origin)));
+  options.registerExtraRoutes?.(app, deps);
+  app.get("/openapi.json", async (c) => {
+    const { settings } = await getDepsRuntime(deps);
+    return c.json(openApiDocument(deps.pricing, { brand: getDepsBrand(deps), settings }));
+  });
+  app.get("/llms.txt", async (c) => {
+    const { settings } = await getDepsRuntime(deps);
+    return c.text(llmsText(deps.pricing, new URL(c.req.url).origin, { brand: getDepsBrand(deps), settings }));
+  });
   app.onError(() => Response.json({
     stage: "gateway",
     code: "internal_error",
