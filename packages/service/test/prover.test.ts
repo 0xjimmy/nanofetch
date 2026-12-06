@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { ProofRejected, VerifierUnavailable, HttpProverClient, ZK_EVIDENCE, httpProofs } from "../src/prover/index.ts";
+import { createWakingProverClient, ProofRejected, VerifierUnavailable, HttpProverClient, ZK_EVIDENCE, httpProofs } from "../src/prover/index.ts";
+import type { ProverClient } from "../src/prover/index.ts";
+import type { FleetControl, InstanceState } from "../src/fleet/control.ts";
 import { zkFixture } from "./proof-fixture.ts";
 describe("HttpProverClient", () => {
   it("reads health and deduplicates the prover's evidence capabilities", async () => {
@@ -153,5 +155,66 @@ describe("HttpProverClient", () => {
 
     const errRes = await prover.observe({ feed: "hyperliquid-perp-btc-mark" }, { onStage: vi.fn() });
     expect(errRes).toMatchObject({ ok: false, httpStatus: 504, failure: { stage: "proof", code: "prove_timeout" } });
+  });
+
+  it("wakes a stopped AWS Nitro host via FleetControl and coalesces concurrent wakes", async () => {
+    let state: InstanceState = "stopped";
+    let startCalls = 0;
+    let healthChecksAfterRunning = 0;
+
+    const fleet: FleetControl = {
+      status: vi.fn(async () => state),
+      start: vi.fn(async () => {
+        startCalls += 1;
+        state = "pending";
+        return state;
+      }),
+      stop: vi.fn(async () => {
+        state = "stopped";
+        return state;
+      }),
+    };
+
+    const sleep = vi.fn(async () => {
+      if (state === "pending") state = "running";
+    });
+
+    const baseProver: ProverClient = {
+      configured: true,
+      health: vi.fn(async () => {
+        if (state !== "running") return { ok: false, supportedEvidenceKinds: [] };
+        healthChecksAfterRunning += 1;
+        if (healthChecksAfterRunning < 2) return { ok: false, supportedEvidenceKinds: [] };
+        return { ok: true, zkEnabled: true, supportedEvidenceKinds: [ZK_EVIDENCE] };
+      }),
+      observe: vi.fn(async () => ({
+        ok: true as const,
+        envelope: zkFixture,
+        durationMs: 12,
+      })),
+    };
+
+    const wakingProver = createWakingProverClient({
+      prover: baseProver,
+      fleet,
+      pollIntervalMs: 1,
+      wakeTimeoutMs: 5_000,
+      sleep,
+      onWakeLog: vi.fn(),
+    });
+
+    const coldHealth = await wakingProver.health();
+    expect(coldHealth.ok).toBe(false);
+    expect(coldHealth.raw?.["fleetState"]).toBe("stopped");
+
+    const [a, b] = await Promise.all([
+      wakingProver.observe({ feed: "hyperliquid-perp-btc-mark" }),
+      wakingProver.observe({ feed: "hyperliquid-perp-btc-mark" }),
+    ]);
+
+    expect(a.ok).toBe(true);
+    expect(b.ok).toBe(true);
+    expect(startCalls).toBe(1);
+    expect(baseProver.observe).toHaveBeenCalledTimes(2);
   });
 });

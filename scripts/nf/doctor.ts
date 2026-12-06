@@ -34,6 +34,7 @@ const INSTANCE_VCPUS: Record<string, number> = {
 export async function runDoctor(options: {
   tier?: DeploymentTier;
   stage?: string;
+  serviceOnly?: boolean;
   configPath?: string;
   baseEnv?: NodeJS.ProcessEnv;
 }): Promise<DoctorReport> {
@@ -152,7 +153,7 @@ export async function runDoctor(options: {
   }
 
   // 5. AWS EC2 vCPU quota check (Standard Spot instances, L-34B43A08)
-  if (auth.aws?.ok) {
+  if (auth.aws?.ok && !options.serviceOnly) {
     const neededVcpus = INSTANCE_VCPUS[cfg.aws.instanceType] ?? 8;
     const quota = runCapture(
       "aws",
@@ -205,7 +206,7 @@ export async function runDoctor(options: {
       ? { id: "proof-release", status: "pass", summary: `Verified proof release (${proof.source}): ${proof.dir}` }
       : {
           id: "proof-release",
-          status: "fixable",
+          status: options.serviceOnly ? "warn" : "fixable",
           summary: proof.errors[0] ?? "Proof release not ready",
           remediation: [
             "Run 'pnpm nf proof fetch' (if trust.proofRelease.url is configured),",
@@ -283,6 +284,7 @@ Exit codes: 0 = ready, 1 = fixable local/config issue, 2 = auth/quota/tool block
 Options:
   --tier <sandbox|prover-only|hosted>  Target tier (defaults to nanofetch.config.json)
   --stage <stage>                      Optional SST stage to check secrets against
+  --service-only                       Check Cloudflare service deploy prerequisites without requiring EC2 quota or local proof release
   --config <path>                      Alternate nanofetch.config.json path
   --json                               Emit machine-readable JSON output`);
     return 0;
@@ -292,6 +294,7 @@ Options:
   const report = await runDoctor({
     tier: tierArg,
     stage: flagString(flags, "stage"),
+    serviceOnly: flagBool(flags, "service-only"),
     configPath: flagString(flags, "config"),
   });
 

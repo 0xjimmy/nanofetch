@@ -185,6 +185,9 @@ export function DocsPage({ baseUrl, hash }: { baseUrl: string; hash: string }) {
                     <p>
                       It does <strong>not</strong> guarantee that an upstream API reported truthful market data—only that the data genuinely came from that HTTPS origin under those rules.
                     </p>
+                    <p>
+                      Proofs use <code>gnark</code> Groth16 over BN254 for 384-byte proofs and fast on-chain and browser verification, which relies on a circuit-specific setup ceremony and classical pairing assumptions. Because the proof profile is decoupled from the enclave payload, the proving scheme can be replaced by a fast post-quantum backend when practical.
+                    </p>
                     <p className="text-muted-foreground">
                       Always supply a fresh, unpredictable 32-byte <code>challenge</code> and verify the policy hash, CA bundle digest, challenge, and source timestamp before consuming an observation.
                     </p>

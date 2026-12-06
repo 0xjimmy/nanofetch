@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { commandFailureDetail, runStreaming } from "./exec.ts";
 import { selectNitroAvailabilityZone } from "./ec2-placement.ts";
+import { parseSstStateOutputs } from "./state.ts";
 
 describe("Nitro subnet placement", () => {
   const offerings = ["us-east-1f", "us-east-1b", "us-east-1a", "us-east-1d", "us-east-1c"];
@@ -36,5 +37,42 @@ describe("deploy command diagnostics", () => {
 
   it("reports the exit status when the subprocess has no output", () => {
     assert.equal(commandFailureDetail({ status: 1, ok: false, stderr: "", stdout: "" }, []), "Command exited with status 1 and no output.");
+  });
+});
+
+describe("SST state output parsing", () => {
+  it("extracts string outputs from a Pulumi checkpoint export", () => {
+    const raw = JSON.stringify({
+      checkpoint: {
+        latest: {
+          resources: [
+            { type: "aws:ec2/instance:Instance", outputs: { id: "i-123" } },
+            {
+              type: "pulumi:pulumi:Stack",
+              outputs: {
+                stage: "production",
+                proverProxyUrl: "https://proxy.example.com",
+                verifierUrl: "https://verifier.example.com",
+                fleetControlUrl: "https://fleet.example.com",
+                d1Id: "d1-uuid",
+                ignoredNum: 42,
+                ignoredEmpty: "",
+              },
+            },
+          ],
+        },
+      },
+    });
+    assert.deepEqual(parseSstStateOutputs(raw), {
+      stage: "production",
+      proverProxyUrl: "https://proxy.example.com",
+      verifierUrl: "https://verifier.example.com",
+      fleetControlUrl: "https://fleet.example.com",
+      d1Id: "d1-uuid",
+    });
+  });
+
+  it("returns an empty object when no Stack outputs exist", () => {
+    assert.deepEqual(parseSstStateOutputs(JSON.stringify({ deployment: { resources: [] } })), {});
   });
 });

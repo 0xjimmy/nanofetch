@@ -9,6 +9,9 @@ import { isValidStageName, loadConfig, type DeploymentTier, type NanoFetchConfig
 import { findRepoRoot, flagBool, flagString, parseArgs, printJson } from "./exec.ts";
 import { loadManifest, type DeploymentManifest } from "./manifest.ts";
 import { buildSstEnv, readStageSecretsMap } from "./secrets.ts";
+import { resolveStageManifest } from "./state.ts";
+
+export type VerifyMode = "service" | "health" | "full-zk" | "fleet";
 
 export interface VerifyCheck {
   id: string;
@@ -19,7 +22,7 @@ export interface VerifyCheck {
 export interface VerifyDeployResult {
   ok: boolean;
   stage: string;
-  mode: "health" | "full-zk" | "fleet";
+  mode: VerifyMode;
   checks: VerifyCheck[];
   benchmark?: Awaited<ReturnType<typeof qualifyHardware>>;
 }
@@ -57,7 +60,7 @@ export async function runVerifyDeploy(options: {
   manifest: DeploymentManifest;
   stage: string;
   tier: DeploymentTier;
-  mode: "health" | "full-zk" | "fleet";
+  mode: VerifyMode;
   authEnv: NodeJS.ProcessEnv;
   benchmark?: boolean;
 }): Promise<VerifyDeployResult> {
@@ -84,9 +87,10 @@ export async function runVerifyDeploy(options: {
     options.manifest.fleetControlUrl && fleetToken
       ? httpFleetControl({ url: options.manifest.fleetControlUrl, token: fleetToken })
       : undefined;
+  const needsProverWake = options.mode === "full-zk" || options.mode === "fleet";
   let restoreStopped = false;
   try {
-    if (options.mode !== "health" && fleet) {
+    if (needsProverWake && fleet) {
       const before = await fleet.status();
       restoreStopped = before === "stopped" || before === "stopping";
       if (restoreStopped) {
@@ -94,8 +98,8 @@ export async function runVerifyDeploy(options: {
         await wakeQualificationHost(fleet, prover);
       }
     }
-    // 1. Prover Proxy health (if EC2 is running or we wake it in full-zk/fleet)
-    if (options.manifest.proverProxyUrl) {
+    // 1. Prover Proxy health (skipped in service-only mode because EC2 is stopped idle)
+    if (options.mode !== "service" && options.manifest.proverProxyUrl) {
       const headers: Record<string, string> = proverToken ? { Authorization: `Bearer ${proverToken}` } : {};
       const health = await fetchJsonWithRetry(
         `${options.manifest.proverProxyUrl.replace(/\/$/, "")}/health`,
@@ -114,7 +118,7 @@ export async function runVerifyDeploy(options: {
     }
 
     // 2. Stateless Verifier Lambda health
-    if (options.manifest.verifierUrl) {
+    if (options.mode !== "service" && options.manifest.verifierUrl) {
       const headers: Record<string, string> = verifierToken ? { Authorization: `Bearer ${verifierToken}` } : {};
       const vHealth = await fetchJsonWithRetry(
         `${options.manifest.verifierUrl.replace(/\/$/, "")}/health`,
@@ -176,9 +180,22 @@ export async function runVerifyDeploy(options: {
         ok: authCfg.status === 200 && providers.includes("email") && providers.includes("passkey"),
         detail: `Admin Auth.js config reachable (enabled=${String(authCfg.json?.["enabled"])}, providers=${providers.join(",")})`,
       });
+
+      if (options.mode === "service") {
+        const home = await fetchJsonWithRetry(`${base}/`, {}, 3, 1000);
+        const playground = await fetchJsonWithRetry(`${base}/playground`, {}, 3, 1000);
+        const uiOk = home.status === 200 && playground.status === 200;
+        checks.push({
+          id: "gateway:web-routes",
+          ok: uiOk,
+          detail: uiOk
+            ? "Web app routes (/, /playground) returned HTTP 200"
+            : `Web app routes failed (/=${home.status}, /playground=${playground.status})`,
+        });
+      }
     }
 
-    if (options.mode !== "health") {
+    if (needsProverWake) {
       if (!options.manifest.verifierUrl) throw new Error("Missing verifier URL.");
       const proofs = httpProofs({ url: options.manifest.verifierUrl, token: verifierToken });
       const observe = verifiedObservation(options.cfg, prover, proofs);
@@ -252,12 +269,12 @@ export async function handleVerifyDeployCommand(argv: readonly string[]): Promis
     console.log(`Usage: pnpm nf verify-deploy --stage <stage> [options]
 
 Options:
-  --stage <stage>                   SST stage name (required)
-  --tier <prover-only|hosted>       Tier override (defaults to nanofetch.config.json)
-  --mode <health|full-zk|fleet>     Verification depth (default: health)
-  --benchmark                       On a temporary stage, measure five wakes and 100 proofs, then stop EC2
-  --config <path>                   Alternate nanofetch.config.json path
-  --json                            Emit machine-readable JSON output`);
+  --stage <stage>                           SST stage name (required)
+  --tier <prover-only|hosted>               Tier override (defaults to nanofetch.config.json)
+  --mode <service|health|full-zk|fleet>     Verification depth (default: health)
+  --benchmark                               On a temporary stage, measure five wakes and 100 proofs, then stop EC2
+  --config <path>                           Alternate nanofetch.config.json path
+  --json                                    Emit machine-readable JSON output`);
     return 0;
   }
 
@@ -266,9 +283,9 @@ Options:
     console.error("Provide a valid --stage <name>.");
     return 1;
   }
-  const mode = (flagString(flags, "mode") ?? "health") as "health" | "full-zk" | "fleet";
-  if (mode !== "health" && mode !== "full-zk" && mode !== "fleet") {
-    console.error(`Invalid --mode '${mode}'. Expected health, full-zk, or fleet.`);
+  const mode = (flagString(flags, "mode") ?? "health") as VerifyMode;
+  if (mode !== "service" && mode !== "health" && mode !== "full-zk" && mode !== "fleet") {
+    console.error(`Invalid --mode '${mode}'. Expected service, health, full-zk, or fleet.`);
     return 1;
   }
 
@@ -289,7 +306,8 @@ Options:
     return 2;
   }
 
-  const manifest = loadManifest(config.variant.id, stage);
+  const manifest = loadManifest(config.variant.id, stage)
+    ?? resolveStageManifest(config, stage, buildSstEnv(config, tier, auth.env));
   if (!manifest) {
     const msg = `No deployment manifest found for ${config.variant.id}/${stage}. Deploy first with 'pnpm nf deploy --stage ${stage}'.`;
     if (asJson) printJson({ ok: false, error: msg });

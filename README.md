@@ -6,7 +6,7 @@ NanoFetch turns a public HTTPS response into a typed observation backed by one 3
 
 ## Architecture
 
-The proving backend runs on AWS EC2 with Nitro Enclaves behind a private VPC Lambda proxy (`NitroProverProxy`), and the hosted service runs on Cloudflare (Workers, D1, R2, and a Durable Object serving the API, Demo Console, browser WASM verifier, and `/admin` panel from one origin). Callers can use the hosted gateway or contact a prover directly.
+The proving backend runs on AWS EC2 with Nitro Enclaves behind a private VPC Lambda proxy (`NitroProverProxy`), and the hosted service runs on Cloudflare (Workers, D1, R2, and a Durable Object serving the API, web app, browser WASM verifier, and `/admin` panel from one origin). Callers can use the hosted gateway or contact a prover directly.
 
 ```mermaid
 flowchart TD
@@ -127,11 +127,17 @@ Every oracle relies on upstream data sources (either a single endpoint or an agg
 
 ## Quickstart & self-hosting
 
-Try NanoFetch locally with zero cloud accounts (simulated proofs, local gateway, Demo Console, and `/admin` panel):
+Try NanoFetch locally with zero cloud accounts (simulated proofs, local gateway, web app at `/`, Playground at `/playground`, Docs at `/docs`, Status at `/status`, and `/admin` panel):
 
 ```sh
 pnpm install --frozen-lockfile
 pnpm nf sandbox
+```
+
+Or run the local gateway and Vite dev server against a deployed AWS Nitro stage (auto-wakes the stopped EC2 host on demand):
+
+```sh
+pnpm nf dev --stage production
 ```
 
 Run the local verification suite and install the pre-commit hook:
@@ -164,4 +170,4 @@ The hosted gateway accepts API keys, x402, and MPP (default USD 0.01 per paid ob
 | [Policies](packages/policies/README.md) | Fixed HTTPS feed definitions (18 BTC feeds), output schemas, policy validator/generator, and CA bundle tooling |
 | [TEE](packages/tee/README.md) | Measured Go Nitro enclave, EC2 parent host, AWS fleet controller, and raw Nitro diagnostic verifier |
 | [Circuits](packages/circuits/README.md) | Go `gnark` Groth16 circuit, resident prover worker, native/compact verifiers, browser WASM verifier, and EVM/Solana consumers |
-| [Service](packages/service/README.md) | Cloudflare Worker gateway, x402/MPP/API-key payments, D1/R2 archive, Durable Object fleet queue, Demo Console, and Auth.js Admin Panel |
+| [Service](packages/service/README.md) | Cloudflare Worker gateway, x402/MPP/API-key payments, D1/R2 archive, Durable Object fleet queue, web app (`/`, `/playground`, `/docs`, `/status`), and Auth.js Admin Panel (`/admin`) |

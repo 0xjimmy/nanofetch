@@ -1,6 +1,6 @@
 # NanoFetch Agent Instructions
 
-NanoFetch uses Go for the measured enclave, EC2 parent and gnark circuit. The Solidity, Rust and browser consumers check one observation proof. The Cloudflare gateway serves the Demo Console and Admin Panel.
+NanoFetch uses Go for the measured enclave, EC2 parent and gnark circuit. The Solidity, Rust and browser consumers check one observation proof. The Cloudflare gateway serves the web app (`/`, `/playground`, `/docs`, `/status`) and Admin Panel (`/admin`).
 
 ## Canonical Entry Points
 - Declarative variant & infrastructure config: [`nanofetch.config.json`](nanofetch.config.json) (schema: [`nanofetch.config.schema.json`](nanofetch.config.schema.json))

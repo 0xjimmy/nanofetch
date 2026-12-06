@@ -71,19 +71,30 @@ Exit codes: `0` = ready, `1` = fixable local/config issue, `2` = auth/quota/tool
 ## Quickstart by Tier
 
 ### Tier 1: Local Sandbox (Zero Cloud Accounts)
-Runs the Hono gateway, Demo Console, Admin Panel (`/admin`), live HTTPS sandbox fetcher and in-memory archive for simulated observations:
+Runs the Hono gateway, web app (Home, Playground, Docs, Status), Admin Panel (`/admin`), live HTTPS sandbox fetcher and in-memory archive for simulated observations:
 
 ```bash
 pnpm install
 pnpm nf sandbox
 ```
-- Demo Console: `http://127.0.0.1:5173/`
+- Web App / Home: `http://127.0.0.1:5173/`
+- Playground & Browser Verifier: `http://127.0.0.1:5173/playground`
+- Docs & Status: `http://127.0.0.1:5173/docs`, `http://127.0.0.1:5173/status`
 - Admin Panel: `http://127.0.0.1:5173/admin` (magic sign-in links print directly to the terminal—no Resend key needed!)
 - API Health: `http://127.0.0.1:8787/v1/health`
 
 Run a non-interactive end-to-end smoke check (great for CI):
 ```bash
 pnpm nf sandbox --smoke-test
+```
+
+#### Local dev against a deployed AWS Nitro stage
+Run the local gateway (`:8787`) and Vite dev UI (`:5173`) directly against a live deployed AWS Nitro prover and verifier (loads stage URLs and secrets from SST in memory without writing them to disk, and auto-wakes a stopped EC2 host on demand):
+
+```bash
+pnpm nf dev --stage production
+# Optional: pre-wake EC2 upfront and stop it on exit
+pnpm nf dev --stage production --wake --stop-on-exit
 ```
 
 ### Tier 2: Prover-Only (AWS Only)
@@ -132,7 +143,10 @@ For Resend, set `gateway.admin.emailDelivery` to `"resend"`, configure a verifie
 sender, and set `AUTH_RESEND_KEY`.
 
 Your single-origin Cloudflare URL serves:
-- `/` — Demo Console & WASM browser verifier
+- `/` — Home overview
+- `/playground` — Interactive Playground & WASM browser verifier
+- `/docs` — Documentation guides & API reference
+- `/status` — Service & fleet status
 - `/admin` — Admin Panel (Auth.js Email magic link + Passkey sign-in)
 - `/v1/*` — Public oracle API (`/v1/health`, `/v1/policies`, `/v1/observe`, `/v1/jobs/:id`, `/v1/archive`, `/v1/verify`)
 - `/api/auth/*` — Auth.js Email + Passkey endpoints
@@ -156,8 +170,10 @@ The Admin Panel at `/admin` is served from the **same origin** as the API so Aut
 
 ## CI/CD Auto-Deploy to Production (`nanofetch.0xjimmy.xyz`) & Forks
 
-[`.github/workflows/deploy.yml`](../.github/workflows/deploy.yml) deploys automatically on merge to `main` (GitHub Environment `production`) and on-demand via `workflow_dispatch` for staging or forks.
+[`.github/workflows/deploy.yml`](../.github/workflows/deploy.yml) separates fast Cloudflare service deploys from manual AWS Nitro infrastructure deploys:
 
+- **Automatic on merge to `main` (`service-only`):** Runs `pnpm nf deploy --stage production --tier hosted --service-only --verify-mode service`, updating only the Cloudflare `GatewayApp` Worker, web assets, and D1 migrations without touching or waking the AWS Nitro EC2 host.
+- **Manual AWS / full-stack deploy (`workflow_dispatch`):** Choose `hosted` (AWS + Cloudflare) or `prover-only` (AWS only) when provisioning a new stage or updating the enclave, circuit release, or AWS infrastructure. EC2 auto-starts on demand via `NitroFleetControl` and stops after idle (`--stop-after-verify`).
 - When `stage === "production"`, `sst.config.ts` binds `cloudflare.productionDomain` from `nanofetch.config.json` (configured as `nanofetch.0xjimmy.xyz` in upstream; forks should change or clear `productionDomain` to use `*.workers.dev` or their own domain).
 - **GitHub environment settings for each stage**
   - For AWS OIDC, set `AWS_ROLE_ARN` as an environment variable or secret. The role must trust the repository and its GitHub environment. If the role requires a permissions boundary, set the `AWS_RUNTIME_PERMISSIONS_BOUNDARY` variable to that policy ARN. SST applies it to the instance and Lambda roles under `/<variant>-<stage>/`.
