@@ -1,8 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { BbCacheMiss, BbProofRejected, BbVerifierUnavailable, HttpProverClient, ZK_EVIDENCE, httpBbProofs } from "../src/prover/index.ts";
-import { cachedZkFixture, pinnedKeys, testProofs, zkFixture } from "./bb-fixture.ts";
-import { MemoryStore } from "../src/store/index.ts";
+import { ProofRejected, VerifierUnavailable, HttpProverClient, ZK_EVIDENCE, httpProofs } from "../src/prover/index.ts";
+import { zkFixture } from "./proof-fixture.ts";
 describe("HttpProverClient", () => {
   it("reads health and deduplicates the prover's evidence capabilities", async () => {
     const health = {
@@ -43,7 +42,7 @@ describe("HttpProverClient", () => {
   ])("preserves a structured HTTP $status rejection", async ({ status, failure }) => {
     const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json(failure, { status }));
     const prover = new HttpProverClient({ baseUrl: "https://prover.example", fetch });
-    expect(await prover.observe({ evidenceKind: "zk" })).toEqual({
+    expect(await prover.observe({ evidenceKind: ZK_EVIDENCE })).toEqual({
       ok: false, httpStatus: status, failure, durationMs: expect.any(Number),
     });
   });
@@ -82,23 +81,10 @@ describe("HttpProverClient", () => {
 
   });
 
-  it("restores verified certificate links and rejects a missing cached proof", async () => {
-    const store = new MemoryStore();
-    const proofs = testProofs();
-    const now = 1796434290500;
-    expect(await proofs.hints(store, now)).toEqual([]);
-    await expect(proofs.complete(cachedZkFixture(), store, now)).rejects.toBeInstanceOf(BbCacheMiss);
-    await proofs.cacheVerified(zkFixture, store, now);
-    expect(await proofs.hints(store, now)).toContain(zkFixture.leafBindingHash);
-    expect(await proofs.complete(cachedZkFixture(), store, now)).toEqual({ evidence: zkFixture, reused: 4 });
-    await expect(proofs.complete(cachedZkFixture(), store, zkFixture.validUntilMs)).rejects.toBeInstanceOf(BbCacheMiss);
-  });
-
   it("distinguishes verifier outages from rejected proofs and reports verifier health", async () => {
-    const proofs = httpBbProofs({
+    const proofs = httpProofs({
       url: "https://verifier.example/bb/",
       token: "secret-token",
-      ...pinnedKeys,
     });
     const fetchMock = vi.fn<typeof fetch>()
       .mockResolvedValueOnce(Response.json({ ok: true, busy: 0, capacity: 4 }))
@@ -117,8 +103,8 @@ describe("HttpProverClient", () => {
         caHash: "0".repeat(64),
         challenge: "1".repeat(64),
       };
-      await expect(proofs.verify(req)).rejects.toBeInstanceOf(BbProofRejected);
-      await expect(proofs.verify(req)).rejects.toBeInstanceOf(BbVerifierUnavailable);
+      await expect(proofs.verify(req)).rejects.toBeInstanceOf(ProofRejected);
+      await expect(proofs.verify(req)).rejects.toBeInstanceOf(VerifierUnavailable);
     } finally {
       vi.unstubAllGlobals();
     }

@@ -3,7 +3,6 @@ import { resolve } from "node:path";
 import { findRepoRoot } from "./exec.ts";
 
 export type DeploymentTier = "sandbox" | "prover-only" | "hosted";
-export type ProofReleaseSource = "auto" | "prebuilt" | "local" | "build";
 export type PaymentPresetId = "base-sepolia-usdc" | "base-mainnet-usdc" | "custom";
 
 export interface CustomPaymentAssetConfig {
@@ -37,16 +36,14 @@ export interface NanoFetchConfig {
       date: string;
       sha256: string;
       additionalTrustedHashes?: string[];
+      windows: Record<string,{activeFromMs:number;retireAtMs:number;distrustFromMs:number}>;
     };
     measurementsPath: string;
     proofRelease: {
-      source: ProofReleaseSource;
-      version?: string;
       url?: string;
-      sha256?: string;
       localDir?: string;
-      observationVkSha256: string;
-      chainVkSha256: string;
+      vkSha256: string;
+      manifestSha256: string;
     };
   };
   aws: {
@@ -271,9 +268,21 @@ export function validateConfig(raw: unknown): ConfigValidationResult {
     if (!isRecord(raw.trust.ca)) {
       errors.push("trust.ca: must be an object");
     } else {
-      checkAllowedKeys(raw.trust.ca, ["date", "sha256", "additionalTrustedHashes"], "trust.ca", errors);
+      checkAllowedKeys(raw.trust.ca, ["date", "sha256", "additionalTrustedHashes", "windows"], "trust.ca", errors);
       requireString(raw.trust.ca, "date", "trust.ca", errors, { pattern: DATE_RE });
       requireString(raw.trust.ca, "sha256", "trust.ca", errors, { pattern: HEX64_RE });
+      const windows = raw.trust.ca.windows;
+      if (!isRecord(windows)) errors.push("Set trust.ca.windows for every accepted CA.");
+      else {
+        const hashes = [raw.trust.ca.sha256, ...(Array.isArray(raw.trust.ca.additionalTrustedHashes) ? raw.trust.ca.additionalTrustedHashes : [])];
+        for (const hash of hashes) {
+          if (typeof hash !== "string" || !Object.hasOwn(windows, hash)) errors.push("Missing CA acceptance interval.");
+        }
+        for (const [hash,w] of Object.entries(windows)) {
+          if (!HEX64_RE.test(hash) || !isRecord(w) || !["activeFromMs","retireAtMs","distrustFromMs"].every(k =>
+            typeof w[k] === "number" && Number.isSafeInteger(w[k]) && w[k]>=0)) errors.push("Invalid CA acceptance interval.");
+        }
+      }
       if (raw.trust.ca.additionalTrustedHashes !== undefined) {
         if (!Array.isArray(raw.trust.ca.additionalTrustedHashes)) {
           errors.push("trust.ca.additionalTrustedHashes: must be an array");
@@ -293,20 +302,15 @@ export function validateConfig(raw: unknown): ConfigValidationResult {
       const pr = raw.trust.proofRelease;
       checkAllowedKeys(
         pr,
-        ["source", "version", "url", "sha256", "localDir", "observationVkSha256", "chainVkSha256"],
+        ["url", "localDir", "vkSha256", "manifestSha256"],
         "trust.proofRelease",
         errors,
       );
-      if (pr.source !== "auto" && pr.source !== "prebuilt" && pr.source !== "local" && pr.source !== "build") {
-        errors.push("trust.proofRelease.source: must be 'auto', 'prebuilt', 'local', or 'build'");
-      }
-      optionalString(pr, "version", "trust.proofRelease", errors, { pattern: /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/ });
       optionalString(pr, "url", "trust.proofRelease", errors);
-      optionalString(pr, "sha256", "trust.proofRelease", errors, { pattern: /^(|[0-9a-f]{64})$/ });
-      if (pr.url && !pr.sha256) errors.push("trust.proofRelease.sha256 is required for remote archives");
+
       optionalString(pr, "localDir", "trust.proofRelease", errors);
-      requireString(pr, "observationVkSha256", "trust.proofRelease", errors, { pattern: HEX64_RE });
-      requireString(pr, "chainVkSha256", "trust.proofRelease", errors, { pattern: HEX64_RE });
+      requireString(pr, "vkSha256", "trust.proofRelease", errors, { allowEmpty: true, pattern: /^(|[0-9a-f]{64})$/ });
+      requireString(pr, "manifestSha256", "trust.proofRelease", errors, { allowEmpty: true, pattern: /^(|[0-9a-f]{64})$/ });
     }
   }
 

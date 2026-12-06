@@ -1,8 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { BUNDLED_FEEDS } from "../../packages/service/src/protocol/catalog.generated.ts";
 import { HttpProverClient } from "../../packages/service/src/prover/client.ts";
-import { httpBbProofs } from "../../packages/service/src/prover/zk.ts";
-import { MemoryStore } from "../../packages/service/src/store/memory.ts";
+import { httpProofs } from "../../packages/service/src/prover/zk.ts";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { requireProviderAuth } from "./auth.ts";
@@ -65,7 +64,7 @@ export async function runVerifyDeploy(options: {
   const sstEnv = buildSstEnv(options.cfg, options.tier, options.authEnv);
   const secrets = readStageSecretsMap(options.stage, sstEnv);
   const proverToken = secrets.get("ProverToken") ?? "";
-  const verifierToken = secrets.get("BbVerifierToken") ?? "";
+  const verifierToken = secrets.get("VerifierToken") ?? "";
   const fleetToken = secrets.get("FleetControlToken") ?? "";
 
   const measurements = JSON.parse(readFileSync(resolve(root, options.cfg.trust.measurementsPath), "utf8")) as {
@@ -100,7 +99,7 @@ export async function runVerifyDeploy(options: {
       id: "verifier-lambda:health",
       ok,
       detail: ok
-        ? `Stateless Barretenberg verifier healthy (${String(vHealth.json?.["bbVersion"] ?? "6.0.0")})`
+        ? "The verifier is healthy."
         : `Verifier health returned status ${vHealth.status}: ${vHealth.text.slice(0, 200)}`,
     });
   }
@@ -151,7 +150,6 @@ export async function runVerifyDeploy(options: {
   }
 
   if (options.mode !== "health") {
-    const store = new MemoryStore();
     const policy = options.cfg.feeds.defaultFeed
       ? BUNDLED_FEEDS.find(p => p.name === options.cfg.feeds.defaultFeed)
       : BUNDLED_FEEDS[0];
@@ -159,25 +157,21 @@ export async function runVerifyDeploy(options: {
     for (const run of ["cold", "warm"]) {
       try {
         if (!policy || !options.manifest.verifierUrl) throw new Error("Missing feed policy or verifier URL.");
-        const proofs = httpBbProofs({
+        const proofs = httpProofs({
           url: options.manifest.verifierUrl,
           token: verifierToken,
-          observationVkSha256: options.cfg.trust.proofRelease.observationVkSha256,
-          chainVkSha256: options.cfg.trust.proofRelease.chainVkSha256,
         });
         const challenge = randomBytes(32).toString("hex");
         const caHash = options.cfg.trust.ca.sha256;
         let sawFetch = false;
         const observed = await prover.observe({
           policy, challenge, expectedCaHash: caHash, caDate: options.cfg.trust.ca.date,
-          knownChainStates: await proofs.hints(store, Date.now()),
         }, { onStage: () => { sawFetch = true; } });
         if (!observed.ok) throw new Error(observed.failure.message);
         if (!sawFetch) throw new Error("Missing streamed fetch event from the prover.");
-        const { evidence, reused } = await proofs.complete(observed.envelope, store, Date.now());
+        const evidence = proofs.parse(observed.envelope);
         await proofs.verify({ evidence, policy, caHash, challenge });
-        await proofs.cacheVerified(evidence, store, Date.now());
-        checks.push({ id: `zk:${run}-observe`, ok: true, detail: `Verified ${policy.name}, reused ${reused} certificate proofs.` });
+        checks.push({ id: `zk:${run}-observe`, ok: true, detail: `Verified the observation for ${policy.name}.` });
       } catch (error) {
         checks.push({ id: `zk:${run}-observe`, ok: false, detail: error instanceof Error ? error.message : "Verification failed." });
         break;

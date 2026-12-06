@@ -97,7 +97,7 @@ func ParseEnvelope(raw []byte) (Envelope, error) {
 	if err != nil {
 		return e, err
 	}
-	if e.EvidenceKind != Kind || e.ProfileID != Profile || len(e.Proof) == 0 ||
+	if e.EvidenceKind != Kind || e.ProfileID != Profile || len(e.Proof) != 384 ||
 		obj["chainValidFromMs"] != strconv.FormatUint(e.ValidFrom, 10) || obj["chainValidUntilMs"] != strconv.FormatUint(e.ValidUntil, 10) ||
 		obj["publicPayload"] != base64.StdEncoding.EncodeToString(e.Payload) || obj["proof"] != base64.StdEncoding.EncodeToString(e.Proof) {
 		return e, fmt.Errorf("invalid proof envelope")

@@ -1,0 +1,15 @@
+[Unit]
+Description=NanoFetch resident proof worker
+After=local-fs.target
+
+[Service]
+EnvironmentFile=/opt/nanofetch/proof.env
+Environment=GOMAXPROCS=14
+RuntimeDirectory=nanofetch
+RuntimeDirectoryMode=0700
+ExecStart=/opt/nanofetch/proof/nitro-proof worker
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

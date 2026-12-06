@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -181,13 +182,45 @@ func run(args []string) error {
 			if len(args) == 2 {
 				return compile(args[1])
 			}
+		case "finalize":
+			if len(args) != 4 {
+				return errors.New("usage: nitro-proof finalize TRANSCRIPT_DIR RECORD_SHA256 NEW_DIRECTORY")
+			}
+			return release.Finalize(args[1], args[2], args[3])
+		case "export":
+			if len(args) != 4 {
+				return errors.New("usage: nitro-proof export VK TRUSTED_SHA256 NEW_DIRECTORY")
+			}
+			pin, err := protocol.ParseHex32(args[2], "verification key")
+			if err != nil {
+				return err
+			}
+			raw, err := protocol.ReadFileBounded(args[1], 64<<10)
+			if err != nil {
+				return err
+			}
+			key, err := proof.LoadKey(raw, pin)
+			if err != nil {
+				return err
+			}
+			var contract, compact bytes.Buffer
+			if err = key.Export(&contract, &compact); err != nil {
+				return err
+			}
+			if err = os.Mkdir(args[3], 0755); err != nil {
+				return err
+			}
+			if err = os.WriteFile(filepath.Join(args[3], "Verifier.sol"), contract.Bytes(), 0644); err != nil {
+				return err
+			}
+			return os.WriteFile(filepath.Join(args[3], "compact.key"), compact.Bytes(), 0644)
 		case "worker":
 			return worker(args[1:])
 		case "verify":
 			return verify(args[1:], os.Stdin, os.Stdout)
 		}
 	}
-	return fmt.Errorf("usage: nitro-proof compile FILE | worker [flags] | verify [flags]")
+	return fmt.Errorf("usage: nitro-proof compile FILE | finalize DIRECTORY SHA256 OUTPUT | export VK SHA256 DIRECTORY | worker [flags] | verify [flags]")
 }
 func main() {
 	logger.SetOutput(os.Stderr)

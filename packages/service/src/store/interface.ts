@@ -1,5 +1,6 @@
+import { parseProof } from "../protocol/statement.ts";
 import type {
-  ApiKeyRecord, CacheEntryMeta, FeedPolicy, GatewayRuntimeSettings, JobRecord, ManagedPolicyRecord,
+  ApiKeyRecord, FeedPolicy, GatewayRuntimeSettings, JobRecord, ManagedPolicyRecord,
   ObservationDetail, ObservationSummary, ProverObserveEnvelope, PurchaseRecord,
 } from "../types.ts";
 
@@ -11,7 +12,6 @@ export interface ObservationFilter {
   offset?: number;
 }
 
-export type CacheBlob = string | ArrayBuffer | Uint8Array;
 export type StoreHealth = { d1Ready: boolean; r2Ready: boolean };
 
 export interface ApiKeyUpdate {
@@ -49,11 +49,6 @@ export interface ServiceStore {
   upsertPurchase(purchase: PurchaseRecord): Promise<void>;
   recordSettledPurchase(purchase: PurchaseRecord, detail: ObservationDetail): Promise<void>;
 
-  listCacheEntries(profileId?: string, nowMs?: number): Promise<CacheEntryMeta[]>;
-  upsertCacheEntry(entry: CacheEntryMeta, blob?: CacheBlob): Promise<void>;
-  getCacheBlob(r2Key: string): Promise<Uint8Array | null>;
-  pruneExpiredCache(nowMs: number): Promise<number>;
-
   healthCheck(): Promise<StoreHealth>;
 }
 
@@ -90,13 +85,13 @@ export function deserializeArchivePayload(
   }
   const record = parsed as StoredArchiveRecord;
   return {
-    evidence: record.evidence,
+    evidence: parseProof(record.evidence),
     ...(record.policy === undefined ? {} : { policy: record.policy }),
   };
 }
 
 export function observationR2Key(id: string): string {
-  return `observations/${id}.json`;
+  return `observations/zk-nitro-v3/${id}.json`;
 }
 
 export function observationPage(filter: ObservationFilter): { limit: number; offset: number } {

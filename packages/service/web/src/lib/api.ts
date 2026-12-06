@@ -1,5 +1,4 @@
 import type {
-  CacheEntryMeta,
   JobRecord,
   ObservationDetail,
   ObservationSummary,
@@ -31,7 +30,6 @@ export interface RawObserveResponse {
 }
 
 export type GatewayFailure = ObserveFailure & { charged: boolean | null };
-type PublicCacheEntry = Pick<CacheEntryMeta, "cacheKey" | "profileId" | "validUntilMs">;
 type Query = Record<string, string | number | undefined>;
 type Reader<T> = (value: unknown) => value is T;
 
@@ -57,7 +55,7 @@ function isPolicy(value: unknown): value is PolicyCatalogEntry {
 
 function isHealth(value: unknown): value is ServiceHealthResponse {
   return isRecord(value) && value.service === "nanofetch-service" && typeof value.ok === "boolean"
-    && isRecord(value.storage) && isRecord(value.prover) && isRecord(value.cacheAdapter)
+    && isRecord(value.storage) && isRecord(value.prover)
     && (value.verifier === undefined || isRecord(value.verifier))
     && Array.isArray(value.prover.supportedEvidenceKinds) && isRecord(value.measurements)
     && isRecord(value.pricing);
@@ -77,9 +75,6 @@ function isVerify(value: unknown): value is VerifyResponse {
   return isRecord(value) && typeof value.ok === "boolean" && Array.isArray(value.checks);
 }
 
-function isCacheEntry(value: unknown): value is PublicCacheEntry {
-  return isRecord(value) && hasStrings(value, ["profileId", "cacheKey"]) && typeof value.validUntilMs === "number";
-}
 
 export function isObservation(value: unknown): value is ObserveGatewayResponse {
   return isRecord(value) && hasStrings(value, ["jobId", "observationId", "evidenceKind"])
@@ -179,9 +174,6 @@ export async function getPolicies(baseUrl: string) {
   return list(await request(baseUrl, "/v1/policies"), ["policies", "feeds"], isPolicy, "policy catalog");
 }
 
-export async function getCache(baseUrl: string) {
-  return list(await request(baseUrl, "/v1/cache"), ["entries", "cache"], isCacheEntry, "cache");
-}
 
 export async function getArchive(baseUrl: string, query: Query = {}, signal?: AbortSignal) {
   const search = new URLSearchParams();

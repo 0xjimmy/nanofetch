@@ -124,30 +124,19 @@ export interface ProverObserveRequest {
   caDate?: string;
   expectedCaHash?: string;
   challenge?: string;
-  knownChainStates?: string[];
   [key: string]: unknown;
 }
 
 export interface ProverObserveEnvelope {
   evidenceKind: string;
-  canonicalPayload?: string;
-  attestationDoc?: string;
-  rawEvidence?: {
-    evidenceKind?: string;
-    canonicalPayload?: string;
-    attestationDoc?: string;
-    [key: string]: unknown;
-  };
   profileId?: string;
   protocolVersion?: number;
-  evmCalldata?: string;
   [key: string]: unknown;
 }
 
 export type JobStepName =
   | "auth_checked"
   | "fleet_ready"
-  | "cache_checked"
   | "prover_dispatched"
   | "nitro_fetched"
   | "proof_generated"
@@ -242,13 +231,6 @@ export interface ApiKeyRecord {
   createdAtMs: number;
 }
 
-export interface CacheEntryMeta {
-  profileId: string;
-  cacheKey: string;
-  validUntilMs: number;
-  r2Key: string;
-  meta: Record<string, unknown>;
-}
 
 export type PaymentNetworkPreset = "base-sepolia-usdc" | "base-mainnet-usdc" | "custom";
 
@@ -328,10 +310,6 @@ export interface ServiceHealthResponse {
     reachable: boolean;
     error?: string;
   };
-  cacheAdapter: {
-    name: string;
-    activeEntries: number;
-  };
   measurements: ReleaseMeasurements["Measurements"];
   pricing: Record<string, string>;
   auth?: {
@@ -401,7 +379,6 @@ export interface ObserveGatewayResponse {
     challenge: string;
   };
   evidence: ProverObserveEnvelope;
-  evmCalldata?: string;
   receipt: PaymentReceiptSummary | null;
   steps: JobStep[];
   timings: {

@@ -54,8 +54,8 @@ export function Workbench({
   const commandBody = body ? shell(JSON.stringify(body)) : undefined;
   const commandUrl = shell(new URL(gatewayUrl(baseUrl, "/v1/observe"), window.location.origin).href);
   const amount = access === "x402"
-    ? (health?.auth?.x402PriceUsd ?? health?.pricing["zk-nitro-v2"] ?? "0.01")
-    : (health?.auth?.mppPriceUsd ?? health?.pricing["zk-nitro-v2"] ?? "0.01");
+    ? (health?.auth?.x402PriceUsd ?? health?.pricing["zk-nitro-v3"] ?? "0.01")
+    : (health?.auth?.mppPriceUsd ?? health?.pricing["zk-nitro-v3"] ?? "0.01");
 
   function updateKey(value: string) {
     setKey(value);
@@ -82,7 +82,7 @@ export function Workbench({
     <section className="panel flow" aria-label="Observation workbench">
       <header className="panel-header">
         <div><p className="eyebrow">Live request</p><h2>Observation workbench</h2></div>
-        <Badge tone="good">{health?.sandbox ? "Sandbox mode" : "Barretenberg ZK"}</Badge>
+        <Badge tone="good">{health?.sandbox ? "Sandbox mode" : "Nitro proof"}</Badge>
       </header>
       <div className="panel-body flow">
         <div className="field flow-small">

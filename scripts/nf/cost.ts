@@ -3,6 +3,7 @@ import { flagBool, flagString, parseArgs, printJson } from "./exec.ts";
 
 // Approximate us-east-1 on-demand pricing (USD) for deterministic operator planning.
 const EC2_HOURLY_USD: Record<string, number> = {
+  "c8a.4xlarge": 0.2564, // Spot, us-east-1c, 2026-12-06 03:00 UTC.
   "c6i.xlarge": 0.17,
   "c6i.2xlarge": 0.34,
   "c6i.4xlarge": 0.68,
@@ -75,7 +76,7 @@ export function estimateCost(input: {
       resource: "AWS EBS Root Volume (30 GB gp3, encrypted)",
       idleMonthlyUsd: ebsMonthly,
       activeHourlyUsd: 0,
-      notes: "Persists enclave EIF + Barretenberg release while EC2 is stopped.",
+      notes: "Persists enclave EIF + proof release while EC2 is stopped.",
     },
     {
       resource: "AWS S3 Artifact Bucket",
@@ -92,7 +93,7 @@ export function estimateCost(input: {
     {
       resource:
         input.verifierMode === "aws-lambda"
-          ? "AWS NitroProofVerifier (Stateless Barretenberg Lambda)"
+          ? "AWS NitroProofVerifier (Stateless proof Lambda)"
           : "External Verifier Service",
       idleMonthlyUsd: 0,
       activeHourlyUsd: input.verifierMode === "aws-lambda" ? 0.004 : 0,

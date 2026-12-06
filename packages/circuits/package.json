@@ -4,7 +4,6 @@
   "version": "0.0.0",
   "scripts": {
     "check": "go test ./...",
-    "check:noir": "nargo check --workspace && nargo test --workspace",
-    "proof:prepare": "bash prepare.sh"
+    "compile": "go run ./cmd/nitro-proof compile"
   }
 }

@@ -11,8 +11,6 @@
     "build:web": "vite build --config web/vite.config.ts",
     "build:worker": "esbuild src/worker.ts --bundle --format=esm --platform=neutral --main-fields=browser,module,main --conditions=workerd,worker,browser --external:sst --external:cloudflare:workers --external:node:* --external:@modelcontextprotocol/sdk/types.js --outfile=.tmp/worker.mjs",
     "test": "vitest run",
-    "test:zk:e2e": "bash scripts/test-zk-e2e.sh",
-    "test:zk:fleet": "bash scripts/test-fleet-e2e.sh",
     "check": "pnpm verify:catalog && tsc --noEmit && tsc -p web/tsconfig.json --noEmit && pnpm test && pnpm build:worker && pnpm build:web",
     "sst:install": "sst install",
     "check:infra": "tsc -p tsconfig.infra.json --noEmit",
@@ -20,7 +18,6 @@
   },
   "dependencies": {
     "@auth/core": "^0.41.3",
-    "@aztec-foundation/bb.js": "6.0.0",
     "@simplewebauthn/browser": "^9.0.1",
     "@simplewebauthn/server": "^9.0.2",
     "hono": "^4.13.23",

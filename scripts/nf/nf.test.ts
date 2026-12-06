@@ -28,12 +28,12 @@ describe("nanofetch.config.json schema validation", () => {
     const badPay = structuredClone(config);
     badPay.gateway.payments.preset = "custom";
     badPay.gateway.auth.x402.priceUsd = "not-a-number";
-    badPay.trust.proofRelease.observationVkSha256 = "short";
+    badPay.trust.proofRelease.vkSha256 = "short";
     const res2 = validateConfig(badPay);
     assert.equal(res2.valid, false);
     assert.ok(res2.errors.some((e) => e.includes("gateway.payments.custom")));
     assert.ok(res2.errors.some((e) => e.includes("gateway.auth.x402.priceUsd")));
-    assert.ok(res2.errors.some((e) => e.includes("observationVkSha256")));
+    assert.ok(res2.errors.some((e) => e.includes("vkSha256")));
   });
 
   it("validates stage names strictly", () => {
@@ -50,7 +50,7 @@ describe("env-schema & .env.selfhost.example parity", () => {
     const hostedSecrets = requiredSstSecretsForTier("hosted").map((s) => s.sstSecretName);
     assert.ok(hostedSecrets.includes("ProverToken"));
     assert.ok(hostedSecrets.includes("FleetControlToken"));
-    assert.ok(hostedSecrets.includes("BbVerifierToken"));
+    assert.ok(hostedSecrets.includes("VerifierToken"));
     assert.ok(hostedSecrets.includes("MppSecretKey"));
     assert.ok(hostedSecrets.includes("AuthSecret"));
     assert.ok(hostedSecrets.includes("AuthResendKey"));
@@ -110,8 +110,7 @@ describe("variant sync & browser trust VK integrity", () => {
     const trustPath = resolve(findRepoRoot(), "packages/service/web/src/lib/verification/trust.generated.ts");
     const check = verifyTrustGeneratedFile(
       trustPath,
-      config.trust.proofRelease.observationVkSha256,
-      config.trust.proofRelease.chainVkSha256,
+      config.trust.proofRelease.vkSha256,
     );
     assert.equal(check.ok, true, check.errors.join("\n"));
   });

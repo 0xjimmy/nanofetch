@@ -82,24 +82,32 @@ Options:
       "--filters",
       ...tagFilters,
       "--query",
-      "Reservations[].Instances[].{volumes:BlockDeviceMappings[].Ebs.VolumeId,interfaces:NetworkInterfaces[].NetworkInterfaceId}",
+      "Reservations[].Instances[].{spot:SpotInstanceRequestId,volumes:BlockDeviceMappings[].Ebs.VolumeId,interfaces:NetworkInterfaces[].NetworkInterfaceId}",
       "--output",
       "json",
     ],
     { env: sstEnv },
   );
+  const spotRequests = new Set<string>();
   const attachedVolumes = new Set<string>();
   const attachedEnis = new Set<string>();
   if (attachedRes.ok) {
     try {
-      const rows = JSON.parse(attachedRes.stdout) as Array<{ volumes?: string[]; interfaces?: string[] }>;
+      const rows = JSON.parse(attachedRes.stdout) as Array<{ spot?: string; volumes?: string[]; interfaces?: string[] }>;
       for (const r of rows) {
+        if (r.spot) spotRequests.add(r.spot);
         for (const v of r.volumes ?? []) if (v) attachedVolumes.add(v);
         for (const eni of r.interfaces ?? []) if (eni) attachedEnis.add(eni);
       }
     } catch {
-      // ignore parse failure
+      console.error("Invalid EC2 instance inventory."); return 1;
     }
+  }
+
+  if (!attachedRes.ok) { console.error("Cannot list stage instances for Spot request cleanup."); return 1; }
+  if (spotRequests.size) {
+    const result = runCapture("aws", ["ec2","cancel-spot-instance-requests","--spot-instance-request-ids",...spotRequests],{env:sstEnv});
+    if (!result.ok) { console.error("Could not cancel the stage Spot requests."); return 1; }
   }
 
   if (!asJson) console.log(`Removing SST stage '${stage}' (${config.variant.id}, ${tier})...`);

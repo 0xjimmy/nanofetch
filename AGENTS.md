@@ -1,6 +1,6 @@
 # NanoFetch Agent Instructions
 
-This repository is a pnpm + Go + Noir + SST v4 monorepo for **NanoFetch**, a verifiable HTTPS oracle powered by AWS Nitro Enclaves, Barretenberg 6.0.0 UltraHonk ZK proofs, and a Cloudflare Workers gateway with an integrated Demo Console (`/`) and Admin Panel (`/admin`).
+NanoFetch uses Go for the measured enclave, EC2 parent and gnark circuit. The Solidity, Rust and browser consumers check one observation proof. The Cloudflare gateway serves the Demo Console and Admin Panel.
 
 ## Canonical Entry Points
 - Declarative variant & infrastructure config: [`nanofetch.config.json`](nanofetch.config.json) (schema: [`nanofetch.config.schema.json`](nanofetch.config.schema.json))

@@ -43,16 +43,6 @@ type NitroAttestationOptions = {
   expectedUserDataHex: string;
 };
 
-export interface NitroProofCertificate {
-  /** DER subject contents, padded to 191 bytes, followed by the content length. */
-  subject: Uint8Array;
-  /** The 96-byte P-384 point, without the uncompressed point prefix. */
-  key: Uint8Array;
-  notBeforeMs: number;
-  notAfterMs: number;
-  pathLength: number | undefined;
-}
-
 const HASH_384_HEX = /^[0-9a-f]{96}$/;
 const HASH_256_HEX = /^[0-9a-f]{64}$/;
 const OID_EC_PUBLIC_KEY = "1.2.840.10045.2.1";
@@ -680,41 +670,6 @@ export async function verifyNitroAttestationDoc(attestationDocB64: string, optio
 
 // The BB profile proves the four links in cabundle order. Authenticate the path
 // with Web Crypto first, then require that exact path for the public inputs.
-export async function verifyNitroProofAttestation(attestationDocB64: string, options: NitroAttestationOptions) {
-  const { attestation, chain, bundleCerts } = await authenticateNitroAttestation(attestationDocB64, options);
-  const ordered = chain.toReversed();
-  const root = ordered[0];
-  if (!root || ordered.length !== 5 || bundleCerts.length !== 4 ||
-    bundleCerts.some((cert, index) => !bytesEqual(cert.raw, ordered[index]!.raw))) {
-    throw new Error("The ZK profile requires the four authenticated certificate links in order.");
-  }
-  const certificates = ordered.map((cert): NitroProofCertificate => {
-    const subject = readDerNode(cert.subjectRaw, 0);
-    const name = cert.subjectRaw.subarray(subject.contentStart, subject.end);
-    if (subject.tag !== 0x30 || subject.end !== cert.subjectRaw.length || name.length === 0 || name.length >= 192) {
-      throw new Error("The certificate name is outside the ZK profile.");
-    }
-    const subjectInput = new Uint8Array(192);
-    subjectInput.set(name);
-    subjectInput[191] = name.length;
-    const spki = readDerNode(cert.spkiRaw, 0);
-    const keyBits = readDerChildren(cert.spkiRaw, spki)[1];
-    if (!keyBits || keyBits.tag !== 0x03 || keyBits.end - keyBits.contentStart !== 98 ||
-      cert.spkiRaw[keyBits.contentStart] !== 0 || cert.spkiRaw[keyBits.contentStart + 1] !== 4 ||
-      cert.notBeforeMs < 0 || (cert.pathLenConstraint ?? 0) > 127) {
-      throw new Error("The certificate key or validity is outside the ZK profile.");
-    }
-    return {
-      subject: subjectInput,
-      key: cert.spkiRaw.slice(keyBits.contentStart + 2, keyBits.end),
-      notBeforeMs: cert.notBeforeMs,
-      notAfterMs: cert.notAfterMs,
-      pathLength: cert.pathLenConstraint,
-    };
-  });
-  return { attestation, rootHash: await sha256Bytes(root.raw), certificates };
-}
-
 export function checkObservationTime(policy: FeedPolicy, header: PayloadHeader, observedAtMs: number): void {
   const maxDuration = policy.time.maxRequestDurationMs && policy.time.maxRequestDurationMs > 0
     ? Math.min(policy.time.maxRequestDurationMs, MAX_TIMEOUT_MS)

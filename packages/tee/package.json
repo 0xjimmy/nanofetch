@@ -5,8 +5,6 @@
   "type": "module",
   "scripts": {
     "check": "go test ./... && node --test fleet/*.test.ts proxy/*.test.ts verifier-lambda/*.test.ts",
-    "nitro": "bash scripts/aws.sh",
-    "test:local": "go -C ../circuits test -tags barretenberg -count=1 ./cmd/nitro-proof",
     "sst:install": "sst install",
     "check:infra": "tsc --noEmit"
   },

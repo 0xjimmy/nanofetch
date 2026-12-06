@@ -1,9 +1,9 @@
 import type { D1Database, R2Bucket } from "@cloudflare/workers-types";
 import type {
-  ApiKeyRecord, CacheEntryMeta, FeedPolicy, GatewayRuntimeSettings, JobRecord, ManagedPolicyRecord,
+  ApiKeyRecord, FeedPolicy, GatewayRuntimeSettings, JobRecord, ManagedPolicyRecord,
   ObservationDetail, ObservationSummary, PurchaseRecord,
 } from "../types.ts";
-import type { ApiKeyUpdate, CacheBlob, ObservationFilter, ServiceStore, StoreHealth } from "./interface.ts";
+import type { ApiKeyUpdate, ObservationFilter, ServiceStore, StoreHealth } from "./interface.ts";
 import { deserializeArchivePayload, observationPage, observationR2Key, serializeArchivePayload } from "./interface.ts";
 import { R2BlobStore } from "./r2.ts";
 
@@ -15,7 +15,6 @@ type ObservationRow = Omit<ObservationSummary, "decoded" | "receipt"> & {
   r2Key: string;
 };
 type PurchaseRow = Omit<PurchaseRecord, "receipt"> & { receiptJson: string | null };
-type CacheRow = Omit<CacheEntryMeta, "meta"> & { metaJson: string };
 type ManagedPolicyRow = {
   name: string;
   policyJson: string;
@@ -27,7 +26,7 @@ type ManagedPolicyRow = {
   updatedAtMs: number;
 };
 
-const REQUIRED_CORE_TABLES = ["api_keys", "jobs", "observations", "purchases", "prover_cache"] as const;
+const REQUIRED_CORE_TABLES = ["api_keys", "jobs", "observations", "purchases"] as const;
 
 function isMissingTableError(error: unknown): boolean {
   const msg = error instanceof Error ? error.message : String(error);
@@ -312,7 +311,7 @@ export class D1R2Store implements ServiceStore {
         source_timestamp_ms AS sourceTimestampMs, evidence_kind AS evidenceKind, profile_id AS profileId,
         protocol_version AS protocolVersion, decoded_json AS decodedJson, r2_key AS r2Key, receipt_json AS receiptJson,
         created_at_ms AS createdAtMs FROM observations
-      WHERE (?1 IS NULL OR feed_name = ?1) AND (?2 IS NULL OR evidence_kind = ?2)
+      WHERE evidence_kind = 'zk-nitro-v3' AND (?1 IS NULL OR feed_name = ?1) AND (?2 IS NULL OR evidence_kind = ?2)
         AND (?3 = 0 OR receipt_json IS NOT NULL)
       ORDER BY observed_at_ms DESC, observation_id ASC LIMIT ?4 OFFSET ?5
     `).bind(filter.feedName ?? null, filter.evidenceKind ?? null, settledOnly, limit, offset).all<ObservationRow>();
@@ -325,7 +324,7 @@ export class D1R2Store implements ServiceStore {
         request_hash AS requestHash, ca_bundle_hash AS caBundleHash, observed_at_ms AS observedAtMs,
         source_timestamp_ms AS sourceTimestampMs, evidence_kind AS evidenceKind, profile_id AS profileId,
         protocol_version AS protocolVersion, decoded_json AS decodedJson, r2_key AS r2Key, receipt_json AS receiptJson,
-        created_at_ms AS createdAtMs FROM observations WHERE observation_id = ?
+        created_at_ms AS createdAtMs FROM observations WHERE observation_id = ? AND evidence_kind = 'zk-nitro-v3'
     `).bind(id).first<ObservationRow>();
     if (!row) return null;
     const raw = await this.blobs.getText(row.r2Key);
@@ -377,44 +376,10 @@ export class D1R2Store implements ServiceStore {
     return { ...fields, receipt: parseOrNull(receiptJson) };
   }
 
-  async listCacheEntries(profileId?: string, nowMs = Date.now()): Promise<CacheEntryMeta[]> {
-    const { results } = await this.db.prepare(`
-      SELECT profile_id AS profileId, cache_key AS cacheKey, valid_until_ms AS validUntilMs,
-        r2_key AS r2Key, meta_json AS metaJson FROM prover_cache
-      WHERE (?1 IS NULL OR profile_id = ?1) AND valid_until_ms > ?2 ORDER BY profile_id, cache_key
-    `).bind(profileId ?? null, nowMs).all<CacheRow>();
-    return results.map(({ metaJson, ...fields }) => ({ ...fields, meta: JSON.parse(metaJson) }));
-  }
-
-  async upsertCacheEntry(entry: CacheEntryMeta, blob?: CacheBlob): Promise<void> {
-    if (blob !== undefined) await this.blobs.putBlob(entry.r2Key, blob);
-    await this.db.prepare(`
-      INSERT INTO prover_cache (profile_id, cache_key, valid_until_ms, r2_key, meta_json) VALUES (?, ?, ?, ?, ?)
-      ON CONFLICT(profile_id, cache_key) DO UPDATE SET valid_until_ms = excluded.valid_until_ms,
-        r2_key = excluded.r2_key, meta_json = excluded.meta_json
-    `).bind(entry.profileId, entry.cacheKey, entry.validUntilMs, entry.r2Key, JSON.stringify(entry.meta)).run();
-  }
-
-  async getCacheBlob(r2Key: string): Promise<Uint8Array | null> {
-    return this.blobs.getBlob(r2Key);
-  }
-
-  async pruneExpiredCache(nowMs: number): Promise<number> {
-    const { results } = await this.db.prepare(`
-      DELETE FROM prover_cache WHERE valid_until_ms <= ? RETURNING r2_key AS r2Key
-    `).bind(nowMs).all<{ r2Key: string }>();
-    for (const key of new Set(results.map(({ r2Key }) => r2Key))) {
-      const referenced = await this.db.prepare("SELECT 1 AS present FROM prover_cache WHERE r2_key = ? LIMIT 1")
-        .bind(key).first<number>("present");
-      if (referenced === null) await this.blobs.remove(key);
-    }
-    return results.length;
-  }
-
   async healthCheck(): Promise<StoreHealth> {
     const [d1, r2] = await Promise.allSettled([
       this.db.prepare(
-        "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('api_keys','jobs','observations','purchases','prover_cache')",
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('api_keys','jobs','observations','purchases')",
       ).bind().all<{ name: string }>(),
       this.blobs.checkReady(),
     ]);

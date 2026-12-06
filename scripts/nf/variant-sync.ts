@@ -6,24 +6,12 @@ import { fetchCaBundle } from "../../packages/policies/scripts/ca.ts";
 import { loadConfig, resolveConfigPath, type NanoFetchConfig } from "./config.ts";
 import { findRepoRoot, flagBool, flagString, parseArgs, printJson, runCapture } from "./exec.ts";
 
-const BN254_G1_GENERATOR_HEX =
-  "0000000000000000000000000000000000000000000000000000000000000001" +
-  "0000000000000000000000000000000000000000000000000000000000000002";
-
-const BN254_IGNITION_G2_HEX =
-  "0118c4d5b837bcc2bc89b5b398b5974e9f5944073b32078b7e231fec938883b0" +
-  "260e01b251f6f1c7e7ff4e580791dee8ea51d87a358e038b4efe30fac09383c1" +
-  "22febda3c0c0632a56475b4214e5615e11e6dd3f96e6cea2854a87d4dacc5e55" +
-  "04fc6369f7110fe3d25156c1bb9a72859cf2a04641f99ba4ee413c80da6a5fe4";
-
 export interface VariantSyncOptions {
   configPath?: string;
   checkOnly?: boolean;
   fixFeeds?: boolean;
   bumpCa?: string;
   keepPreviousCa?: boolean;
-  proofReleaseDir?: string;
-  updateVkPins?: boolean;
   skipGoVerify?: boolean;
 }
 
@@ -35,8 +23,8 @@ export interface VariantSyncResult {
   catalogDigest: string;
   caDate: string;
   caSha256: string;
-  observationVkSha256: string;
-  chainVkSha256: string;
+  vkSha256: string;
+  manifestSha256: string;
   updatedFiles: string[];
   errors: string[];
 }
@@ -90,10 +78,11 @@ export const VARIANT_CONFIG = {
     themeColor: ${JSON.stringify(cfg.variant.themeColor ?? "#ffffff")},
   },
   defaultFeed: ${JSON.stringify(cfg.feeds.defaultFeed ?? "")},
+  caWindows: ${JSON.stringify(cfg.trust.ca.windows,null,2)} as Record<string,{activeFromMs:number;retireAtMs:number;distrustFromMs:number}>,
   trustedCaHashes: ${JSON.stringify(trustedCaHashes, null, 4).replace(/\n/g, "\n  ")} as readonly string[],
   proofRelease: {
-    observationVkSha256: ${JSON.stringify(cfg.trust.proofRelease.observationVkSha256)},
-    chainVkSha256: ${JSON.stringify(cfg.trust.proofRelease.chainVkSha256)},
+    vkSha256: ${JSON.stringify(cfg.trust.proofRelease.vkSha256)},
+    manifestSha256: ${JSON.stringify(cfg.trust.proofRelease.manifestSha256)},
   },
   defaults: {
     allowInlinePolicies: ${cfg.gateway.allowInlinePolicies},
@@ -121,96 +110,10 @@ export const VARIANT_CONFIG = {
 `;
 }
 
-export function renderTrustGenerated(input: {
-  bbVersion: string;
-  profileId: string;
-  obsVkSha256: string;
-  obsVkBase64: string;
-  chainVkSha256: string;
-  chainVkBase64: string;
-}): string {
-  return `// Pinned Barretenberg ${input.bbVersion} UltraHonk (EVM) verification keys and BN254 Ignition SRS points.
-// Checked at runtime via SHA-256 before verifying any observation in the browser.
-
-export const PINNED_BB_VERSION = ${JSON.stringify(input.bbVersion)};
-export const PINNED_PROFILE_ID = ${JSON.stringify(input.profileId)};
-
-export const PINNED_OBSERVATION_VK = {
-  sha256: ${JSON.stringify(input.obsVkSha256)},
-  base64: ${JSON.stringify(input.obsVkBase64)},
-} as const;
-
-export const PINNED_CHAIN_VK = {
-  sha256: ${JSON.stringify(input.chainVkSha256)},
-  base64: ${JSON.stringify(input.chainVkBase64)},
-} as const;
-
-// Canonical BN254 G1 generator (x=1, y=2) and Ignition [x]_2 point in Barretenberg (x.c0, x.c1, y.c0, y.c1) order.
-// Barretenberg WASM enforces the canonical Aztec [x]_2 SHA-256 during srsInitSrs.
-export const BN254_G1_GENERATOR_HEX =
-  "${BN254_G1_GENERATOR_HEX.slice(0, 64)}" +
-  "${BN254_G1_GENERATOR_HEX.slice(64)}";
-
-export const BN254_IGNITION_G2_HEX =
-  "${BN254_IGNITION_G2_HEX.slice(0, 64)}" +
-  "${BN254_IGNITION_G2_HEX.slice(64, 128)}" +
-  "${BN254_IGNITION_G2_HEX.slice(128, 192)}" +
-  "${BN254_IGNITION_G2_HEX.slice(192)}";
-`;
-}
-
-export function verifyTrustGeneratedFile(
-  trustPath: string,
-  expectedObsSha: string,
-  expectedChainSha: string,
-): { ok: boolean; errors: string[] } {
-  const errors: string[] = [];
-  if (!existsSync(trustPath)) {
-    return { ok: false, errors: [`Missing generated trust file: ${trustPath}`] };
-  }
-  const source = readFileSync(trustPath, "utf8");
-  const extractBlock = (constName: string): { sha256?: string; base64?: string } => {
-    const blockRe = new RegExp(`export const ${constName} = \\{([\\s\\S]*?)\\} as const;`);
-    const match = blockRe.exec(source);
-    if (!match) return {};
-    const body = match[1]!;
-    const sha = /sha256:\s*"([0-9a-f]{64})"/.exec(body)?.[1];
-    const b64 = /base64:\s*"([A-Za-z0-9+/=]+)"/.exec(body)?.[1];
-    return { sha256: sha, base64: b64 };
-  };
-
-  const obs = extractBlock("PINNED_OBSERVATION_VK");
-  const chain = extractBlock("PINNED_CHAIN_VK");
-
-  if (!obs.sha256 || !obs.base64) {
-    errors.push(`${trustPath}: missing PINNED_OBSERVATION_VK sha256 or base64`);
-  } else {
-    const computed = createHash("sha256").update(Buffer.from(obs.base64, "base64")).digest("hex");
-    if (computed !== obs.sha256) {
-      errors.push(`${trustPath}: PINNED_OBSERVATION_VK base64 hashes to ${computed}, declared ${obs.sha256}`);
-    }
-    if (obs.sha256 !== expectedObsSha) {
-      errors.push(
-        `${trustPath}: PINNED_OBSERVATION_VK sha256 (${obs.sha256}) does not match nanofetch.config.json (${expectedObsSha})`,
-      );
-    }
-  }
-
-  if (!chain.sha256 || !chain.base64) {
-    errors.push(`${trustPath}: missing PINNED_CHAIN_VK sha256 or base64`);
-  } else {
-    const computed = createHash("sha256").update(Buffer.from(chain.base64, "base64")).digest("hex");
-    if (computed !== chain.sha256) {
-      errors.push(`${trustPath}: PINNED_CHAIN_VK base64 hashes to ${computed}, declared ${chain.sha256}`);
-    }
-    if (chain.sha256 !== expectedChainSha) {
-      errors.push(
-        `${trustPath}: PINNED_CHAIN_VK sha256 (${chain.sha256}) does not match nanofetch.config.json (${expectedChainSha})`,
-      );
-    }
-  }
-
-  return { ok: errors.length === 0, errors };
+export function verifyTrustGeneratedFile(path: string, keyPin: string) {
+  const content = `export const VK_SHA256 = ${JSON.stringify(keyPin)};\n`;
+  const errors = existsSync(path) && readFileSync(path,"utf8")===content ? [] : ["Browser key pin differs from configuration."];
+  return { ok: !errors.length,errors };
 }
 
 function verifyOrFixFeedsWithGo(
@@ -300,6 +203,9 @@ export async function runVariantSync(options: VariantSyncOptions = {}): Promise<
             date: bundle.date,
             sha256: bundle.sha256,
             additionalTrustedHashes: Array.from(additional),
+            windows: {...cfg.trust.ca.windows, [bundle.sha256]:cfg.trust.ca.windows[bundle.sha256] ?? {
+              activeFromMs: Date.now(), retireAtMs: 0, distrustFromMs: 0
+            }},
           },
         },
       };
@@ -320,8 +226,8 @@ export async function runVariantSync(options: VariantSyncOptions = {}): Promise<
       catalogDigest: "",
       caDate: cfg.trust.ca.date,
       caSha256: cfg.trust.ca.sha256,
-      observationVkSha256: cfg.trust.proofRelease.observationVkSha256,
-      chainVkSha256: cfg.trust.proofRelease.chainVkSha256,
+      vkSha256: cfg.trust.proofRelease.vkSha256,
+      manifestSha256: cfg.trust.proofRelease.manifestSha256,
       updatedFiles,
       errors,
     };
@@ -405,96 +311,15 @@ export async function runVariantSync(options: VariantSyncOptions = {}): Promise<
     }
   }
 
-  // 6. Sync/check trust.generated.ts (real generator when proof release is available + strict hash verification always)
   const trustPath = resolve(rootDir, "packages/service/web/src/lib/verification/trust.generated.ts");
-  const releaseDir = options.proofReleaseDir
-    ? resolve(rootDir, options.proofReleaseDir)
-    : cfg.trust.proofRelease.localDir
-      ? resolve(rootDir, cfg.trust.proofRelease.localDir)
-      : undefined;
-
-  const hasLocalRelease =
-    releaseDir !== undefined &&
-    existsSync(join(releaseDir, "nitro_observation.vk")) &&
-    existsSync(join(releaseDir, "nitro_chain.vk")) &&
-    existsSync(join(releaseDir, "profile.json"));
-
-  if (hasLocalRelease && releaseDir) {
-    const obsBytes = readFileSync(join(releaseDir, "nitro_observation.vk"));
-    const chainBytes = readFileSync(join(releaseDir, "nitro_chain.vk"));
-    const profile = JSON.parse(readFileSync(join(releaseDir, "profile.json"), "utf8")) as {
-      id?: string;
-      bbVersion?: string;
-    };
-    const obsSha = createHash("sha256").update(obsBytes).digest("hex");
-    const chainSha = createHash("sha256").update(chainBytes).digest("hex");
-
-    if (options.updateVkPins && !checkOnly) {
-      if (obsSha !== cfg.trust.proofRelease.observationVkSha256 || chainSha !== cfg.trust.proofRelease.chainVkSha256) {
-        cfg = {
-          ...cfg,
-          trust: {
-            ...cfg.trust,
-            proofRelease: {
-              ...cfg.trust.proofRelease,
-              observationVkSha256: obsSha,
-              chainVkSha256: chainSha,
-            },
-          },
-        };
-        writeFileSync(configPath, `${JSON.stringify(cfg, null, 2)}\n`, "utf8");
-        if (!updatedFiles.includes(configPath)) updatedFiles.push(configPath);
-        writeFileSync(variantPath, renderVariantGenerated(cfg), "utf8");
-        if (!updatedFiles.includes(variantPath)) updatedFiles.push(variantPath);
-      }
-    } else {
-      if (obsSha !== cfg.trust.proofRelease.observationVkSha256) {
-        errors.push(
-          `Proof release nitro_observation.vk sha256 (${obsSha}) does not match nanofetch.config.json (${cfg.trust.proofRelease.observationVkSha256}). Pass --update-vk-pins if intentionally rotating circuits.`,
-        );
-      }
-      if (chainSha !== cfg.trust.proofRelease.chainVkSha256) {
-        errors.push(
-          `Proof release nitro_chain.vk sha256 (${chainSha}) does not match nanofetch.config.json (${cfg.trust.proofRelease.chainVkSha256}). Pass --update-vk-pins if intentionally rotating circuits.`,
-        );
-      }
+  if (!checkOnly) {
+    const content = `export const VK_SHA256 = ${JSON.stringify(cfg.trust.proofRelease.vkSha256)};\n`;
+    if (!existsSync(trustPath) || readFileSync(trustPath,"utf8")!==content) {
+      writeFileSync(trustPath, content);
+      updatedFiles.push(trustPath);
     }
-
-    const trustContent = renderTrustGenerated({
-      bbVersion: profile.bbVersion ?? "6.0.0",
-      profileId: profile.id ?? "nitro-observation-v2-p384-ultrahonk-evm-1",
-      obsVkSha256: obsSha,
-      obsVkBase64: obsBytes.toString("base64"),
-      chainVkSha256: chainSha,
-      chainVkBase64: chainBytes.toString("base64"),
-    });
-
-    if (checkOnly) {
-      const existing = existsSync(trustPath) ? readFileSync(trustPath, "utf8") : "";
-      if (existing !== trustContent) {
-        errors.push(
-          `packages/service/web/src/lib/verification/trust.generated.ts is out of date with ${releaseDir}. Run: pnpm nf variant sync`,
-        );
-      }
-    } else if (errors.length === 0) {
-      const existing = existsSync(trustPath) ? readFileSync(trustPath, "utf8") : "";
-      if (existing !== trustContent) {
-        writeFileSync(trustPath, trustContent, "utf8");
-        updatedFiles.push(trustPath);
-      }
-    }
-  } else if (options.proofReleaseDir) {
-    errors.push(`--proof-release directory is missing nitro_observation.vk, nitro_chain.vk, or profile.json: ${releaseDir}`);
   }
-
-  const trustCheck = verifyTrustGeneratedFile(
-    trustPath,
-    cfg.trust.proofRelease.observationVkSha256,
-    cfg.trust.proofRelease.chainVkSha256,
-  );
-  if (!trustCheck.ok) {
-    errors.push(...trustCheck.errors);
-  }
+  errors.push(...verifyTrustGeneratedFile(trustPath,cfg.trust.proofRelease.vkSha256).errors);
 
   return {
     ok: errors.length === 0,
@@ -504,8 +329,8 @@ export async function runVariantSync(options: VariantSyncOptions = {}): Promise<
     catalogDigest,
     caDate: cfg.trust.ca.date,
     caSha256: cfg.trust.ca.sha256,
-    observationVkSha256: cfg.trust.proofRelease.observationVkSha256,
-    chainVkSha256: cfg.trust.proofRelease.chainVkSha256,
+    vkSha256: cfg.trust.proofRelease.vkSha256,
+    manifestSha256: cfg.trust.proofRelease.manifestSha256,
     updatedFiles,
     errors,
   };
@@ -525,8 +350,6 @@ Options:
   --bump-ca <YYYY-MM-DD|latest>
                            Fetch a dated curl.se CA bundle, verify its checksum, and pin it in nanofetch.config.json
   --keep-previous-ca       Keep the prior CA hash in trust.ca.additionalTrustedHashes during rotation
-  --proof-release <dir>    Regenerate trust.generated.ts from a verified proof release directory
-  --update-vk-pins         Update nanofetch.config.json VK SHA-256 pins when regenerating from --proof-release
   --config <path>          Alternate nanofetch.config.json path
   --json                   Emit machine-readable JSON output`);
     return sub === "sync" || flagBool(flags, "help") ? 0 : 1;
@@ -539,15 +362,13 @@ Options:
       fixFeeds: flagBool(flags, "fix"),
       bumpCa: flagString(flags, "bump-ca"),
       keepPreviousCa: flagBool(flags, "keep-previous-ca"),
-      proofReleaseDir: flagString(flags, "proof-release"),
-      updateVkPins: flagBool(flags, "update-vk-pins"),
     });
 
     if (asJson) {
       printJson(result);
     } else if (result.ok) {
       console.log(
-        `Variant ${result.mode === "check" ? "verified" : "synced"} (${result.feedCount} feeds, catalog ${result.catalogDigest.slice(0, 12)}, CA ${result.caDate}, VKs pinned)`,
+        `Variant ${result.mode === "check" ? "verified" : "synced"} (${result.feedCount} feeds, catalog ${result.catalogDigest.slice(0, 12)}, CA ${result.caDate}, key pin ${result.vkSha256 || "pending"})`,
       );
       if (result.updatedFiles.length > 0) {
         console.log(`Updated:\n  - ${result.updatedFiles.join("\n  - ")}`);

@@ -10,7 +10,7 @@ import { registerAdminAndAuthRoutes } from "./gateway/routes/admin.ts";
 import { buildDefaultRuntimeSettings } from "./gateway/runtime-config.ts";
 import { createPaymentGate } from "./payments/index.ts";
 import { parseNitroTrustEnv, sha256Hex } from "./protocol/index.ts";
-import { HttpProverClient, ZK_EVIDENCE, httpBbProofs } from "./prover/index.ts";
+import { HttpProverClient, ZK_EVIDENCE, httpProofs } from "./prover/index.ts";
 import { createSandboxRuntime } from "./prover/sandbox.ts";
 import { MemoryStore } from "./store/memory.ts";
 
@@ -27,7 +27,6 @@ let prover;
 let proofs;
 if (sandbox) {
   const sb = await createSandboxRuntime({ store });
-  await sb.seedSampleArchive();
   prover = sb.prover;
   proofs = sb.proofs;
 } else {
@@ -36,11 +35,9 @@ if (sandbox) {
     baseUrl: env["NANOFETCH_PROVER_URL"] || "http://127.0.0.1:8080",
     ...(token ? { token } : {}),
   });
-  proofs = httpBbProofs({
-    url: env["NANOFETCH_BB_VERIFIER_URL"] || "http://127.0.0.1:8791",
-    token: env["NANOFETCH_BB_VERIFIER_TOKEN"] ?? "",
-    observationVkSha256: env["NANOFETCH_BB_OBSERVATION_VK_SHA256"] ?? VARIANT_CONFIG.proofRelease.observationVkSha256,
-    chainVkSha256: env["NANOFETCH_BB_CHAIN_VK_SHA256"] ?? VARIANT_CONFIG.proofRelease.chainVkSha256,
+  proofs = httpProofs({
+    url: env["NANOFETCH_VERIFIER_URL"] || "http://127.0.0.1:8791",
+    token: env["NANOFETCH_VERIFIER_TOKEN"] ?? "",
     allowLoopback: true,
   });
 }

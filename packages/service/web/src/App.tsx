@@ -10,7 +10,7 @@ import { ResultInspector } from "./components/ResultInspector.tsx";
 import { StatusStrip } from "./components/StatusStrip.tsx";
 import { Workbench } from "./components/Workbench.tsx";
 import type { ObserveMode, Quota } from "./components/Workbench.tsx";
-import { createJobId, errorMessage, getArchiveDetail, getCache, getFailure, getHealth, getPolicies, isObservation, isRecord, postObserveRaw } from "./lib/api.ts";
+import { createJobId, errorMessage, getArchiveDetail, getFailure, getHealth, getPolicies, isObservation, isRecord, postObserveRaw } from "./lib/api.ts";
 import type { RawObserveResponse } from "./lib/api.ts";
 import type { InspectorResult } from "./lib/evidence.ts";
 import { loadSavedPaymentAttempt, storeSavedPaymentAttempt } from "./lib/storage.ts";
@@ -80,7 +80,6 @@ function Workspace({ baseUrl, revision, refresh, onHealthLoaded }: {
   const [gatewayError, setGatewayError] = useState<string>();
   const [policies, setPolicies] = useState<PolicyCatalogEntry[]>([]);
   const [policyError, setPolicyError] = useState<string>();
-  const [cacheEntries, setCacheEntries] = useState<number>();
   const [run, setRun] = useState<Run>({ kind: "idle" });
   const [quota, setQuota] = useState<Quota>();
   const [current, setCurrent] = useState<InspectorResult>();
@@ -142,10 +141,6 @@ function Workspace({ baseUrl, revision, refresh, onHealthLoaded }: {
       (data) => { if (active) { setPolicies(data); setPolicyError(undefined); } },
       (error: unknown) => { if (active) { setPolicies([]); setPolicyError(errorMessage(error)); } },
     );
-    void getCache(baseUrl).then(
-      (data) => { if (active) setCacheEntries(data.length); },
-      () => { if (active) setCacheEntries(undefined); },
-    );
     return () => {
       active = false;
       controller.abort();
@@ -177,7 +172,6 @@ function Workspace({ baseUrl, revision, refresh, onHealthLoaded }: {
               storeSavedPaymentAttempt(undefined);
               setCurrent({ source: "live", observation: replayed.body, request: request ?? lastAttempt.body, headers: replayed.headers });
               setRun({ kind: "completed", jobId: record.jobId, steps: record.steps });
-              void getCache(baseUrl).then((data) => setCacheEntries(data.length), () => {});
               return;
             }
           } catch {
@@ -186,7 +180,6 @@ function Workspace({ baseUrl, revision, refresh, onHealthLoaded }: {
         }
         setCurrent({ source: "queued", observation, request });
         setRun({ kind: "completed", jobId: record.jobId, steps: record.steps });
-        void getCache(baseUrl).then((data) => setCacheEntries(data.length), () => {});
       } catch (error: unknown) {
         if (controller.signal.aborted) return;
         setRun({ kind: "failed", jobId: record.jobId, failure: {
@@ -226,7 +219,6 @@ function Workspace({ baseUrl, revision, refresh, onHealthLoaded }: {
       if (mode === "mpp" || mode === "x402" || mode === "replay") saveAttempt(undefined);
       setCurrent({ source: "live", observation: response.body, request: body, headers: response.headers });
       setRun({ kind: "completed", jobId: response.body.jobId, steps: response.body.steps });
-      void getCache(baseUrl).then((data) => setCacheEntries(data.length), () => {});
       return;
     }
     const failure = response.status >= 200 && response.status < 300
@@ -289,7 +281,7 @@ function Workspace({ baseUrl, revision, refresh, onHealthLoaded }: {
 
   return (
     <>
-      <StatusStrip {...{ health, loading, cacheEntries }} onRefresh={refreshGateway} error={gatewayError} />
+      <StatusStrip {...{ health, loading }} onRefresh={refreshGateway} error={gatewayError} />
       <nav className="navigation" aria-label="Console views">
         {tabs.map(({ id, label }) => <button key={id} type="button"
           aria-current={tab === id ? "page" : undefined} onClick={() => selectTab(id)}>{label}</button>)}

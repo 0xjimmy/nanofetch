@@ -7,6 +7,7 @@ RUN go mod download
 COPY protocol ./protocol
 COPY enclave ./enclave
 COPY parent ./parent
+COPY verifier ./verifier
 RUN go build -tags nitro -ldflags="-s -w -buildid=" -o /out/enclave ./enclave && \
     go build -tags nitro -ldflags="-s -w -buildid=" -o /out/parent ./parent && \
     touch -d @0 /out/enclave /out/parent

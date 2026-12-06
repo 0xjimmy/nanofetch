@@ -39,8 +39,20 @@
         "ca": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["date", "sha256"],
+          "required": ["date", "sha256", "windows"],
           "properties": {
+            "windows": {
+              "type": "object", "propertyNames": { "pattern": "^[0-9a-f]{64}$" },
+              "additionalProperties": {
+                "type": "object", "additionalProperties": false,
+                "required": ["activeFromMs","retireAtMs","distrustFromMs"],
+                "properties": {
+                  "activeFromMs": { "type": "integer", "minimum": 0 },
+                  "retireAtMs": { "type": "integer", "minimum": 0 },
+                  "distrustFromMs": { "type": "integer", "minimum": 0 }
+                }
+              }
+            },
             "date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
             "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
             "additionalTrustedHashes": {
@@ -53,15 +65,12 @@
         "proofRelease": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["source", "observationVkSha256", "chainVkSha256"],
+          "required": ["vkSha256", "manifestSha256"],
           "properties": {
-            "source": { "enum": ["auto", "prebuilt", "local", "build"] },
-            "version": { "type": "string" },
             "url": { "type": "string" },
-            "sha256": { "type": "string", "pattern": "^(|[0-9a-f]{64})$" },
             "localDir": { "type": "string" },
-            "observationVkSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
-            "chainVkSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+            "vkSha256": { "type": "string", "pattern": "^(|[0-9a-f]{64})$" },
+            "manifestSha256": { "type": "string", "pattern": "^(|[0-9a-f]{64})$" }
           }
         }
       }

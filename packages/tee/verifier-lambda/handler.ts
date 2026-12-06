@@ -20,11 +20,8 @@ export type VerifierLambdaResponse = {
 
 export interface VerifyRunnerInput {
   nitroProofBin: string;
-  bbBin: string;
-  obsVkPath: string;
-  obsVkSha256: string;
-  chainVkPath: string;
-  chainVkSha256: string;
+  vkPath: string;
+  vkSha256: string;
   measurementsPath: string;
   policyJson: string;
   caHash: string;
@@ -32,6 +29,7 @@ export interface VerifyRunnerInput {
   evidenceJson: string;
   maxAgeMs: number;
   historical: boolean;
+  caWindow:{activeFromMs:number;retireAtMs:number;distrustFromMs:number};
 }
 
 export type VerifyRunner = (input: VerifyRunnerInput) => Promise<{ ok: true; stdout: string } | { ok: false; timeout?: boolean; message: string }>;
@@ -69,19 +67,18 @@ async function runNativeVerify(input: VerifyRunnerInput): Promise<{ ok: true; st
     await writeFile(policyPath, input.policyJson, { mode: 0o600 });
     // Ensure copied binaries have executable permissions if extracted from zip without +x
     await chmod(input.nitroProofBin, 0o755).catch(() => {});
-    await chmod(input.bbBin, 0o755).catch(() => {});
 
     const args = [
       "verify",
-      "--bb", input.bbBin,
-      "--obs-vk", input.obsVkPath,
-      "--obs-vk-sha256", input.obsVkSha256,
-      "--chain-vk", input.chainVkPath,
-      "--chain-vk-sha256", input.chainVkSha256,
+      "--vk", input.vkPath,
+      "--vk-sha256", input.vkSha256,
       "--measurements", input.measurementsPath,
       "--policy", policyPath,
       "--ca-hash", input.caHash,
       "--challenge", input.challenge,
+      "--ca-active-from-ms",String(input.caWindow.activeFromMs),
+      "--ca-retire-at-ms",String(input.caWindow.retireAtMs),
+      "--ca-distrust-from-ms",String(input.caWindow.distrustFromMs),
       "--max-age-ms", String(input.maxAgeMs),
       "--max-skew-ms", "5000",
       ...(input.historical ? ["--historical"] : []),
@@ -116,9 +113,9 @@ export function createVerifierLambda(config: {
   token: string;
   proofDir: string;
   measurementsPath: string;
-  obsVkSha256: string;
-  chainVkSha256: string;
+  vkSha256: string;
   trustedCaHashes: string[];
+  caWindows:Record<string,VerifyRunnerInput["caWindow"]>;
   maxAgeMs?: number;
   runner?: VerifyRunner;
   checkBinary?: (path: string) => Promise<boolean>;
@@ -137,12 +134,10 @@ export function createVerifierLambda(config: {
   });
 
   const nitroProofBin = join(config.proofDir, "nitro-proof");
-  const bbBin = join(config.proofDir, "bb");
-  const obsVkPath = join(config.proofDir, "nitro_observation.vk");
-  const chainVkPath = join(config.proofDir, "nitro_chain.vk");
+  const vkPath = join(config.proofDir, "observation.vk");
 
   return async (event: VerifierLambdaEvent): Promise<VerifierLambdaResponse> => {
-    if (!token || !HEX_32.test(config.obsVkSha256) || !HEX_32.test(config.chainVkSha256)) {
+    if (!token || !HEX_32.test(config.vkSha256)) {
       return jsonResponse(503, { ok: false, error: "verifier_not_configured" });
     }
     if (!authorized(event.headers, token)) {
@@ -153,14 +148,12 @@ export function createVerifierLambda(config: {
     const path = event.rawPath ?? event.requestContext?.http?.path ?? "";
 
     if (method === "GET" && path === "/health") {
-      const [hasNitro, hasBb, hasObsVk, hasChainVk, hasMeas] = await Promise.all([
+      const [hasNitro, hasObsVk, hasMeas] = await Promise.all([
         checkBinary(nitroProofBin),
-        checkBinary(bbBin),
-        checkBinary(obsVkPath),
-        checkBinary(chainVkPath),
+        checkBinary(vkPath),
         checkBinary(config.measurementsPath),
       ]);
-      if (!hasNitro || !hasBb || !hasObsVk || !hasChainVk || !hasMeas) {
+      if (!hasNitro || !hasObsVk || !hasMeas) {
         return jsonResponse(503, { ok: false, error: "verifier release artifacts unavailable" });
       }
       return jsonResponse(200, { ok: true, mode: "aws-lambda", trustedCaCount: trustedCa.size });
@@ -200,7 +193,8 @@ export function createVerifierLambda(config: {
     if (!policy || typeof policy !== "object" || !evidence || typeof evidence !== "object") {
       return jsonResponse(422, { ok: false, error: "missing policy or evidence" });
     }
-    if (!HEX_32.test(caHash) || (trustedCa.size > 0 && !trustedCa.has(caHash))) {
+    const caWindow=config.caWindows[caHash];
+    if (!HEX_32.test(caHash) || !trustedCa.has(caHash) || !caWindow) {
       return jsonResponse(422, { ok: false, error: "untrusted CA hash" });
     }
     if (!HEX_32.test(challenge) || challenge === "0".repeat(64)) {
@@ -209,16 +203,14 @@ export function createVerifierLambda(config: {
 
     const outcome = await runner({
       nitroProofBin,
-      bbBin,
-      obsVkPath,
-      obsVkSha256: config.obsVkSha256,
-      chainVkPath,
-      chainVkSha256: config.chainVkSha256,
+      vkPath,
+      vkSha256: config.vkSha256,
       measurementsPath: config.measurementsPath,
       policyJson: JSON.stringify(policy),
       caHash,
       challenge,
       evidenceJson: JSON.stringify(evidence),
+      caWindow,
       maxAgeMs,
       historical,
     });
@@ -239,11 +231,11 @@ export function createVerifierLambda(config: {
 }
 
 export const handler = createVerifierLambda({
-  token: process.env["NANOFETCH_BB_VERIFIER_TOKEN"] ?? "",
+  token: process.env["NANOFETCH_VERIFIER_TOKEN"] ?? "",
   proofDir: process.env["NANOFETCH_PROOF_DIR"] ?? join(process.cwd(), "proof"),
   measurementsPath: process.env["NANOFETCH_MEASUREMENTS"] ?? join(process.cwd(), "measurements.json"),
-  obsVkSha256: process.env["NANOFETCH_BB_OBSERVATION_VK_SHA256"] ?? "",
-  chainVkSha256: process.env["NANOFETCH_BB_CHAIN_VK_SHA256"] ?? "",
+  vkSha256: process.env["NANOFETCH_VK_SHA256"] ?? "",
   trustedCaHashes: (process.env["TRUSTED_CA_HASHES"] ?? "").split(",").map((s) => s.trim()).filter(Boolean),
+  caWindows:JSON.parse(process.env["NANOFETCH_CA_WINDOWS"] || "{}"),
   maxAgeMs: Number(process.env["NANOFETCH_PROOF_MAX_AGE_MS"] || "360000"),
 });

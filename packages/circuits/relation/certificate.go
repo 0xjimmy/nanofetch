@@ -180,6 +180,9 @@ func bitsBE(api frontend.API, raw []v) []v {
 	return bits
 }
 func verifySignature(api frontend.API, key, digest, r, s []v) {
+	nonzero(api, key)
+	nonzero(api, r)
+	nonzero(api, s)
 	fp, err := emulated.NewField[emulated.P384Fp](api)
 	if err != nil {
 		panic(err)

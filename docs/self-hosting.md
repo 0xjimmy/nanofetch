@@ -7,8 +7,8 @@ Self-host NanoFetch—or fork and launch your own verifiable HTTPS oracle varian
 | Tier | What runs | Cloud accounts required | Idle monthly cost | Active proving cost | Best for |
 | --- | --- | --- | --- | --- | --- |
 | **Tier 1: Local Sandbox** (`sandbox`) | Local Node gateway + Demo UI + Admin Panel + pre-seeded real Nitro fixture | **None** | **$0/mo** | **$0/hr** | Evaluating the UI/Admin Panel, prototyping custom feeds, CI smoke tests |
-| **Tier 2: Prover-Only** (`prover-only`) | AWS Nitro EC2 + `NitroProverProxy` VPC streaming Lambda + `NitroProofVerifier` stateless Lambda + `NitroFleetControl` + S3 | **AWS only** | **~$2.45/mo** *(30 GB gp3 EBS + S3; EC2 stopped idle)* | **~$0.34/hr** *(`c6i.2xlarge`)* | Direct prover integrations, backend services, custom gateways |
-| **Tier 3: Full Hosted** (`hosted`) | Everything in Tier 2 + Cloudflare Worker (`GatewayApp` serving API + Demo UI + `/admin` from one origin), D1, R2, and `NitroFleet` Durable Object | **AWS + Cloudflare** | **~$7.45/mo** *(Workers Paid $5 + EBS $2.40 + S3)* | **~$0.34/hr** *(`c6i.2xlarge`)* | Public or private hosted oracle with caching, archive, x402/MPP/API keys, and Admin Panel |
+| **Tier 2: Prover-Only** (`prover-only`) | AWS Nitro EC2 + `NitroProverProxy` VPC streaming Lambda + `NitroProofVerifier` stateless Lambda + `NitroFleetControl` + S3 | **AWS only** | **~$2.45/mo** *(30 GB gp3 EBS + S3; EC2 stopped idle)* | **$0.2564/hr on 6 Dec 2026 in us-east-1c** *(`c8a.4xlarge`)* | Direct prover integrations, backend services, custom gateways |
+| **Tier 3: Full Hosted** (`hosted`) | Everything in Tier 2 + Cloudflare Worker (`GatewayApp` serving API + Demo UI + `/admin` from one origin), D1, R2, and `NitroFleet` Durable Object | **AWS + Cloudflare** | **~$7.45/mo** *(Workers Paid $5 + EBS $2.40 + S3)* | **$0.2564/hr on 6 Dec 2026 in us-east-1c** *(`c8a.4xlarge`)* | Public or private hosted oracle with an archive, x402/MPP/API keys, and Admin Panel |
 | **Tier 4: AWS-Only Full Gateway** *(planned)* | API Gateway + Lambda + DynamoDB + S3 (no Cloudflare account) | AWS only | Planned | Planned | Single-cloud hosted gateway without Cloudflare |
 
 Run `pnpm nf cost` (or `pnpm nf cost --tier prover-only --active-hours-per-day 2 --json`) for an itemized estimate using your `nanofetch.config.json`.
@@ -26,7 +26,6 @@ All cloud actions (`deploy`, `destroy`, `secrets`, `verify-deploy`, `d1 migrate`
 - **Node.js >= 24**, **pnpm 12+**, **Go 1.26+**, **jq**, **openssl**, **tar**
 - **Tier 2 & 3:** **AWS CLI v2** (`aws`)
 - **Tier 3:** **Wrangler 4+** (`wrangler`, installed automatically via workspace dependencies)
-- **Only if building ZK circuits locally** *(instead of downloading a prebuilt proof release)*: Docker (`pnpm nf proof build --docker`) or x86-64 Linux with `nargo 1.0.0`, `bb 6.0.0`, and `noir-execute 1.0.0`.
 
 ### 2. Authenticate AWS CLI (Required for Tier 2 & Tier 3)
 Authenticate before running any deploy or teardown command:
@@ -44,7 +43,7 @@ aws configure
 aws sts get-caller-identity
 ```
 
-Your AWS account also needs at least **8 vCPUs** of On-Demand Standard (`c6i`) EC2 quota (`L-1216C47A`) in the chosen region for `c6i.2xlarge`. `pnpm nf doctor` checks this automatically.
+Your AWS account also needs at least **16 vCPUs** of Standard Spot EC2 quota (`L-34B43A08`) in the chosen region for `c8a.4xlarge`. `pnpm nf doctor` checks this automatically.
 
 ### 3. Authenticate Wrangler / Cloudflare (Required for Tier 3)
 ```bash
@@ -93,8 +92,8 @@ pnpm nf sandbox --smoke-test
 # 1. Confirm AWS CLI auth & tools
 pnpm nf doctor --tier prover-only --stage my-prover
 
-# 2. Fetch or build the pinned Noir 1.0.0 + Barretenberg 6.0.0 proof release
-pnpm nf proof fetch || pnpm nf proof build --docker
+# 2. Fetch the authenticated production parameters
+pnpm nf proof fetch
 
 # 3. Deploy Nitro EC2, NitroProverProxy, NitroProofVerifier, and NitroFleetControl
 pnpm nf deploy --stage my-prover --tier prover-only --stop-after-verify
@@ -107,7 +106,7 @@ The command outputs `proverProxyUrl`, `verifierUrl`, and `fleetControlUrl`, veri
 pnpm nf doctor --tier hosted --stage staging
 
 # 2. Ensure pinned proof release is ready
-pnpm nf proof fetch || pnpm nf proof build --docker
+pnpm nf proof fetch
 
 # 3. Set your admin allowlist and sender domain
 export ADMIN_EMAILS="you@example.com"
@@ -134,7 +133,7 @@ For Resend, set `gateway.admin.emailDelivery` to `"resend"`, configure a verifie
 sender, and set `AUTH_RESEND_KEY`.
 
 Your single-origin Cloudflare URL serves:
-- `/` — Demo Console & offline Barretenberg WASM browser verifier
+- `/` — Demo Console & WASM browser verifier
 - `/admin` — Admin Panel (Auth.js Email magic link + Passkey sign-in)
 - `/v1/*` — Public oracle API (`/v1/health`, `/v1/policies`, `/v1/observe`, `/v1/jobs/:id`, `/v1/archive`, `/v1/verify`)
 - `/api/auth/*` — Auth.js Email + Passkey endpoints
@@ -167,7 +166,7 @@ The Admin Panel at `/admin` is served from the **same origin** as the API so Aut
   - For Cloudflare, store `CLOUDFLARE_API_TOKEN` as a secret and `CLOUDFLARE_DEFAULT_ACCOUNT_ID` as a variable or secret.
   - Admin Panel (optional): `ADMIN_EMAILS`, `AUTH_RESEND_KEY`, `ADMIN_API_TOKEN`
 - **Optional GitHub Environment variables:** `AWS_REGION`, `AUTH_EMAIL_FROM`, `MPP_RECIPIENT`, `NANOFETCH_DOMAIN`.
-- All internal secrets (`ProverToken`, `FleetControlToken`, `BbVerifierToken`, `MppSecretKey`, `AuthSecret`) are auto-generated once per stage into SST's encrypted secret backend by `pnpm nf deploy`.
+- All internal secrets (`ProverToken`, `FleetControlToken`, `VerifierToken`, `MppSecretKey`, `AuthSecret`) are auto-generated once per stage into SST's encrypted secret backend by `pnpm nf deploy`.
 
 ---
 
@@ -182,7 +181,7 @@ See [`.env.selfhost.example`](../.env.selfhost.example) and the canonical schema
 | `CLOUDFLARE_DEFAULT_ACCOUNT_ID` | — | No *(auto-detected via `wrangler whoami`)* | Hosted, CI | 32-char Cloudflare account ID |
 | `PROVER_TOKEN` | `ProverToken` | **Yes** | AWS, Hosted | Bearer auth: Gateway -> `NitroProverProxy` -> EC2 parent |
 | `FLEET_CONTROL_TOKEN` | `FleetControlToken` | **Yes** | AWS, Hosted | Bearer auth: `NitroFleet` DO -> `NitroFleetControl` Lambda |
-| `BB_VERIFIER_TOKEN` | `BbVerifierToken` | **Yes** | AWS, Hosted | Bearer auth: Gateway -> `NitroProofVerifier` Lambda |
+| `NANOFETCH_VERIFIER_TOKEN` | `VerifierToken` | **Yes** | AWS, Hosted | Bearer auth: Gateway -> `NitroProofVerifier` Lambda |
 | `MPP_SECRET_KEY` | `MppSecretKey` | **Yes** | Hosted | HMAC secret for stateless MPP challenges |
 | `AUTH_SECRET` | `AuthSecret` | **Yes** | Hosted | Auth.js cookie/token signing secret |
 | `ADMIN_EMAILS` | — | No | Hosted, Sandbox | Comma-separated allowlist for `/admin` Email + Passkey login |

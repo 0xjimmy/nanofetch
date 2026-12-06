@@ -21,11 +21,10 @@ export function activeMeasurements(deps: GatewayDependencies) {
 export function registerHealthRoute(app: Hono, deps: GatewayDependencies): void {
   app.get("/v1/health", async (c) => {
     const fleetState = await deps.queue?.status().catch(() => "unknown" as const);
-    const [storage, prover, verifier, cache, activeRuntime] = await Promise.allSettled([
+    const [storage, prover, verifier, activeRuntime] = await Promise.allSettled([
       deps.store.healthCheck(),
       fleetState === undefined || fleetState === "unknown" || fleetState === "ready" ? deps.prover.health() : null,
       deps.proofs.health(),
-      deps.store.listCacheEntries(deps.proofs.cacheNamespace),
       getDepsRuntime(deps),
     ]);
     const health = prover.status === "fulfilled" ? prover.value : null;
@@ -67,12 +66,6 @@ export function registerHealthRoute(app: Hono, deps: GatewayDependencies): void 
       verifier: {
         reachable: verifierHealth.ok,
         ...(verifierHealth.ok ? {} : { error: verifierHealth.error ?? "The native proof verifier is unavailable." }),
-      },
-      cacheAdapter: {
-        name: "barretenberg",
-        activeEntries: cache.status === "fulfilled"
-          ? cache.value.filter((entry) => entry.validUntilMs > Date.now()).length
-          : 0,
       },
       measurements: activeMeasurements(deps),
       pricing: effectivePricing,

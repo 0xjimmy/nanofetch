@@ -9,7 +9,7 @@ import { createD1AuthAdapter, createMemoryAuthAdapter } from "../src/auth/adapte
 import { createApp } from "../src/gateway/index.ts";
 import { registerAdminAndAuthRoutes } from "../src/gateway/routes/admin.ts";
 import { D1R2Store, MemoryStore } from "../src/store/index.ts";
-import { testProofs, zkFixture as fixture } from "./bb-fixture.ts";
+import { testProofs, zkFixture as fixture } from "./proof-fixture.ts";
 
 const migration0001 = readFileSync(new URL("../migrations/0001_init.sql", import.meta.url), "utf8");
 const migration0002 = readFileSync(new URL("../migrations/0002_admin_and_auth.sql", import.meta.url), "utf8");
@@ -157,7 +157,7 @@ describe("Auth.js (Email + Passkey) and Admin Panel", () => {
       proofs: testProofs(),
       prover: {
         configured: true,
-        async health() { return { ok: true, supportedEvidenceKinds: ["zk-nitro-v2"] }; },
+        async health() { return { ok: true, supportedEvidenceKinds: ["zk-nitro-v3"] }; },
         observe: vi.fn(async () => ({ ok: true as const, envelope: fixture, durationMs: 5 })),
       },
       registerExtraRoutes(honoApp, deps) {
@@ -240,7 +240,7 @@ describe("Auth.js (Email + Passkey) and Admin Panel", () => {
       proofs: testProofs(),
       prover: {
         configured: true,
-        async health() { return { ok: true, supportedEvidenceKinds: ["zk-nitro-v2"] }; },
+        async health() { return { ok: true, supportedEvidenceKinds: ["zk-nitro-v3"] }; },
         observe: vi.fn(async () => ({ ok: true as const, envelope: fixture, durationMs: 5 })),
       },
       registerExtraRoutes(honoApp, deps) {

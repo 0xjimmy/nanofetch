@@ -11,7 +11,7 @@ import { buildDefaultRuntimeSettings } from "./gateway/runtime-config.ts";
 import type { NitroFleet } from "./fleet/object.ts";
 import { createPaymentGate } from "./payments/index.ts";
 import { parseNitroTrustEnv, sha256Hex } from "./protocol/index.ts";
-import { HttpProverClient, ZK_EVIDENCE, httpBbProofs } from "./prover/index.ts";
+import { HttpProverClient, ZK_EVIDENCE, httpProofs } from "./prover/index.ts";
 import { D1R2Store } from "./store/index.ts";
 
 export interface WorkerBindings {
@@ -45,11 +45,9 @@ export interface WorkerBindings {
   NANOFETCH_PROVER_URL?: string;
   ProverToken?: string;
   NANOFETCH_PROVER_TOKEN?: string;
-  BbVerifierToken?: string;
-  NANOFETCH_BB_VERIFIER_URL?: string;
-  NANOFETCH_BB_VERIFIER_TOKEN?: string;
-  NANOFETCH_BB_OBSERVATION_VK_SHA256?: string;
-  NANOFETCH_BB_CHAIN_VK_SHA256?: string;
+  VerifierToken?: string;
+  NANOFETCH_VERIFIER_URL?: string;
+  NANOFETCH_VERIFIER_TOKEN?: string;
   DemoApiKey?: string;
   DEMO_API_KEY?: string;
   MPP_RECIPIENT?: string;
@@ -161,13 +159,11 @@ export async function gatewayDependencies(env: WorkerBindings): Promise<GatewayD
   const pricing = { ...DEFAULT_PRICING };
   const zkPrice = configured(env.PRICE_ZK_USD);
   if (zkPrice !== undefined) pricing[ZK_EVIDENCE] = zkPrice;
-  const proofToken = linkedSecret(resources, "BbVerifierToken") ?? configured(env.BbVerifierToken)
-    ?? configured(env.NANOFETCH_BB_VERIFIER_TOKEN);
-  const proofs = httpBbProofs({
-    url: configured(env.NANOFETCH_BB_VERIFIER_URL) ?? "",
+  const proofToken = linkedSecret(resources, "VerifierToken") ?? configured(env.VerifierToken)
+    ?? configured(env.NANOFETCH_VERIFIER_TOKEN);
+  const proofs = httpProofs({
+    url: configured(env.NANOFETCH_VERIFIER_URL) ?? "",
     token: proofToken ?? "",
-    observationVkSha256: configured(env.NANOFETCH_BB_OBSERVATION_VK_SHA256) ?? VARIANT_CONFIG.proofRelease.observationVkSha256,
-    chainVkSha256: configured(env.NANOFETCH_BB_CHAIN_VK_SHA256) ?? VARIANT_CONFIG.proofRelease.chainVkSha256,
     allowLoopback: true,
   });
   const nitroTrust = parseNitroTrustEnv({

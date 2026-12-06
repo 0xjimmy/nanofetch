@@ -80,12 +80,7 @@ function isObject(value: unknown): value is Record<string, unknown> {
 
 function isEnvelope(value: unknown): value is ProverObserveEnvelope {
   if (!isObject(value) || value.evidenceKind !== ZK_EVIDENCE) return false;
-  if (value.protocolVersion !== undefined && !Number.isSafeInteger(value.protocolVersion)) return false;
-  for (const key of ["canonicalPayload", "attestationDoc", "profileId", "evmCalldata"]) {
-    if (value[key] !== undefined && typeof value[key] !== "string") return false;
-  }
-  const raw = value.rawEvidence;
-  return isObject(raw) && typeof raw.canonicalPayload === "string" && typeof raw.attestationDoc === "string";
+  return typeof value.publicPayload === "string" && typeof value.proof === "string";
 }
 
 function parseFailure(value: unknown, httpStatus: number): ObserveFailure {

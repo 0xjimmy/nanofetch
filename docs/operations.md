@@ -15,7 +15,7 @@ pnpm nf variant sync --bump-ca latest --keep-previous-ca
 pnpm check
 
 # 3. Redeploy the stage (uploads new cacert-YYYY-MM-DD.pem to S3, updates TRUSTED_CA_HASHES on Gateway & Verifier)
-pnpm nf deploy --stage production --stop-after-verify
+pnpm nf deploy --stage qualification --stop-after-verify
 ```
 
 After old observations age out of active consumption (or whenever you want to retire the previous CA bundle), remove the old digest from `trust.ca.additionalTrustedHashes` in `nanofetch.config.json`, run `pnpm nf variant sync`, and redeploy.
@@ -29,7 +29,7 @@ After old observations age out of active consumption (or whenever you want to re
   ```bash
   pnpm nf variant sync --fix
   pnpm check
-  pnpm nf deploy --stage production --stop-after-verify
+  pnpm nf deploy --stage qualification --stop-after-verify
   ```
   `deploy` syncs `feeds/` to S3 with `--delete` and skips rebuilding the Nitro EIF because `tee-src.tar.gz`'s SHA-256 is unchanged.
 
@@ -42,10 +42,10 @@ Never print or commit secrets. Inspect status without revealing values:
 pnpm nf secrets status --stage production
 ```
 
-Rotate any internal SST secret (`ProverToken`, `FleetControlToken`, `BbVerifierToken`, `MppSecretKey`, `AuthSecret`):
+Rotate any internal SST secret (`ProverToken`, `FleetControlToken`, `VerifierToken`, `MppSecretKey`, `AuthSecret`):
 ```bash
 pnpm nf secrets rotate ProverToken --stage production
-pnpm nf deploy --stage production --stop-after-verify
+pnpm nf deploy --stage qualification --stop-after-verify
 ```
 > **Note:** Rotating `ProverToken` automatically stages the new token over private AES256 S3 to `/opt/nanofetch/prover-token.env` (`chmod 600`) on EC2 and immediately deletes the temporary S3 object. Rotating `AuthSecret` signs out active `/admin` sessions.
 
@@ -86,41 +86,10 @@ Only needed when modifying Go code inside `packages/tee/enclave` or `packages/te
 
 ---
 
-## 6. Upgrade Noir Circuits / Barretenberg Verification Keys
+## Install proof parameters
 
-Only needed when modifying `packages/circuits/`:
+Obtain the manifest hash and VK hash from the reviewed ceremony record. Pin both in the variant configuration. Run `pnpm nf variant sync` and `pnpm nf proof fetch`. The installer checks each artifact before it activates a release. A verifier-only install uses `pnpm nf proof fetch --verifier-only`.
 
-1. Build a reproducible x86-64 proof release:
-   ```bash
-   pnpm nf proof build --docker --force
-   ```
-2. Update VK SHA-256 pins in `nanofetch.config.json` and regenerate `packages/service/web/src/lib/verification/trust.generated.ts`:
-   ```bash
-   pnpm nf variant sync --proof-release packages/circuits/target/release --update-vk-pins
-   pnpm check
-   ```
-3. Tag `circuits-v<version>` to publish the verified tarball + `.sha256` via [`.github/workflows/release-proofs.yml`](../.github/workflows/release-proofs.yml), set `trust.proofRelease.url` and `sha256` in `nanofetch.config.json`, and deploy.
+Before cutover, stop new observations at the ingress. Keep job status and receipt reads available. Wait for active and queued jobs to finish. Reconcile pending purchases with their original authorization. Run the forward D1 migrations, deploy the approved release, verify a fresh observation and enable new requests. Keep customer, quota and receipt records.
 
----
-
-## 7. Verify Archived Observations Offline
-
-- **In the browser:** Open `<appUrl>` -> **Archive** -> select any observation -> click **Verify in browser** (runs Barretenberg 6.0.0 WASM offline with pinned VKs in `trust.generated.ts`, zero gateway requests).
-- **Via CLI (zero AWS/network needed):**
-  ```bash
-  packages/tee/scripts/verify-zk.sh <absolute-zk-dir> historical
-  ```
-
----
-
-## 8. Troubleshooting Matrix
-
-| Symptom | Likely Cause | Resolution |
-| --- | --- | --- |
-| `deploy` exits `2` immediately | AWS CLI or Wrangler not authenticated | Run `aws sso login` (or `aws configure`) and `wrangler login` (or export `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_DEFAULT_ACCOUNT_ID`). Check with `pnpm nf doctor`. |
-| `aws:vcpu-quota` blocker in `doctor` | Account has < 8 On-Demand Standard vCPUs (`L-1216C47A`) | Request an EC2 quota increase for `L-1216C47A` in AWS Service Quotas, or switch `aws.region`. |
-| `/v1/health` shows `d1Ready: false` | D1 migrations not applied | Run `pnpm nf d1 migrate --stage <stage>`. |
-| `/admin` returns `503 admin_not_configured` | `ADMIN_EMAILS` empty or `AuthSecret` missing | Set `ADMIN_EMAILS` (env or `nanofetch.config.json`) and run `pnpm nf secrets ensure --stage <stage>` + `pnpm nf deploy`. |
-| `/admin` magic link not received | `AuthResendKey` unset or unverified sender domain | Check the Worker email binding, Cloudflare sender domain and verified destination on Free. For Resend, verify the sender domain and set `AUTH_RESEND_KEY` SST secret; in local sandbox, read the link directly from terminal output. |
-| `verify-deploy` fails `prover-proxy:health` after deploy | EC2 was stopped by `NitroFleet` idle timer or `--stop-after-verify` | Run `pnpm nf verify-deploy --stage <stage> --mode fleet` or wake the host via an authorized `/v1/observe` request. |
-| `Enclave PCR mismatch!` during `deploy` | Local enclave code modified without updating `measurements.json` | Do **not** ignore. Either revert enclave edits or follow [Section 5](#5-upgrade-the-nitro-enclave-image-pcr0pcr2-rotation). |
+Archive verification uses the expected policy and challenge, the signed observation time and the CA acceptance interval. [Native command](../packages/circuits/README.md)

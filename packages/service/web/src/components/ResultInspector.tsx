@@ -1,8 +1,10 @@
+import { encodeFunctionData, parseAbi, toHex } from "viem";
+import { base64Bytes, parseProof } from "../../../src/protocol/statement.ts";
 import { useId, useState } from "react";
 import { VARIANT_CONFIG } from "../../../src/config/variant.generated.ts";
 import type { DecodedOutputValue, PolicyCatalogEntry, ServiceHealthResponse } from "../../../src/types.ts";
 import { decodeBase64Json, errorMessage, jsonText } from "../lib/api.ts";
-import { archivedCommitments, archivedStartedAtMs, canonicalPayload, formatArchived } from "../lib/evidence.ts";
+import { archivedCommitments, archivedStartedAtMs, publicPayload, formatArchived } from "../lib/evidence.ts";
 import type { InspectorResult } from "../lib/evidence.ts";
 import { parseCustomSelectors } from "../lib/storage.ts";
 import { verifyObservationInBrowser } from "../lib/verification/client.ts";
@@ -69,7 +71,7 @@ function Result({
   const [transaction, setTransaction] = useState<{ kind: "running" } | { kind: "complete" | "failed"; message: string }>();
   const { observation, request } = result;
   const { observationId, evidenceKind, profileId, evidence, receipt } = observation;
-  const payload = canonicalPayload(evidence);
+  const payload = publicPayload(evidence);
   const detail = result.source === "live" ? undefined : result.observation;
   const live = result.source === "live" ? result.observation : undefined;
   const policyHash = live?.commitments.policyHash ?? detail?.policyHash;
@@ -92,7 +94,17 @@ function Result({
   const headerReceipt = result.source === "live" ? result.headers["Payment-Receipt"] : undefined;
   const headerResponse = result.source === "live" ? result.headers["PAYMENT-RESPONSE"] : undefined;
   const showReceipt = headerReceipt || headerResponse || (receipt && receipt.protocol !== "api-key");
-  const calldata = live?.evmCalldata ?? evidence.evmCalldata;
+  let calldata: `0x${string}` | undefined;
+  try {
+    const envelope = parseProof(evidence);
+    const bytes = base64Bytes(envelope.publicPayload, 262);
+    if (bytes.length === 75 && knownPolicy?.output.length === 1 && knownPolicy.output[0]?.type === "u128") {
+      calldata = encodeFunctionData({
+        abi: parseAbi(["function consume(bytes,uint64,uint64,bytes)"]), functionName: "consume",
+        args: [toHex(bytes), BigInt(envelope.chainValidFromMs), BigInt(envelope.chainValidUntilMs), toHex(base64Bytes(envelope.proof,384))],
+      });
+    }
+  } catch { /* An incomplete response has no transaction representation. */ }
   const contracts = health?.contracts;
   const verifierAddress = contracts?.verifierAddress?.trim();
   const canSubmitCalldata = Boolean(calldata && verifierAddress && TRUSTED_VERIFIER && TRUSTED_SELECTORS.valid
@@ -196,15 +208,15 @@ function Result({
           <div className="row split wrap">
             <h3>Browser ZK checks</h3>
             <div className="row wrap">
-              <Badge tone="neutral">Barretenberg WASM · {verificationData.durationMs} ms</Badge>
+              <Badge tone="neutral">Groth16 WASM · {verificationData.durationMs} ms</Badge>
               <Badge tone={verificationData.ok ? "good" : "bad"}>{verificationData.ok ? "Verified locally" : "Checks failed"}</Badge>
             </div>
           </div>
           <p className="muted">
             {verificationData.ok
               ? verificationData.challengeSource === "client"
-                ? "Verified locally in your browser (zero gateway calls) against this browser's challenge, pinned VKs, and AWS Nitro Root-G1."
-                : "Verified locally in your browser (zero gateway calls) as a historical archive replay against the archived challenge, pinned VKs, and AWS Nitro Root-G1."
+                ? "Verified locally in your browser (zero gateway calls) against this browser's challenge, the pinned verification key, and AWS Nitro Root-G1."
+                : "Verified locally in your browser (zero gateway calls) as a historical archive replay against the archived challenge, the pinned verification key, and AWS Nitro Root-G1."
               : "Local browser verification rejected this observation."}
           </p>
           {verificationData.error && <p>{verificationData.error}</p>}

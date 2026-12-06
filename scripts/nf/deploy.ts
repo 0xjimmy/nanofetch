@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fetchCaBundle } from "../../packages/policies/scripts/ca.ts";
@@ -9,7 +9,7 @@ import { applyRemoteD1Migrations } from "./d1.ts";
 import { ENV_SCHEMA } from "./env-schema.ts";
 import { commandFailureDetail, findRepoRoot, flagBool, flagString, parseArgs, printJson, runCapture, runStreaming, withLocalBinPath } from "./exec.ts";
 import { saveManifest, type DeploymentManifest } from "./manifest.ts";
-import { fetchOrLocateProofRelease } from "./proof.ts";
+import { fetchOrLocateProofRelease, fileDigest } from "./proof.ts";
 import { buildSstEnv, ensureStageSecrets, readStageSecretsMap } from "./secrets.ts";
 import { runVariantSync } from "./variant-sync.ts";
 import { runVerifyDeploy } from "./verify-deploy.ts";
@@ -240,6 +240,14 @@ Options:
     }
   }
 
+  if (tier === "hosted" && !dryRun) {
+    const assets = resolve(rootDir, "packages/service/web/dist/proof");
+    mkdirSync(assets, { recursive: true });
+    for (const name of ["manifest.json", "compact.key", "verify.wasm", "wasm_exec.js"]) {
+      copyFileSync(join(proofRes.dir, name), join(assets, name));
+    }
+  }
+
   // Step 4: Ensure SST secrets
   const secRes = ensureStageSecrets({ cfg: config, stage, tier, authEnv: auth.env, dryRun });
   if (!secRes.ok) {
@@ -395,25 +403,15 @@ Options:
           proofRes.dir,
           "-czf",
           proofTar,
-          "nitro_observation.json",
-          "nitro_observation.vk",
-          "nitro_chain.json",
-          "nitro_chain.vk",
-          "ObservationVerifier.sol",
-          "ChainVerifier.sol",
-          "bb",
-          "noir-execute",
-          "nitro-proof",
-          "profile.json",
-          "SHA256SUMS",
+          "nitro-proof", "manifest.json", "observation.r1cs", "observation.pk", "observation.vk",
         ],
         { env: sstEnv },
       );
       if (!tarProof.ok) throw new Error(`Failed to package proof release.tgz: ${tarProof.stderr}`);
-      const proofTarSha = createHash("sha256").update(readFileSync(proofTar)).digest("hex");
+      const proofTarSha = await fileDigest(proofTar);
       const upProof = runCapture(
         "aws",
-        ["s3", "cp", proofTar, `s3://${artifactBucket}/zk/release.tgz`, "--only-show-errors"],
+        ["s3", "cp", proofTar, `s3://${artifactBucket}/zk/${proofTarSha}.tgz`, "--only-show-errors"],
         { env: sstEnv },
       );
       if (!upProof.ok) throw new Error(`S3 proof release upload failed: ${upProof.stderr}`);
@@ -475,33 +473,9 @@ Options:
       }
 
       // Hash-gated proof release install on EC2
-      const obsVk = config.trust.proofRelease.observationVkSha256;
-      const chainVk = config.trust.proofRelease.chainVkSha256;
-      const maxAgeMs = String(config.aws.proofMaxAgeMs);
       await runSsmShell(
         instanceId,
-        [
-          "set -eu",
-          "install -d -m 755 /opt/nanofetch/proof",
-          "cd /opt/nanofetch/proof",
-          `if [ ! -f .installed-release-sha256 ] || [ "$(cat .installed-release-sha256)" != "${proofTarSha}" ]; then`,
-          `  aws s3 cp "s3://${artifactBucket}/zk/release.tgz" release.tgz --only-show-errors`,
-          `  echo "${proofTarSha}  release.tgz" | sha256sum -c -`,
-          "  tar -xzf release.tgz",
-          "  sha256sum -c SHA256SUMS",
-          '  ./bb --version | grep -Fxq 6.0.0',
-          '  ./noir-execute --version | grep -Fxq "noir-execute version = 1.0.0"',
-          '  warmup=$(mktemp -d); trap \'rm -rf "$warmup"\' EXIT',
-          '  HOME=/opt/nanofetch ./bb write_vk -b nitro_observation.json -t evm -o "$warmup"',
-          '  cmp "$warmup/vk" nitro_observation.vk',
-          '  HOME=/opt/nanofetch ./bb write_vk -b nitro_chain.json -t evm -o "$warmup"',
-          '  cmp "$warmup/vk" nitro_chain.vk',
-          `  printf '%s\\n' "${proofTarSha}" > .installed-release-sha256`,
-          "fi",
-          "mkdir -p /etc/systemd/system/nanofetch-parent.service.d",
-          `printf "[Service]\\nEnvironment=HOME=/opt/nanofetch\\nEnvironment=NANOFETCH_PROOF_DIR=/opt/nanofetch/proof\\nEnvironment=NANOFETCH_PROOF_OBS_VK_SHA256=${obsVk}\\nEnvironment=NANOFETCH_PROOF_CHAIN_VK_SHA256=${chainVk}\\nEnvironment=NANOFETCH_MEASUREMENTS=/opt/nanofetch/measurements.json\\nEnvironment=NANOFETCH_PROOF_MAX_AGE_MS=${maxAgeMs}\\n" > /etc/systemd/system/nanofetch-parent.service.d/proof.conf`,
-          "systemctl daemon-reload && systemctl restart nanofetch-parent",
-        ],
+        [`bash /opt/nanofetch/src/build/install-prover.sh ${artifactBucket} ${proofTarSha} ${config.trust.proofRelease.manifestSha256} ${config.aws.proofMaxAgeMs}`],
         sstEnv,
         600,
       );
@@ -552,8 +526,8 @@ Options:
       trust: {
         caDate: config.trust.ca.date,
         caSha256: config.trust.ca.sha256,
-        observationVkSha256: config.trust.proofRelease.observationVkSha256,
-        chainVkSha256: config.trust.proofRelease.chainVkSha256,
+        vkSha256: config.trust.proofRelease.vkSha256,
+        manifestSha256: config.trust.proofRelease.manifestSha256,
         pcrs: actualPcrs,
       },
     };

@@ -18,22 +18,26 @@
     "ca": {
       "date": "2026-12-03",
       "sha256": "e356a5219f234da64b8589947e3a6f1ed9fc0906358c8d354d804bf3c0ff2f12",
-      "additionalTrustedHashes": []
+      "additionalTrustedHashes": [],
+      "windows": {
+        "e356a5219f234da64b8589947e3a6f1ed9fc0906358c8d354d804bf3c0ff2f12": {
+          "activeFromMs": 1796256000000,
+          "retireAtMs": 0,
+          "distrustFromMs": 0
+        }
+      }
     },
     "measurementsPath": "packages/tee/measurements.json",
     "proofRelease": {
-      "source": "auto",
-      "version": "v2-bb6.0.0-noir1.0.0",
       "url": "",
-      "sha256": "",
       "localDir": "packages/circuits/target/release",
-      "observationVkSha256": "be8ac4436bc617e2181792ce2684989aa48ea341d4b82018d79fa213613200ac",
-      "chainVkSha256": "40591dc7ac0d85384f06ff1afd33b0cd0b2513ded4fe927ee8f2f6d20b4b4e0a"
+      "vkSha256": "",
+      "manifestSha256": ""
     }
   },
   "aws": {
     "region": "us-east-1",
-    "instanceType": "c6i.2xlarge",
+    "instanceType": "c8a.4xlarge",
     "enclaveCpus": 2,
     "enclaveMemoryMib": 512,
     "parentPort": 8080,
@@ -52,7 +56,9 @@
     "compatibilityDate": "2026-12-01"
   },
   "gateway": {
-    "corsOrigins": ["*"],
+    "corsOrigins": [
+      "*"
+    ],
     "allowInlinePolicies": true,
     "demoKey": {
       "enabled": false,

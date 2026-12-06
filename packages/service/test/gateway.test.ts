@@ -7,8 +7,8 @@ import { describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/gateway/index.ts";
 import { createPaymentGate } from "../src/payments/index.ts";
 import { findFeedByName, sha256Hex } from "../src/protocol/index.ts";
-import { BbProofRejected, BbProofs, BbVerifierUnavailable, ZK_EVIDENCE } from "../src/prover/index.ts";
-import { cachedZkFixture, pinnedKeys, testProofs, zkFixture as fixture } from "./bb-fixture.ts";
+import { ProofRejected, Proofs, VerifierUnavailable, ZK_EVIDENCE } from "../src/prover/index.ts";
+import { testProofs, zkFixture as fixture } from "./proof-fixture.ts";
 import type { ProverClient, ProverObserveResult } from "../src/prover/index.ts";
 import { D1R2Store, MemoryStore } from "../src/store/index.ts";
 import type { ServiceStore } from "../src/store/index.ts";
@@ -107,7 +107,7 @@ describe("gateway", () => {
     const { app, observe, store, keyHash } = await setup();
     for (const invalid of [
       {}, { feed, policy: {} }, { feed, challenge: challenge.toUpperCase() }, { feed, caDate: "2026-02-30" },
-      { feed, expectedPolicyHash: "0".repeat(64) }, { feed, expectedCaHash: "no hash" }, { feed, evidenceKind: null }, { feed, evidenceKind: "raw-nitro-v2" }, { feed, knownChainStates: [] },
+      { feed, expectedPolicyHash: "0".repeat(64) }, { feed, expectedCaHash: "no hash" }, { feed, evidenceKind: null }, { feed, evidenceKind: "raw-nitro-v2" }, { feed, unrecognized: [] },
     ]) {
       const response = await app.request("/v1/observe", post(invalid, { Authorization: "Payment malformed" }));
       expect(response.status).toBe(400);
@@ -129,22 +129,18 @@ describe("gateway", () => {
     const good = await app.request("/v1/verify", post({ feed, evidence: fixture, expectedChallenge: challenge }));
     expect(good.status).toBe(200);
     expect(await good.json()).toMatchObject({
-      ok: true, decoded: { header: { challenge } }, checks: expect.arrayContaining([{ name: "barretenberg_proof", ok: true, detail: expect.any(String) }]),
+      ok: true, decoded: { header: { challenge } }, checks: expect.arrayContaining([{ name: "nitro_proof", ok: true, detail: expect.any(String) }]),
     });
     const wrong = await app.request("/v1/verify", post({ feed, evidence: fixture, expectedChallenge: "0".repeat(64) }));
     expect(wrong.status).toBe(400);
-    const raw = await app.request("/v1/verify", post({ feed, evidence: fixture.rawEvidence, expectedChallenge: challenge }));
+    const raw = await app.request("/v1/verify", post({ feed, evidence: {evidenceKind:"raw-nitro-v2"}, expectedChallenge: challenge }));
     expect(raw.status).toBe(400);
   });
 
-  it("returns the catalog, health, cache and discovery documents", async () => {
+  it("returns the catalog, health and discovery documents", async () => {
     const { app, store } = await setup();
-    await store.upsertCacheEntry({
-      profileId: testProofs().cacheNamespace, cacheKey: "entry", r2Key: "cache/value", validUntilMs: Date.now() + 60_000,
-      meta: { private: true },
-    });
-    const [health, policies, cache, spec, llms] = await Promise.all(
-      ["/v1/health", "/v1/policies", "/v1/cache", "/openapi.json", "/llms.txt"].map(async (url) => {
+    const [health, policies, spec, llms] = await Promise.all(
+      ["/v1/health", "/v1/policies", "/openapi.json", "/llms.txt"].map(async (url) => {
         const response = await app.request(url);
         expect(response.status).toBe(200);
         return url === "/llms.txt" ? response.text() : response.json();
@@ -152,12 +148,10 @@ describe("gateway", () => {
     );
     expect(health).toMatchObject({
       ok: true, storage: { kind: "memory", d1Ready: true, r2Ready: true },
-      prover: { reachable: true, version: 2 }, cacheAdapter: { name: "barretenberg", activeEntries: 1 },
+      prover: { reachable: true, version: 2 },
       measurements: { PCR0: expect.stringMatching(/^[0-9a-f]+$/) }, contracts: { chainId: 84532 },
     });
-    expect(policies).toMatchObject({ count: 18, pricing: { "zk-nitro-v2": "0.01" } });
-    expect(cache).toMatchObject({ activeEntries: 1, entries: [{ cacheKey: "entry", profileId: testProofs().cacheNamespace }] });
-    expect(cache.entries[0]).not.toHaveProperty("r2Key");
+    expect(policies).toMatchObject({ count: 18, pricing: { "zk-nitro-v3": "0.01" } });
     expect(spec).toMatchObject({
       openapi: "3.1.0",
       paths: { "/v1/observe": { post: {
@@ -180,22 +174,20 @@ describe("gateway", () => {
       const env = {
         SERVICE_DB: d1, EVIDENCE_BUCKET: bucket, DEMO_API_KEY: apiKey,
         NANOFETCH_PROVER_URL: "https://test-prover.example", ProverToken: "test-prover-token",
-        NANOFETCH_BB_VERIFIER_URL: "https://test-verifier.example",
-        NANOFETCH_BB_VERIFIER_TOKEN: "test-verifier-token",
-        NANOFETCH_BB_OBSERVATION_VK_SHA256: pinnedKeys.observationVkSha256,
-        NANOFETCH_BB_CHAIN_VK_SHA256: pinnedKeys.chainVkSha256,
+        NANOFETCH_VERIFIER_URL: "https://test-verifier.example",
+        NANOFETCH_VERIFIER_TOKEN: "test-verifier-token",
       };
-      const requests: { knownChainStates?: string[] }[] = [];
+      const requests: unknown[] = [];
       const fetchProver = vi.fn<typeof fetch>(async (input, init) => {
         const wire = JSON.parse(String(init?.body));
         if (String(input) === "https://test-verifier.example/verify") {
           expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer test-verifier-token");
           expect(wire.evidence).toEqual(fixture);
-          return Response.json({ verified: true, observedAtMs: fixture.observedAtMs });
+          return Response.json({ verified: true, observedAtMs: 1796434290163 });
         }
         expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer test-prover-token");
         requests.push(wire);
-        return Response.json(wire.knownChainStates ? cachedZkFixture() : fixture);
+        return Response.json(fixture);
       });
       vi.useFakeTimers();
       vi.setSystemTime(1796434290500);
@@ -222,10 +214,7 @@ describe("gateway", () => {
       }
       expect(fetchProver.mock.calls.filter(([input]) => String(input) === "https://test-verifier.example/verify")).toHaveLength(2);
       expect(requests).toHaveLength(2);
-      expect(requests[0]?.knownChainStates).toBeUndefined();
-      expect(requests[1]?.knownChainStates).toContain(fixture.leafBindingHash);
-      expect(db.prepare("SELECT COUNT(*) AS count FROM prover_cache").get()?.["count"]).toBe(4);
-      expect(objects.size).toBe(6);
+      expect(objects.size).toBe(2);
       expect(db.prepare("SELECT quota_used FROM api_keys").get()?.["quota_used"]).toBe(2);
     } finally {
       vi.useRealTimers();
@@ -234,21 +223,21 @@ describe("gateway", () => {
     }
   });
 
-  it("round-trips a proof over 1 MiB through the D1 and R2 archive", async () => {
+  it("round-trips a proof through the D1 and R2 archive", async () => {
     const db = new DatabaseSync(":memory:");
     try {
       db.exec(readFileSync(new URL("../migrations/0001_init.sql", import.meta.url), "utf8"));
       const { d1, bucket, objects } = archiveBindings(db);
       const store = new D1R2Store(d1, bucket);
-      const opaqueEnvelope = { ...fixture, observationProof: "cHBw".repeat(280_000) };
+      const opaqueEnvelope = fixture;
       const { app } = await setup(
         { ok: true, envelope: opaqueEnvelope, durationMs: 3 },
         store,
       );
-      const response = await app.request("/v1/observe", post({ feed, challenge, evidenceKind: "zk" }));
+      const response = await app.request("/v1/observe", post({ feed, challenge, evidenceKind: ZK_EVIDENCE }));
       expect(response.status).toBe(200);
       const accepted: ObserveGatewayResponse = await response.json();
-      const archivedBytes = objects.get(`observations/${accepted.observationId}.json`);
+      const archivedBytes = objects.get(`observations/zk-nitro-v3/${accepted.observationId}.json`);
       expect(JSON.parse(new TextDecoder().decode(archivedBytes))).toEqual({ schemaVersion: 1, evidence: opaqueEnvelope });
       const archived = await app.request(`/v1/archive/${accepted.observationId}`);
       expect(archived.status).toBe(200);
@@ -316,7 +305,7 @@ describe("gateway", () => {
 
   it("authenticates Nitro evidence before quota deduction and rolls back atomically on DB error", async () => {
     // 1. Forged Nitro attestation is rejected before charging API key quota.
-    const forged = { ...fixture, rawEvidence: { ...fixture.rawEvidence, attestationDoc: "YWJj" } };
+    const forged = { ...fixture, publicPayload:"YWJj" };
     const s1 = await setup({ ok: true, envelope: forged, durationMs: 1 });
     const res1 = await s1.app.request("/v1/observe", post({ feed, challenge }));
     expect(res1.status).toBe(502);
@@ -325,13 +314,12 @@ describe("gateway", () => {
     expect(await s1.store.listObservations()).toHaveLength(0);
 
     const s2 = await setup(undefined, new MemoryStore(), {
-      proofs: new BbProofs(pinnedKeys, async () => { throw new BbProofRejected("Invalid ZK proof."); }),
+      proofs: new Proofs( async () => { throw new ProofRejected("Invalid ZK proof."); }),
     });
     const res2 = await s2.app.request("/v1/observe", post({ feed, challenge }));
     expect(res2.status).toBe(502);
     expect(await res2.json()).toMatchObject({ stage: "proof", code: "invalid_evidence", charged: false });
     expect((await s2.store.getApiKeyByHash(s2.keyHash))?.quotaUsed).toBe(0);
-    expect(await s2.store.listCacheEntries()).toEqual([]);
 
     // 3. Stale historical fixture is rejected when live clock is outside freshness window.
     const sStale = await setup(undefined, new MemoryStore(), { nowMs: () => 1796434290163 + 420_000 });
@@ -453,21 +441,20 @@ describe("gateway", () => {
       expectedCaHash: customBody.header.caBundleHash, expectedChallenge: challenge,
     }, {}))).json();
     expect(caCheck.ok).toBe(false);
-    expect(caCheck.error).toMatch(/CA digest is not trusted/);
+    expect(caCheck.error).toMatch(/Untrusted HTTPS CA/);
 
     const verified = await (await app.request("/v1/verify", post({
       policy: detail.policy, evidence: fixture, expectedChallenge: challenge,
     }, {}))).json();
     expect(verified.ok).toBe(true);
     expect(verified.checks).toEqual(expect.arrayContaining([
-      expect.objectContaining({ name: "barretenberg_proof", ok: true }),
+      expect.objectContaining({ name: "nitro_proof", ok: true }),
     ]));
   });
 
   it("reports verifier outages as unhealthy in /v1/health and HTTP 503 in /v1/verify and /v1/observe", async () => {
-    const downProofs = new BbProofs(
-      pinnedKeys,
-      async () => { throw new BbVerifierUnavailable("The native proof verifier is unavailable."); },
+    const downProofs = new Proofs(
+      async () => { throw new VerifierUnavailable("The native proof verifier is unavailable."); },
       async () => ({ ok: false, error: "The native proof verifier is unavailable." }),
     );
     const { app, store, keyHash } = await setup(undefined, new MemoryStore(), { proofs: downProofs });

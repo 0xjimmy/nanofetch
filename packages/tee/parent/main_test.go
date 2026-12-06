@@ -1,52 +1,14 @@
 package main
 
 import (
-	"crypto/sha256"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 )
 
-func TestValidateProofArtifacts(t *testing.T) {
-	dir := t.TempDir()
-	meas := filepath.Join(dir, "measurements.json")
-	pin := fmt.Sprintf("%x", sha256.Sum256([]byte("x")))
-	if err := validateProofArtifacts(dir, meas, pin, pin); err == nil {
-		t.Fatal("accepted empty proof directory")
-	}
-	for _, name := range []string{
-		"nitro-proof",
-		"bb",
-		"noir-execute",
-		"nitro_observation.json",
-		"nitro_observation.vk",
-		"nitro_chain.json",
-		"nitro_chain.vk",
-	} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := validateProofArtifacts(dir, meas, pin, pin); err == nil {
-		t.Fatal("accepted missing measurements file")
-	}
-	if err := os.WriteFile(meas, []byte("{}"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := validateProofArtifacts(dir, meas, pin, pin); err != nil {
-		t.Fatalf("valid artifacts rejected: %v", err)
-	}
-	if err := validateProofArtifacts(dir, meas, strings.Repeat("0", 64), pin); err == nil {
-		t.Fatal("accepted a verifier key that differs from its pin")
-	}
-}
-
 func TestObserveRequiresAProofRelease(t *testing.T) {
-	for _, body := range []string{`{}`, `{"evidenceKind":"zk"}`, `{"evidenceKind":"zk-nitro-v2"}`} {
+	for _, body := range []string{`{}`, `{"evidenceKind":"zk-nitro-v3"}`} {
 		req := httptest.NewRequest(http.MethodPost, "/observe", strings.NewReader(body))
 		rec := httptest.NewRecorder()
 		(&parentServer{}).handleObserve(rec, req)
@@ -69,10 +31,10 @@ func TestObserveZKRequestValidation(t *testing.T) {
 		body string
 		want int
 	}{
-		{"missing_challenge", `{"feed":"hyperliquid-perp-btc-mark","evidenceKind":"zk"}`, http.StatusBadRequest},
-		{"zero_challenge", `{"feed":"hyperliquid-perp-btc-mark","evidenceKind":"zk","challenge":"` + zeroChal + `"}`, http.StatusBadRequest},
-		{"bad_known_state", `{"feed":"hyperliquid-perp-btc-mark","evidenceKind":"zk","challenge":"` + validChal + `","knownChainStates":["not-hex"]}`, http.StatusBadRequest},
-		{"both_ca_date_and_pem", `{"feed":"hyperliquid-perp-btc-mark","evidenceKind":"zk-nitro-v2","challenge":"` + validChal + `","caDate":"2026-12-03","caPem":"pem"}`, http.StatusBadRequest},
+		{"missing_challenge", `{"feed":"hyperliquid-perp-btc-mark","evidenceKind":"zk-nitro-v3"}`, http.StatusBadRequest},
+		{"zero_challenge", `{"feed":"hyperliquid-perp-btc-mark","evidenceKind":"zk-nitro-v3","challenge":"` + zeroChal + `"}`, http.StatusBadRequest},
+		{"unknown_field", `{"feed":"hyperliquid-perp-btc-mark","evidenceKind":"zk-nitro-v3","challenge":"` + validChal + `","unknownField":["not-hex"]}`, http.StatusBadRequest},
+		{"both_ca_date_and_pem", `{"feed":"hyperliquid-perp-btc-mark","evidenceKind":"zk-nitro-v3","challenge":"` + validChal + `","caDate":"2026-12-03","caPem":"pem"}`, http.StatusBadRequest},
 		{"both_feed_and_policy", `{"feed":"a","policy":{},"challenge":"` + validChal + `"}`, http.StatusBadRequest},
 		{"bad_feed_name", `{"feed":"../../binance-spot-btcusdt-last","challenge":"` + validChal + `"}`, http.StatusBadRequest},
 		{"unknown_evidence_kind", `{"feed":"hyperliquid-perp-btc-mark","evidenceKind":"unknown"}`, http.StatusBadRequest},

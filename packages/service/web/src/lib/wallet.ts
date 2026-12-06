@@ -12,8 +12,7 @@ import type { SavedPaymentAttempt } from "./storage.ts";
 export type { SavedPaymentAttempt } from "./storage.ts";
 
 export const DEFAULT_VERIFIER_SELECTORS = [
-  toFunctionSelector("verifyObservation(bytes,bytes)"),
-  toFunctionSelector("submitObservation(bytes,bytes)"),
+  toFunctionSelector("consume(bytes,uint64,uint64,bytes)"),
 ] as const;
 
 declare global {

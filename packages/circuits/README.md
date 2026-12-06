@@ -1,54 +1,26 @@
-# Build and check Nitro observation proofs
+# Prove and verify an observation
 
-The EC2 parent uses Barretenberg to prove Nitro observations outside the measured enclave. The native verifier checks the proofs and the original Nitro attestation. [Proof format and limits](../../docs/nitro-proof.md)
+The Go circuit checks the Nitro document, certificate chain, enclave payload and public statement. The witness builder reads raw Nitro evidence. The verifier reads a proof envelope, independent pins and an expected challenge. [Wire format](../../docs/nitro-proof.md)
 
-## Prepare a proof release
-
-Use x86-64 Linux with Go 1.26 or later, Noir 1.0.0 (`nargo` and `noir-execute`), and Barretenberg 6.0.0 (`bb`). The script also uses Git, jq, and GNU coreutils. Barretenberg can download the BN254 reference string when its local cache is empty.
-
-From the repository root, run either:
+Run these commands in this directory.
 
 ```sh
-# Fetch a pinned prebuilt proof release (when trust.proofRelease.url is configured), or
-pnpm nf proof fetch
-
-# Build natively on x86-64 Linux (requires nargo 1.0.0, bb 6.0.0, noir-execute 1.0.0), or
-packages/circuits/prepare.sh
-
-# Build cross-platform (including macOS / ARM64) inside Docker (linux/amd64):
-pnpm nf proof build --docker
+go test ./...
+go test -v -tags qualification -timeout 115m ./proof
+go run ./cmd/nitro-proof compile observation.r1cs
 ```
 
-For standalone container verification outside AWS Lambda, build [`Dockerfile.verifier`](Dockerfile.verifier). See [Self-Hosting Guide](../../docs/self-hosting.md) and [Operations Runbooks](../../docs/operations.md) for VK rotation and release publishing via `.github/workflows/release-proofs.yml`.
-
-The script checks the tool versions and Noir dependency commits. It tests and compiles both circuits. It writes the ACIR files, verification keys, Solidity verifier sources, tool binaries, profile, and `SHA256SUMS` to `packages/circuits/target/release`. Pass an absolute path to write to a different new directory. Do not commit the generated files.
-
-Distribute the release through a trusted channel. Give the consumer the two SHA-256 verification key pins and the approved enclave measurements through that channel. Do not get the pins from the proof response. The enclave measurements are not part of the proof release.
-
-## Prove the saved Nitro fixture
-
-From `packages/circuits`, run:
+The qualification test compiles the relation, creates disposable parameters, proves the saved hardware observations and checks each proof. The resident worker loads the reviewed R1CS and proving key from an authenticated release. It listens on a private Unix socket. The release manifest pins the Go toolchain, the circuit, the setup transcript, the keys and the consumer artifacts.
 
 ```sh
-nargo test --workspace
-go test -race ./...
-go test -tags barretenberg -v -count=1 ./cmd/nitro-proof
+nitro-proof export observation.vk "$VK_SHA256" exported
+nitro-proof verify --vk observation.vk --vk-sha256 "$VK_SHA256" \
+  --policy "$POLICY" --ca-hash "$CA_SHA256" --measurements "$MEASUREMENTS" \
+  --challenge "$CHALLENGE" --historical < observation.json
 ```
 
-The tagged test uses the prepared release to prove the [saved AWS Nitro observation](../tee/verify/testdata/nitro-v2.json) and all four certificate links. It checks full and cached-chain verification, ABI output, and rejection of changed proofs, public inputs, and witness data. To use a different release, set `NANOFETCH_PROOF_RELEASE` to its absolute path.
+The export command writes the Solidity verifier and the compact key for the Rust and browser consumers. The price consumers accept a policy with one unsigned 128-bit output. An authorized caller issues a challenge. A successful update consumes it and records the latest effective timestamp.
 
-## Check a disposable AWS stage
+The production release requires independent participants in a circuit-specific setup. The repository has no production manifest or VK pin. The local transcript test uses a small circuit to test the consumer encoding and pairing checks.
 
-Set up the AWS CLI and SST as described in the [TEE guide](../tee/README.md#run-the-checks). From the repository root, run:
-
-```sh
-pnpm --dir packages/tee nitro test-zk
-```
-
-The test starts a new `c6i.2xlarge` by default. It restarts the enclave, compares its measurements with the approved release, and installs the proof release. It verifies a cold proof with four certificate links, then verifies a fresh observation with the saved links and inline CA bytes. It removes the stage, checks the teardown, and verifies both ZK responses in historical mode.
-
-Both `nitro up` and `nitro test-zk` use a six-minute live age limit by default. Set `NANOFETCH_PROOF_MAX_AGE_MS` to a positive integer to change the parent limit. The prover still has a five-minute deadline, and the consumer can enforce a lower maximum age.
-
-The command prints the run directory under `.tmp/aws-e2e/`. Keep the `zk` directory to replay the saved proof and cache with `packages/tee/scripts/verify-zk.sh <absolute-zk-dir> historical` or `historical-cached`. Replay uses local evidence, tools, and key pins. It does not contact the Nitro parent or AWS.
-
-To start a persistent proof parent, set `NANOFETCH_PROOF_RELEASE` to the absolute release path and run `pnpm --dir packages/tee nitro up <fresh-stage>`. Use `nitro destroy <stage>` with the same package command to remove that stage.
+Run `nitro-proof finalize TRANSCRIPT_DIR RECORD_SHA256 NEW_DIRECTORY` to verify a ceremony. The input directory contains `observation.r1cs`, `ceremony.json` and the public contribution files. The JSON record contains `circuitSha256`, two distinct 32-byte hex beacons (`phase1Beacon` and `phase2Beacon`), and ordered `phase1` and `phase2` arrays. Each entry names a local file and its SHA-256 digest with the keys `file` and `sha256`. Review the inputs, the identities of independent contributors and the publication time of each beacon before pinning the record. The command derives parameters only after verifying the contributions against the circuit.

@@ -16,7 +16,7 @@ export default $config({
 
     const mppSecretKey = new sst.Secret("MppSecretKey");
     const proverToken = new sst.Secret("ProverToken", "unset");
-    const bbVerifierToken = new sst.Secret("BbVerifierToken");
+    const verifierToken = new sst.Secret("VerifierToken");
     const demoApiKey = new sst.Secret("DemoApiKey", "unset");
     const fleetUrl = process.env["NANOFETCH_FLEET_CONTROL_URL"]?.trim() ?? "";
     const fleetToken = fleetUrl ? new sst.Secret("FleetControlToken") : undefined;
@@ -35,7 +35,7 @@ export default $config({
           external: ["@modelcontextprotocol/sdk/types.js"],
         },
       },
-      link: [db, evidenceBucket, mppSecretKey, proverToken, bbVerifierToken, demoApiKey,
+      link: [db, evidenceBucket, mppSecretKey, proverToken, verifierToken, demoApiKey,
         ...(fleetToken ? [fleetToken] : []), ...(accessSecret ? [accessSecret] : [])],
       migrations: [{ tag: "nitro-fleet-v1", newSqliteClasses: ["NitroFleet"] }],
       transform: {
@@ -50,9 +50,9 @@ export default $config({
         NANOFETCH_PROVER_ACCESS_CLIENT_ID: accessId,
         NANOFETCH_FLEET_CONTROL_URL: fleetUrl,
         NANOFETCH_FLEET_IDLE_SECONDS: process.env["NANOFETCH_FLEET_IDLE_SECONDS"] ?? "300",
-        NANOFETCH_BB_VERIFIER_URL: process.env["NANOFETCH_BB_VERIFIER_URL"] ?? "",
-        NANOFETCH_BB_OBSERVATION_VK_SHA256: process.env["NANOFETCH_BB_OBSERVATION_VK_SHA256"] ?? "",
-        NANOFETCH_BB_CHAIN_VK_SHA256: process.env["NANOFETCH_BB_CHAIN_VK_SHA256"] ?? "",
+        NANOFETCH_VERIFIER_URL: process.env["NANOFETCH_VERIFIER_URL"] ?? "",
+        NANOFETCH_VK_SHA256: process.env["NANOFETCH_VK_SHA256"] ?? "",
+        NANOFETCH_MANIFEST_SHA256: process.env["NANOFETCH_MANIFEST_SHA256"] ?? "",
         MPP_RECIPIENT: process.env["MPP_RECIPIENT"] ?? "",
         MPP_REALM: process.env["MPP_REALM"] ?? "",
         X402_FACILITATOR_URL: process.env["X402_FACILITATOR_URL"] ?? "https://x402.org/facilitator",

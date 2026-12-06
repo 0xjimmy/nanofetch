@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { createApp } from "../../src/gateway/index.ts";
 import { createPaymentGate } from "../../src/payments/index.ts";
 import { sha256Hex } from "../../src/protocol/index.ts";
-import { testProofs, zkFixture as fixture } from "../../test/bb-fixture.ts";
+import { testProofs, zkFixture as fixture } from "../../test/proof-fixture.ts";
 import { MemoryStore } from "../../src/store/index.ts";
 import type { ProverObserveResult } from "../../src/prover/index.ts";
 import * as api from "../src/lib/api.ts";
@@ -32,7 +32,7 @@ async function setup() {
     store, runtime: "node-dev", proofs: testProofs(), nowMs: () => 1796434290500,
     prover: {
       configured: true, observe,
-      async health() { return { ok: true, supportedEvidenceKinds: ["zk-nitro-v2"] }; },
+      async health() { return { ok: true, supportedEvidenceKinds: ["zk-nitro-v3"] }; },
     },
     paymentGate: createPaymentGate({
       realm: "nanofetch.example", recipient: "0x0000000000000000000000000000000000000002",
@@ -55,7 +55,6 @@ it("reads discovery and unpaid payment terms without calling the prover", async 
   const { observe, settle } = await setup();
   expect((await api.getHealth(gateway)).prover.reachable).toBe(true);
   expect(await api.getPolicies(gateway)).toHaveLength(18);
-  expect(await api.getCache(gateway)).toEqual([]);
   expect((await api.getOpenApi(gateway)).openapi).toBe("3.1.0");
   expect(await api.getLlmsTxt(gateway)).toMatch(/NanoFetch/);
 
@@ -90,10 +89,10 @@ it("tracks the API key quota, reads the job, and verifies the archived payload",
   expect(api.createChallenge()).not.toBe(api.createChallenge());
 
   const saved = await api.getArchiveDetail(gateway, live.body.observationId);
-  const canonicalPayload = saved.evidence.rawEvidence?.canonicalPayload;
-  if (!canonicalPayload) throw new Error("Missing canonical payload.");
+  const canonicalPayload = saved.evidence.publicPayload;
+  if (typeof canonicalPayload!=="string") throw new Error("Missing canonical payload.");
   expect(archivedCommitments(canonicalPayload)).toEqual({
-    observationDigest: live.body.commitments.observationDigest, challenge: body.challenge,
+    challenge: body.challenge,
   });
   expect(archivedStartedAtMs(canonicalPayload)).toBe(1796434289838);
   const checked = await api.postVerify(gateway, { feed: body.feed, evidence: saved.evidence, expectedChallenge: body.challenge });

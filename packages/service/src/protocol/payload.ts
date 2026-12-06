@@ -136,9 +136,3 @@ export async function decodeCanonicalPayload(
     observationDigest: await sha256Hex("nanofetch:observe:v2", raw),
   };
 }
-
-export function extractCanonicalPayloadB64(envelope: ProverObserveEnvelope): string | null {
-  if (typeof envelope.canonicalPayload === "string" && envelope.canonicalPayload) return envelope.canonicalPayload;
-  const nested = envelope.rawEvidence?.canonicalPayload;
-  return typeof nested === "string" && nested ? nested : null;
-}

@@ -11,12 +11,19 @@ export const VARIANT_CONFIG = {
     themeColor: "#ffffff",
   },
   defaultFeed: "hyperliquid-perp-btc-mark",
+  caWindows: {
+  "e356a5219f234da64b8589947e3a6f1ed9fc0906358c8d354d804bf3c0ff2f12": {
+    "activeFromMs": 1796256000000,
+    "retireAtMs": 0,
+    "distrustFromMs": 0
+  }
+} as Record<string,{activeFromMs:number;retireAtMs:number;distrustFromMs:number}>,
   trustedCaHashes: [
       "e356a5219f234da64b8589947e3a6f1ed9fc0906358c8d354d804bf3c0ff2f12"
   ] as readonly string[],
   proofRelease: {
-    observationVkSha256: "be8ac4436bc617e2181792ce2684989aa48ea341d4b82018d79fa213613200ac",
-    chainVkSha256: "40591dc7ac0d85384f06ff1afd33b0cd0b2513ded4fe927ee8f2f6d20b4b4e0a",
+    vkSha256: "",
+    manifestSha256: "",
   },
   defaults: {
     allowInlinePolicies: true,

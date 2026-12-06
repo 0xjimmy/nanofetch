@@ -1,10 +1,10 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-import type { OutputField, ProverObserveEnvelope } from "../src/types.ts";
+import type { OutputField } from "../src/types.ts";
 import {
   AWS_NITRO_ROOT_PEM, canonicalJson, checkLiveFreshness, checkObservationTime, computeFeedId,
-  decodeCanonicalPayload, extractCanonicalPayloadB64, findFeedByName, findFeedByPolicyHash,
+  decodeCanonicalPayload, findFeedByName, findFeedByPolicyHash,
   formatScaledDecimal, getMeasurements, getPolicyCatalog, parseStrictJson, resolveRequestAndHash,
   validateAndHashPolicy, verifyNitroAttestationDoc,
 } from "../src/protocol/index.ts";
@@ -154,14 +154,13 @@ function buildPayload(body: number[], flag = 1) {
 
 describe("canonical payload", () => {
   it("decodes the real archived AWS Nitro v2 observation and matches the Go digest", async () => {
-    const envelope: ProverObserveEnvelope = JSON.parse(readFileSync(
+    const envelope: {canonicalPayload:string;attestationDoc:string} = JSON.parse(readFileSync(
       new URL("../../tee/verify/testdata/nitro-v2.json", import.meta.url), "utf8",
     ));
     const feed = await findFeedByName("hyperliquid-perp-btc-mark");
-    const b64 = extractCanonicalPayloadB64(envelope);
+    const b64 = envelope.canonicalPayload;
     if (!feed || !b64) throw new Error("Missing Nitro fixture or policy");
-    expect(extractCanonicalPayloadB64({ evidenceKind: "zk", rawEvidence: envelope })).toBe(b64);
-    expect(extractCanonicalPayloadB64({ evidenceKind: "unrecognized" })).toBeNull();
+
 
     const decoded = await decodeCanonicalPayload(b64, feed.output);
     expect(decoded.header).toEqual({
@@ -224,11 +223,11 @@ describe("canonical payload", () => {
 
 describe("nitro attestation verification", () => {
   it("verifies the real archived Nitro COSE_Sign1 document, chain, PCRs, and timing", async () => {
-    const envelope: ProverObserveEnvelope = JSON.parse(readFileSync(
+    const envelope: {canonicalPayload:string;attestationDoc:string} = JSON.parse(readFileSync(
       new URL("../../tee/verify/testdata/nitro-v2.json", import.meta.url), "utf8",
     ));
     const feed = await findFeedByName("hyperliquid-perp-btc-mark");
-    const b64 = extractCanonicalPayloadB64(envelope);
+    const b64 = envelope.canonicalPayload;
     if (!feed || !b64 || !envelope.attestationDoc) throw new Error("Missing Nitro fixture");
     const decoded = await decodeCanonicalPayload(b64, feed.output);
     const expectedPcrs = [

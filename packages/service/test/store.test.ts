@@ -4,8 +4,11 @@ import type { D1Database, R2Bucket } from "@cloudflare/workers-types";
 import { describe, expect, it } from "vitest";
 
 import { D1R2Store, MemoryStore } from "../src/store/index.ts";
-import type { CacheBlob, ServiceStore } from "../src/store/index.ts";
-import type { ApiKeyRecord, CacheEntryMeta, JobRecord, ObservationDetail, PurchaseRecord } from "../src/types.ts";
+import type { ServiceStore } from "../src/store/index.ts";
+import type { ApiKeyRecord, JobRecord, ObservationDetail, PurchaseRecord } from "../src/types.ts";
+
+import { zkFixture } from "./proof-fixture.ts";
+import { PROFILE_ID, ZK_EVIDENCE } from "../src/protocol/statement.ts";
 
 const migration = readFileSync(new URL("../migrations/0001_init.sql", import.meta.url), "utf8");
 
@@ -54,7 +57,7 @@ function mockR2() {
   const objects = new Map<string, Uint8Array<ArrayBuffer>>();
   const loads: string[] = [];
   const r2 = {
-    async put(key: string, blob: CacheBlob) {
+    async put(key: string, blob: string | ArrayBuffer | Uint8Array) {
       const bytes = typeof blob === "string" ? new TextEncoder().encode(blob) : new Uint8Array(blob).slice();
       objects.set(key, bytes);
     },
@@ -86,12 +89,9 @@ const purchase: PurchaseRecord = {
 };
 const observation: ObservationDetail = {
   observationId: "obs-1", feedName: "example-price", feedId: "feed", policyHash: "policy", requestHash: "request",
-  caBundleHash: "ca", observedAtMs: 3, sourceTimestampMs: null, evidenceKind: "zk", profileId: "post-quantum",
-  protocolVersion: 2, decoded: { price: "12" }, receipt: null, createdAtMs: 4, r2Key: "observations/obs-1.json",
-  evidence: { evidenceKind: "zk", providerExtra: { proof: "0".repeat(1024 * 1024 + 17) } },
-};
-const cache: CacheEntryMeta = {
-  profileId: "first", cacheKey: "proof", validUntilMs: 100, r2Key: "proofs/cache", meta: { circuit: "test" },
+  caBundleHash: "ca", observedAtMs: 3, sourceTimestampMs: null, evidenceKind: ZK_EVIDENCE, profileId: PROFILE_ID,
+  protocolVersion: 2, decoded: { price: "12" }, receipt: null, createdAtMs: 4, r2Key: "observations/zk-nitro-v3/obs-1.json",
+  evidence: zkFixture,
 };
 
 function exerciseStore(makeStore: () => { store: ServiceStore; close?: () => void }) {
@@ -136,7 +136,7 @@ function exerciseStore(makeStore: () => { store: ServiceStore; close?: () => voi
     }
   });
 
-  it("lists metadata in time order and reads opaque evidence larger than one MiB", async () => {
+  it("lists metadata in time order and reads the full public envelope", async () => {
     const { store, close } = makeStore();
     try {
       await store.saveObservation(observation);
@@ -146,33 +146,18 @@ function exerciseStore(makeStore: () => { store: ServiceStore; close?: () => voi
       });
       expect(await store.getObservation(observation.observationId)).toEqual(observation);
       expect(await store.getObservation("missing")).toBeNull();
-      const summaries = await store.listObservations({ feedName: observation.feedName ?? "", limit: 1, offset: 1 });
+      const summaries = await store.listObservations({ feedName: observation.feedName ?? "", limit: 1, offset: 0 });
       expect(summaries.map((summary) => summary.observationId)).toEqual(["obs-1"]);
       expect(summaries[0]).not.toHaveProperty("r2Key");
       expect(summaries[0]).not.toHaveProperty("evidence");
-      expect((await store.listObservations({ evidenceKind: "raw-nitro-v2" })).map((value) => value.observationId)).toEqual(["obs-2"]);
+      expect((await store.listObservations({ evidenceKind: "raw-nitro-v2" })).map((value) => value.observationId)).toEqual([]);
+      expect(await store.getObservation("obs-2")).toBeNull();
     } finally {
       close?.();
     }
   });
 
-  it("filters and prunes cache entries at their TTL without removing shared live blobs", async () => {
-    const { store, close } = makeStore();
-    try {
-      const shared = { ...cache, profileId: "second", validUntilMs: 120 };
-      await store.upsertCacheEntry(cache, Uint8Array.of(4, 5));
-      await store.upsertCacheEntry(shared);
-      expect(await store.listCacheEntries("first", 99)).toEqual([cache]);
-      expect(await store.listCacheEntries(undefined, 100)).toEqual([shared]);
-      expect(await store.pruneExpiredCache(100)).toBe(1);
-      expect(await store.getCacheBlob(cache.r2Key)).toEqual(Uint8Array.of(4, 5));
-      expect(await store.pruneExpiredCache(120)).toBe(1);
-      expect(await store.getCacheBlob(cache.r2Key)).toBeNull();
-      expect(await store.pruneExpiredCache(120)).toBe(0);
-    } finally {
-      close?.();
-    }
-  });
+
 
   it("commits API key observations + quota atomically and filters settled archive pages before LIMIT", async () => {
     const { store, close } = makeStore();
@@ -265,7 +250,7 @@ describe("D1R2Store", () => {
       expect(calls.at(-1)?.bindings).toEqual([where, null, 0, 1, 0]);
       expect(calls.every(({ query }) => !query.includes(where) && !query.includes(key.keyHash))).toBe(true);
       expect(calls.every(({ bindings }) => bindings.every((value) => typeof value !== "string" || value.length < 1024))).toBe(true);
-      expect(objects.get(observation.r2Key)?.byteLength).toBeGreaterThan(1024 * 1024);
+      expect(objects.get(observation.r2Key)?.byteLength).toBeGreaterThan(512);
       expect(await store.getObservation(observation.observationId)).toEqual(observation);
       expect(loads).toEqual([observation.r2Key]);
     } finally {
@@ -288,7 +273,7 @@ describe("D1R2Store", () => {
       await expect(store.completeApiKeyObservation(key.keyHash, {
         ...observation, observationId: "obs-cleanup", receipt: { protocol: "api-key", status: "quota_used" },
       })).rejects.toThrow("D1 batch rejected");
-      expect(r2Mock.objects.has("observations/obs-cleanup.json")).toBe(false);
+      expect(r2Mock.objects.has("observations/zk-nitro-v3/obs-cleanup.json")).toBe(false);
     } finally {
       sqlite.close();
     }

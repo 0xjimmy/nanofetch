@@ -1,7 +1,6 @@
 package proof
 
 import (
-	"bytes"
 	"github.com/0xjimmy/nanofetch/packages/circuits/statement"
 	"github.com/0xjimmy/nanofetch/packages/circuits/witness"
 	"github.com/0xjimmy/nanofetch/packages/tee/protocol"
@@ -26,10 +25,6 @@ func Prove(system *cs.R1CS, key *g16.ProvingKey, raw protocol.ObserveSuccess) (*
 	if err != nil {
 		return nil, err
 	}
-	var encoded bytes.Buffer
-	if _, err = p.WriteTo(&encoded); err != nil {
-		return nil, err
-	}
-	e.Proof = encoded.Bytes()
+	e.Proof = p.MarshalSolidity()
 	return e, nil
 }

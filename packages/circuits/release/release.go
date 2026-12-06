@@ -37,10 +37,10 @@ func ReadManifest(dir, pin string) (Manifest, error) {
 	if _, err = protocol.DecodeObject(b, &m); err != nil {
 		return m, err
 	}
-	if m.Profile != statement.Profile || m.Encoding != "gnark-bn254-compressed" || m.Gnark != "v0.16.5" || m.Crypto != "v0.22.1-0.20261109214502-1b28c4e97311" || m.Go == "" || len(m.PublicInputs) != 2 || m.PublicInputs[0] != "statementHashHi" || m.PublicInputs[1] != "statementHashLo" || m.Commitments != 1 {
+	if m.Profile != statement.Profile || m.Encoding != "bn254-affine-be-384" || m.Gnark != "v0.16.5" || m.Crypto != "v0.22.1-0.20261109214502-1b28c4e97311" || m.Go == "" || len(m.PublicInputs) != 2 || m.PublicInputs[0] != "statementHashHi" || m.PublicInputs[1] != "statementHashLo" || m.Commitments != 1 {
 		return m, fmt.Errorf("unsupported proof manifest")
 	}
-	for _, name := range []string{"observation.r1cs", "observation.pk", "observation.vk", "Verifier.sol", "verify.wasm", "consumer.so", "ceremony.json", "nitro-proof"} {
+	for _, name := range []string{"observation.r1cs", "observation.pk", "observation.vk", "compact.key", "Verifier.sol", "verify.wasm", "wasm_exec.js", "consumer.so", "ceremony.json", "nitro-proof"} {
 		if _, err := protocol.ParseHex32(m.Files[name], name); err != nil {
 			return m, err
 		}
@@ -73,6 +73,13 @@ func readPinned(dir, name, pin string, obj io.ReaderFrom) error {
 	}
 	return nil
 }
+func checkSystem(system *cs.R1CS) error {
+	commitments, ok := system.GetCommitments().(constraint.Groth16Commitments)
+	if !ok || len(commitments) != 1 || len(commitments[0].PublicAndCommitmentCommitted) != 0 || system.GetNbPublicVariables() != 3 {
+		return fmt.Errorf("unsupported circuit inputs or commitments")
+	}
+	return nil
+}
 func LoadProver(dir, pin string) (*cs.R1CS, *g16.ProvingKey, error) {
 	m, err := ReadManifest(dir, pin)
 	if err != nil {
@@ -83,14 +90,13 @@ func LoadProver(dir, pin string) (*cs.R1CS, *g16.ProvingKey, error) {
 	if err := readPinned(dir, "observation.r1cs", m.Files["observation.r1cs"], &system); err != nil {
 		return nil, nil, err
 	}
-	commitments, ok := system.GetCommitments().(constraint.Groth16Commitments)
-	if !ok || len(commitments) != m.Commitments || system.GetNbPublicVariables() != 3 {
-		return nil, nil, fmt.Errorf("unsupported circuit inputs or commitments")
+	if err := checkSystem(&system); err != nil {
+		return nil, nil, err
 	}
 	if err := readPinned(dir, "observation.pk", m.Files["observation.pk"], &pk); err != nil {
 		return nil, nil, err
 	}
-	if len(pk.CommitmentKeys) != len(commitments) {
+	if len(pk.CommitmentKeys) != m.Commitments {
 		return nil, nil, fmt.Errorf("setup commitment count differs")
 	}
 	return &system, &pk, nil

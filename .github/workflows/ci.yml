@@ -62,4 +62,12 @@ jobs:
         working-directory: packages/circuits
         env:
           GOMEMLIMIT: 9GiB
-        run: go test -v -timeout 115m -tags qualification ./proof
+          NANOFETCH_HARDWARE_TEST_DIR: ${{ runner.temp }}/hardware-proof
+        run: |
+          mkdir -p "$NANOFETCH_HARDWARE_TEST_DIR"
+          /usr/bin/time -v go test -v -timeout 115m -tags qualification ./proof
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hardware-proof-test-only
+          path: ${{ runner.temp }}/hardware-proof
+          retention-days: 7

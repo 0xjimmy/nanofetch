@@ -1,14 +1,15 @@
+import { checkCaWindow } from "../../protocol/statement.ts";
 import type { Hono } from "hono";
 
 import { buildReconciledReceipt, checkAuth, verifyEip3009CredentialSignature } from "../../payments/index.ts";
 import { ZK_EVIDENCE, ZK_MAX_AGE_MS } from "../../prover/zk.ts";
-import type { BbEvidence } from "../../prover/zk.ts";
+import type { ProofEnvelope } from "../../prover/zk.ts";
 import {
-  AWS_NITRO_ROOT_PEM, bytesToHex, canonicalJson, checkLiveFreshness, checkObservationTime, decodeCanonicalPayload,
-  extractCanonicalPayloadB64, findFeedByName, resolveRequestAndHash, sha256Hex, validateAndHashPolicy,
-  verifyNitroAttestationDoc,
+  bytesToHex, canonicalJson, checkLiveFreshness, checkObservationTime,
+  findFeedByName, resolveRequestAndHash, sha256Hex, validateAndHashPolicy,
 } from "../../protocol/index.ts";
-import { BUNDLED_MEASUREMENTS } from "../../protocol/catalog.generated.ts";
+import { observationStatement, publicFields } from "../../protocol/statement.ts";
+import { VARIANT_CONFIG } from "../../config/variant.generated.ts";
 import type {
   DecodedObservation, FeedPolicy, JobRecord, JobStepName, JobStepStatus, ObservationDetail,
   ObserveFailure, ObserveGatewayResponse,
@@ -57,11 +58,11 @@ async function parseObserve(
   allowInline: boolean,
 ): Promise<SelectedObservation> {
   if (!isObject(value)) throw new Error("The request must be a JSON object.");
+  if (Object.keys(value).some(key=>!["feed","policy","challenge","expectedPolicyHash","expectedCaHash","caDate","evidenceKind"].includes(key))) throw new Error("Unknown observation request field.");
   const requestedKind = value["evidenceKind"];
-  if (requestedKind !== undefined && requestedKind !== ZK_EVIDENCE && requestedKind !== "zk") {
+  if (requestedKind !== undefined && requestedKind !== ZK_EVIDENCE) {
     throw new Error("Observations require a ZK proof.");
   }
-  if (value["knownChainStates"] !== undefined) throw new Error("The gateway supplies its own verified cache hints.");
   const parsed: ProverObserveRequest = { evidenceKind: ZK_EVIDENCE };
   for (const key of ["challenge", "expectedPolicyHash", "expectedCaHash"] as const) {
     const field = value[key];
@@ -102,10 +103,8 @@ function generateFreshChallenge(): string {
   return bytesToHex(random);
 }
 
-export function decodeEvidence(envelope: BbEvidence, policy: FeedPolicy) {
-  const payload = extractCanonicalPayloadB64(envelope);
-  if (!payload) throw new Error("The evidence does not contain a canonical payload.");
-  return decodeCanonicalPayload(payload, policy.output);
+export async function decodeEvidence(envelope: ProofEnvelope, policy: FeedPolicy, ca: string) {
+  return (await observationStatement(envelope, policy, ca)).decoded;
 }
 
 function message(error: unknown): string {
@@ -113,36 +112,17 @@ function message(error: unknown): string {
 }
 
 export async function verifyObservationEvidence(
-  envelope: BbEvidence,
+  envelope: ProofEnvelope,
   policy: FeedPolicy,
   decoded: DecodedObservation,
   deps: GatewayDependencies,
   historical = false,
   signal?: AbortSignal,
 ): Promise<number> {
-  const expectedPcrs = deps.nitroTrust?.expectedPcrs ?? [
-    BUNDLED_MEASUREMENTS.Measurements.PCR0,
-    BUNDLED_MEASUREMENTS.Measurements.PCR1,
-    BUNDLED_MEASUREMENTS.Measurements.PCR2,
-  ];
-  const trustedRootPem = deps.nitroTrust?.rootPem ?? AWS_NITRO_ROOT_PEM;
-  const trustedCaHashes = deps.nitroTrust?.trustedCaHashes;
-  if (trustedCaHashes?.length && !trustedCaHashes.includes(decoded.header.caBundleHash)) {
-    throw new Error("The observation HTTPS CA digest is not trusted.");
-  }
-  if (deps.sandbox) {
-    await deps.proofs.verify({
-      evidence: envelope, policy, caHash: decoded.header.caBundleHash,
-      challenge: decoded.header.challenge, historical,
-    }, signal);
-    return envelope.observedAtMs;
-  }
-  const verified = await verifyNitroAttestationDoc(envelope.rawEvidence.attestationDoc, {
-    trustedRootPem,
-    expectedPcrs,
-    expectedUserDataHex: decoded.observationDigest,
-  });
-  if (verified.timestampMs !== envelope.observedAtMs) throw new Error("Proof and attestation times differ.");
+  const trustedCaHashes = deps.nitroTrust?.trustedCaHashes ?? VARIANT_CONFIG.trustedCaHashes;
+  if (!trustedCaHashes.includes(decoded.header.caBundleHash)) throw new Error("Untrusted HTTPS CA.");
+  const verified = publicFields(envelope);
+  checkCaWindow(decoded.header.caBundleHash,decoded.header.startedAtMs,verified.timestampMs,historical ? undefined : (deps.nowMs ?? Date.now)());
   checkObservationTime(policy, decoded.header, verified.timestampMs);
   if (!historical) {
     checkLiveFreshness(policy, decoded.header, verified, {
@@ -186,7 +166,6 @@ export function makeResponse(
       challenge: header.challenge,
     },
     evidence: observation.evidence,
-    ...(typeof observation.evidence.evmCalldata === "string" ? { evmCalldata: observation.evidence.evmCalldata } : {}),
     receipt: observation.receipt,
     steps: job.steps,
     timings: { totalMs: Date.now() - job.createdAtMs, proverMs },
@@ -345,7 +324,7 @@ export function registerObserveRoute(app: Hono, deps: GatewayDependencies): void
             await adoptProposedJobId();
             const archived = await deps.store.getObservation(observationId);
             if (archived?.evidenceKind !== ZK_EVIDENCE) throw new Error("The archive could not load the paid ZK observation.");
-            const decoded = await decodeEvidence(deps.proofs.parse(archived.evidence), selected.policy);
+            const decoded = await decodeEvidence(deps.proofs.parse(archived.evidence), selected.policy, archived.caBundleHash);
             const restored = { ...archived, receipt: purchase.receipt };
             if (!archived.receipt) {
               await (deps.recordSettledPurchase
@@ -443,7 +422,7 @@ export function registerObserveRoute(app: Hono, deps: GatewayDependencies): void
                     }, 502);
                   }
                   await adoptProposedJobId();
-                  const decoded = await decodeEvidence(deps.proofs.parse(archived.evidence), selected.policy);
+                  const decoded = await decodeEvidence(deps.proofs.parse(archived.evidence), selected.policy, archived.caBundleHash);
                   job.observationId = archived.observationId;
                   job.status = "completed";
                   setStep("auth_checked", "ok");

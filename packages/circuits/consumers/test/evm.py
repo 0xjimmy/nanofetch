@@ -1,0 +1,48 @@
+"""Mine a consumer update and replay on a local EVM with the disposable transcript."""
+from pathlib import Path
+import json
+import os
+import subprocess
+import sys
+
+from eth_tester import EthereumTester
+from web3 import Web3, EthereumTesterProvider
+
+directory = Path(sys.argv[1])
+source = Path(__file__).resolve().parents[1] / "evm/PriceConsumer.sol"
+contracts = json.loads(subprocess.check_output([
+    os.environ.get("SOLC", "solc"), "--via-ir", "--optimize", "--evm-version", "prague",
+    "--combined-json", "abi,bin,bin-runtime", source, directory / "Verifier.sol"
+]))["contracts"]
+tester = EthereumTester()
+w3 = Web3(EthereumTesterProvider(tester))
+payer = w3.eth.accounts[0]
+def deploy(name, *args):
+    definition = next(c for k, c in contracts.items() if k.endswith(":" + name))
+    factory = w3.eth.contract(abi=definition["abi"], bytecode=definition["bin"])
+    receipt = w3.eth.wait_for_transaction_receipt(factory.constructor(*args).transact({"from": payer}))
+    assert receipt.status == 1
+    return w3.eth.contract(address=receipt.contractAddress, abi=definition["abi"])
+
+def word(i):
+    return i.to_bytes(32, "big")
+
+data = (directory / "input.bin").read_bytes()
+bounds = [int.from_bytes(data[i:i+8], "big") for i in (0,8)]
+payload = data[16:91]
+verifier = deploy("Verifier")
+context = bytes.fromhex("150a76c91ead9707852d4d2205ade857d53e5566a2c9c2d4b2a0c10d3cdf468b")
+consumer = deploy("PriceConsumer", verifier.address, Web3.keccak(w3.eth.get_code(verifier.address)),
+                  (word(1), word(2), context, 0, 0, 1000, 60000, 5000, 0, False))
+tester.time_travel(int.from_bytes(payload[8:16], "big") // 1000)
+consumer.functions.issue(word(0)).transact({"from": payer})
+assert consumer.functions.pendingChallenge().call() == payload[25:57]
+call = consumer.functions.consume(payload, *bounds, data[91:])
+def send():
+    return w3.eth.wait_for_transaction_receipt(call.transact({"from": payer, "gas": 1000000}))
+first = send()
+assert first.status == 1 and consumer.functions.latestPrice().call() == 42
+assert send().status == 0
+print(json.dumps({"gas": first.gasUsed, "calldataBytes": len(w3.eth.get_transaction(first.transactionHash).input),
+                  "consumerRuntimeBytes": len(w3.eth.get_code(consumer.address)),
+                  "verifierRuntimeBytes": len(w3.eth.get_code(verifier.address)), "replayRejected": True}))

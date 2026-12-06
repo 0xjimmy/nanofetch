@@ -7,8 +7,10 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
+	compactvk "github.com/0xjimmy/nanofetch/packages/circuits/compact"
 	"github.com/0xjimmy/nanofetch/packages/circuits/proof"
 	"github.com/0xjimmy/nanofetch/packages/circuits/relation"
+	"github.com/0xjimmy/nanofetch/packages/circuits/statement"
 	"github.com/0xjimmy/nanofetch/packages/tee/protocol"
 	"github.com/0xjimmy/nanofetch/packages/tee/verifier"
 	"github.com/consensys/gnark-crypto/ecc"
@@ -23,7 +25,7 @@ import (
 	"time"
 )
 
-// One disposable setup covers every operator and feed. Keys never leave this test.
+// One disposable setup covers every operator and feed. Only public test artifacts can be exported.
 func TestFullProof(t *testing.T) {
 	start := time.Now()
 	system, err := frontend.Compile(ecc.BN254.ScalarField(), r1cs.NewBuilder, &relation.Circuit{}, frontend.WithCapacity(7500000))
@@ -41,6 +43,14 @@ func TestFullProof(t *testing.T) {
 		t.Fatal(err)
 	}
 	key, err := proof.LoadKey(serialized.Bytes(), sha256.Sum256(serialized.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var contract, compact bytes.Buffer
+	if err = key.Export(&contract, &compact); err != nil {
+		t.Fatal(err)
+	}
+	browser, err := compactvk.Load(compact.Bytes(), sha256.Sum256(compact.Bytes()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,6 +109,29 @@ func TestFullProof(t *testing.T) {
 			summary, err := key.Verify(*e, opts)
 			if err != nil || !summary.Verified {
 				t.Fatal(err)
+			}
+			_, rootHash, _ := protocol.ParseAWSNitroRoot()
+			policy := verifier.UnifiedPolicyHash(protocol.ProtocolVersion, rootHash, opts.ExpectedPCRs, opts.ExpectedCaHash, [32]byte(raw.CanonicalPayload[34:66]), [32]byte(raw.CanonicalPayload[66:98]))
+			feed := [32]byte(raw.CanonicalPayload[2:34])
+			digest, err := statement.Digest(policy, feed, e.Payload, e.ValidFrom, e.ValidUntil)
+			if err != nil || !browser.Verify(e.Proof, digest) {
+				t.Fatalf("compact verification: %v", err)
+			}
+			if dir := os.Getenv("NANOFETCH_HARDWARE_TEST_DIR"); dir != "" && filepath.Base(path) == "nitro-v2.json" {
+				envelope, err := json.Marshal(e)
+				if err != nil {
+					t.Fatal(err)
+				}
+				data := binary.BigEndian.AppendUint64(nil, e.ValidFrom)
+				data = binary.BigEndian.AppendUint64(data, e.ValidUntil)
+				data = append(data, e.Payload...)
+				data = append(data, e.Proof...)
+				for name, contents := range map[string][]byte{"Verifier.sol": contract.Bytes(), "compact.key": compact.Bytes(), "observation.vk": serialized.Bytes(), "input.bin": data, "digest.bin": digest[:], "envelope.json": envelope, "pins.bin": append(policy[:], feed[:]...), "policy.json": rawPolicy} {
+					if err = os.WriteFile(filepath.Join(dir, name), contents, 0644); err != nil {
+						t.Fatal(err)
+					}
+				}
+				t.Logf("disposable VK sha256=%x", sha256.Sum256(serialized.Bytes()))
 			}
 			e.Proof[0] ^= 1
 			if _, err = key.Verify(*e, opts); err == nil {

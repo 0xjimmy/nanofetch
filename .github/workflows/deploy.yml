@@ -101,12 +101,8 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm sst:install
 
-      - name: Fetch or build pinned proof release
-        run: |
-          if ! pnpm nf proof fetch; then
-            echo "Prebuilt proof release URL not configured; building pinned release via Docker..."
-            pnpm nf proof build --docker --force
-          fi
+      - name: Authenticate production parameters
+        run: pnpm nf proof fetch
 
       - name: Build hosted assets
         if: env.TIER == 'hosted'
@@ -146,6 +142,6 @@ jobs:
             echo "| Verifier URL | $(jq -r '.manifest.verifierUrl // "n/a"' deploy-result.json) |"
             echo "| EC2 Instance | \`$(jq -r '.manifest.instanceId // "n/a"' deploy-result.json)\` (stopped after verify: \`$(jq -r '.ec2StoppedAfterVerify // false' deploy-result.json)\`) |"
             echo "| CA Bundle | \`$(jq -r '.manifest.trust.caDate // "n/a"' deploy-result.json)\` (\`$(jq -r '.manifest.trust.caSha256 // "n/a"' deploy-result.json)\`) |"
-            echo "| Observation VK | \`$(jq -r '.manifest.trust.observationVkSha256 // "n/a"' deploy-result.json)\` |"
-            echo "| Chain VK | \`$(jq -r '.manifest.trust.chainVkSha256 // "n/a"' deploy-result.json)\` |"
+            echo "| Observation VK | \`$(jq -r '.manifest.trust.vkSha256 // "n/a"' deploy-result.json)\` |"
+            echo "| Release manifest | \`$(jq -r '.manifest.trust.manifestSha256 // "n/a"' deploy-result.json)\` |"
           } >> "$GITHUB_STEP_SUMMARY"

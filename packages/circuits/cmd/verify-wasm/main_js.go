@@ -4,7 +4,7 @@
 package main
 
 import (
-	"github.com/0xjimmy/nanofetch/packages/circuits/proof"
+	"github.com/0xjimmy/nanofetch/packages/circuits/compact"
 	"syscall/js"
 )
 
@@ -17,7 +17,7 @@ func bytesArg(a js.Value, max int) []byte {
 	return b
 }
 func main() {
-	var key *proof.Key
+	var key *compact.Key
 	js.Global().Set("loadNanoFetchKey", js.FuncOf(func(_ js.Value, a []js.Value) any {
 		key = nil
 		if len(a) != 2 {
@@ -27,7 +27,7 @@ func main() {
 		if len(pin) != 32 {
 			return false
 		}
-		k, err := proof.LoadKey(bytesArg(a[0], 65536), [32]byte(pin))
+		k, err := compact.Load(bytesArg(a[0], 960), [32]byte(pin))
 		if err != nil {
 			return false
 		}
@@ -39,7 +39,7 @@ func main() {
 			return false
 		}
 		digest := bytesArg(a[1], 32)
-		return len(digest) == 32 && key.Check(bytesArg(a[0], 8192), [32]byte(digest)) == nil
+		return len(digest) == 32 && key.Verify(bytesArg(a[0], 384), [32]byte(digest))
 	}))
 	select {}
 }

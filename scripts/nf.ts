@@ -20,7 +20,7 @@ Commands:
   doctor         Preflight checks (tools, config/VK sync, AWS CLI & Wrangler auth, quotas, proof release)
   cost           Deterministic monthly/hourly cost estimator across deployment tiers
   variant sync   Validate nanofetch.config.json, feeds, CA bundle, catalog, variant config & browser VK pins
-  proof          Fetch, verify, or build pinned Noir 1.0.0 + Barretenberg 6.0.0 proof release
+  proof          Fetch or verify the pinned proof release
   secrets        Manage SST secrets for a stage (status, ensure, rotate; never prints values)
   deploy         Deploy prover-only (AWS) or hosted (AWS + Cloudflare) stage end-to-end
   verify-deploy  Verify live endpoints, PCR0-2 / VK pins, and optional cold+warm ZK / fleet probes

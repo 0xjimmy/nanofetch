@@ -9,6 +9,7 @@ import (
 	"github.com/0xjimmy/nanofetch/packages/circuits/statement"
 	"github.com/0xjimmy/nanofetch/packages/tee/protocol"
 	"github.com/0xjimmy/nanofetch/packages/tee/verifier"
+	curve "github.com/consensys/gnark-crypto/ecc/bn254"
 	"github.com/consensys/gnark-crypto/ecc/bn254/fr"
 	"github.com/consensys/gnark/backend"
 	g16 "github.com/consensys/gnark/backend/groth16/bn254"
@@ -28,27 +29,39 @@ func LoadKey(raw []byte, pin [32]byte) (*Key, error) {
 	if err != nil {
 		return nil, err
 	}
-	if n != int64(len(raw)) || len(k.vk.G1.K) != 3+len(k.vk.CommitmentKeys) || len(k.vk.CommitmentKeys) != len(k.vk.PublicAndCommitmentCommitted) {
+	if n != int64(len(raw)) || len(k.vk.G1.K) != 3+len(k.vk.CommitmentKeys) || len(k.vk.CommitmentKeys) != 1 || len(k.vk.PublicAndCommitmentCommitted) != 1 || len(k.vk.PublicAndCommitmentCommitted[0]) != 0 {
 		return nil, fmt.Errorf("invalid verification key shape")
 	}
 	return &k, nil
 }
 func (k *Key) Check(encoded []byte, digest [32]byte) error {
 	count := len(k.vk.CommitmentKeys)
-	// Check the count before the decoder allocates. Use only compressed points.
-	if len(encoded) != 164+32*count || int(binary.BigEndian.Uint32(encoded[128:])) != count {
+	// The wire proof uses big-endian affine coordinates in the order of gnark's Solidity exporter.
+	if count != 1 || len(encoded) != 384 {
 		return fmt.Errorf("invalid proof size or commitment count")
 	}
+	// Prefer fixed-width decoders here. A point with a compression flag must never
+	// shift the commitment-count field into attacker-controlled bytes.
 	var proof g16.Proof
-	n, err := proof.ReadFrom(bytes.NewReader(encoded))
-	if err != nil {
-		return err
+	proof.Commitments = make([]curve.G1Affine, 1)
+	points := []struct {
+		size  int
+		point interface {
+			SetBytes([]byte) (int, error)
+			IsInfinity() bool
+		}
+	}{
+		{64, &proof.Ar}, {128, &proof.Bs}, {64, &proof.Krs}, {64, &proof.Commitments[0]}, {64, &proof.CommitmentPok},
 	}
-	var canonical bytes.Buffer
-	if _, err = proof.WriteTo(&canonical); err != nil {
-		return err
+	offset := 0
+	for _, p := range points {
+		n, err := p.point.SetBytes(encoded[offset : offset+p.size])
+		if err != nil || n != p.size || p.point.IsInfinity() {
+			return fmt.Errorf("invalid proof point")
+		}
+		offset += n
 	}
-	if n != int64(len(encoded)) || !bytes.Equal(canonical.Bytes(), encoded) {
+	if !bytes.Equal(proof.MarshalSolidity(), encoded) {
 		return fmt.Errorf("noncanonical proof encoding")
 	}
 	var inputs [2]fr.Element
