@@ -2,6 +2,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { stripVTControlCharacters } from "node:util";
 
 export interface CommandResult {
   status: number;
@@ -148,6 +149,22 @@ export async function runStreaming(
       resolvePromise({ status, stdout, stderr, ok: status === 0 });
     });
   });
+}
+
+export function commandFailureDetail(result: CommandResult, secretValues: Iterable<string>): string {
+  let detail = stripVTControlCharacters([result.stdout, result.stderr].filter(Boolean).join("\n")).trim();
+  const secrets = new Set<string>();
+  for (const value of secretValues) {
+    if (!value || value === "unset") continue;
+    secrets.add(value);
+    secrets.add(JSON.stringify(value).slice(1, -1));
+  }
+  for (const secret of [...secrets].toSorted((a, b) => b.length - a.length)) {
+    detail = detail.replaceAll(secret, "<REDACTED>");
+  }
+  const limit = 4_000;
+  if (detail.length > limit) return `[Earlier output omitted]\n${detail.slice(-limit)}`;
+  return detail || `Command exited with status ${result.status} and no output.`;
 }
 
 export function commandExists(cmd: string, env: NodeJS.ProcessEnv = process.env): boolean {
