@@ -321,6 +321,8 @@ export interface ServiceHealthResponse {
     mppPriceUsd: string;
     paymentsConfigured: boolean;
     demoKeyEnabled: boolean;
+    demoKey?: string;
+    publicDemoNoAuth?: boolean;
     allowInlinePolicies: boolean;
     paymentNetwork: PaymentNetworkSpec;
     adminAuthEnabled: boolean;

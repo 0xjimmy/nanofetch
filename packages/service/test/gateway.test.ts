@@ -174,7 +174,7 @@ describe("gateway", () => {
       }
       const { d1, bucket, objects } = archiveBindings(db);
       const env = {
-        SERVICE_DB: d1, EVIDENCE_BUCKET: bucket, DEMO_API_KEY: apiKey,
+        SERVICE_DB: d1, EVIDENCE_BUCKET: bucket, DEMO_API_KEY: apiKey, DEMO_API_KEY_QUOTA: "100",
         NANOFETCH_PROVER_URL: "https://test-prover.example", ProverToken: "test-prover-token",
         NANOFETCH_VERIFIER_URL: "https://test-verifier.example",
         NANOFETCH_VERIFIER_TOKEN: "test-verifier-token",
@@ -538,6 +538,67 @@ describe("gateway", () => {
       expect.objectContaining({ name: "nitro_fetched", status: "ok", durationMs: 280 }),
       expect.objectContaining({ name: "proof_generated", status: "ok", durationMs: 18220 }),
     ]));
+  });
+
+  it("supports unrestricted public demo key and no-auth observe when demoKeyEnabled is true", async () => {
+    const { app, store } = await setup(undefined, new MemoryStore(), { demoKey: "nf_demo_public_key" });
+
+    // 1. /v1/health exposes demoKey and publicDemoNoAuth while demoKeyEnabled is true.
+    const healthRes = await app.request("/v1/health");
+    expect(healthRes.status).toBe(200);
+    expect(await healthRes.json()).toMatchObject({
+      auth: {
+        demoKeyEnabled: true,
+        demoKey: "nf_demo_public_key",
+        publicDemoNoAuth: true,
+      },
+    });
+
+    // 2. Unauthenticated observe succeeds when demoKeyEnabled is true and no payment gate is configured.
+    const noAuthRes = await app.request("/v1/observe", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ feed, challenge }),
+    });
+    expect(noAuthRes.status).toBe(200);
+
+    // 3. Observe with X-API-Key set to the public demo key succeeds unrestricted.
+    const demoKeyRes = await app.request("/v1/observe", post({ feed, challenge }, { "x-api-key": "nf_demo_public_key" }));
+    expect(demoKeyRes.status).toBe(200);
+
+    // 4. Disabling demoKeyEnabled in runtime settings immediately hides demoKey and blocks both paths.
+    const current = (await (await app.request("/v1/health")).json()).auth;
+    await store.saveGatewaySettings({
+      allowInlinePolicies: true,
+      demoKeyEnabled: false,
+      auth: {
+        apiKey: { enabled: true },
+        x402: { enabled: true, priceUsd: current.x402PriceUsd },
+        mpp: { enabled: true, priceUsd: current.mppPriceUsd },
+      },
+      payments: {
+        network: current.paymentNetwork,
+        recipient: "",
+        realm: "nanofetch",
+        facilitatorUrl: "https://x402.org/facilitator",
+        rpcUrl: "",
+      },
+      updatedAtMs: Date.now(),
+    });
+    const healthOff = await (await app.request("/v1/health")).json();
+    expect(healthOff.auth.demoKeyEnabled).toBe(false);
+    expect(healthOff.auth.demoKey).toBeUndefined();
+    expect(healthOff.auth.publicDemoNoAuth).toBe(false);
+
+    const blockedNoAuth = await app.request("/v1/observe", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ feed, challenge }),
+    });
+    expect(blockedNoAuth.status).toBe(401);
+
+    const blockedDemoKey = await app.request("/v1/observe", post({ feed, challenge }, { "x-api-key": "nf_demo_public_key" }));
+    expect(blockedDemoKey.status).toBe(401);
   });
 });
 

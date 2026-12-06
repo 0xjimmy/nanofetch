@@ -22,6 +22,8 @@ export interface RuntimeDefaultsInput {
   mppPriceUsd?: string;
 }
 
+export const DEFAULT_PUBLIC_DEMO_KEY = "nf_demo_public_key";
+
 const PRICE_RE = /^\d+(?:\.\d{1,6})?$/;
 
 export function buildDefaultRuntimeSettings(input: RuntimeDefaultsInput = {}): GatewayRuntimeSettings {

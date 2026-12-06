@@ -27,8 +27,8 @@ void main() {
   float density = smoothstep(0.10, 0.88, 0.56 + waveA + waveB - uv.y) * 0.68;
   int index = int(mod(cell.x, 4.0)) + 4 * int(mod(cell.y, 4.0));
   float pixel = step((bayer[index] + 0.5) / 16.0, density);
-  vec3 tint = mix(vec3(0.18, 0.20, 0.25), vec3(0.74, 0.78, 0.85), isDark);
-  float alpha = mix(0.22, 0.26, isDark);
+  vec3 tint = mix(vec3(0.03, 0.40, 0.30), vec3(0.45, 0.85, 0.72), isDark);
+  float alpha = mix(0.34, 0.28, isDark);
   color = vec4(tint, pixel * alpha);
 }`;
 
@@ -122,8 +122,8 @@ export function BackdropGrid({ className }: { className?: string }) {
     >
       {Array.from({ length: COLS * ROWS }, (_, i) => (
         <span key={i} className="relative size-10" style={{ opacity: cellOpacity(i % COLS, Math.floor(i / COLS)) }}>
-          <span className="absolute inset-x-0 top-0 h-px bg-foreground/10" />
-          <span className="absolute inset-y-0 left-0 w-px bg-foreground/10" />
+          <span className="absolute inset-x-0 top-0 h-px bg-positive/20 dark:bg-foreground/12" />
+          <span className="absolute inset-y-0 left-0 w-px bg-positive/20 dark:bg-foreground/12" />
         </span>
       ))}
     </div>

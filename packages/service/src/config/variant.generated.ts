@@ -28,8 +28,8 @@ export const VARIANT_CONFIG = {
   },
   defaults: {
     allowInlinePolicies: true,
-    demoKeyEnabled: false,
-    demoKeyQuotaLimit: 100,
+    demoKeyEnabled: true,
+    demoKeyQuotaLimit: 100000,
     auth: {
       apiKey: { enabled: true },
       x402: { enabled: true, priceUsd: "0.01" },

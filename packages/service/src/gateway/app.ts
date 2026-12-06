@@ -42,6 +42,7 @@ export interface GatewayOptions {
   paymentGate?: PaymentGate;
   mppSecretKey?: string;
   runtimeDefaults?: GatewayRuntimeSettings;
+  demoKey?: string;
   brand?: VariantBrandInfo;
   sandbox?: boolean;
   adminAuthEnabled?: boolean;
@@ -64,6 +65,7 @@ export interface GatewayOptions {
 export interface GatewayDependencies extends GatewayOptions {
   pricing: typeof DEFAULT_PRICING;
   runtimeDefaults?: GatewayRuntimeSettings;
+  demoKey?: string;
   brand?: VariantBrandInfo;
   claimPurchase: ClaimPurchase;
   getActiveRuntime?: () => Promise<{ settings: GatewayRuntimeSettings; paymentGate?: PaymentGate }>;
