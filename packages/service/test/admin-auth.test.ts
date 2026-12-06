@@ -146,7 +146,7 @@ describe("Auth.js (Email + Passkey) and Admin Panel", () => {
   it("authenticates allowlisted admin via Auth.js Email magic link, rejects non-admins, and enforces CSRF", async () => {
     const store = new MemoryStore();
     const adapter = createMemoryAuthAdapter();
-    let capturedLink = "";
+    const sendEmail = vi.fn(async (_message: { from: string; to: string; subject: string; text: string }) => {});
 
     const app = createApp({
       store,
@@ -165,9 +165,8 @@ describe("Auth.js (Email + Passkey) and Admin Panel", () => {
           adapter,
           secret: "authjs-test-secret-0123456789abcdef",
           adminEmails: ["jimmy@example.com"],
-          emailFrom: "NanoFetch <no-reply@example.com>",
-          sandbox: true,
-          onSandboxMagicLink: (entry) => { capturedLink = entry.url; },
+          emailFrom: "login@oracle.example",
+          sendEmail,
         });
       },
     });
@@ -187,7 +186,7 @@ describe("Auth.js (Email + Passkey) and Admin Panel", () => {
       headers: { "Content-Type": "application/x-www-form-urlencoded", Cookie: cookieJar },
       body: new URLSearchParams({ csrfToken, email: "intruder@evil.com", callbackUrl: "http://localhost:8787/admin" }),
     });
-    expect(capturedLink).toBe("");
+    expect(sendEmail).not.toHaveBeenCalled();
     void badRes;
 
     // Allowlisted email receives magic link
@@ -197,6 +196,10 @@ describe("Auth.js (Email + Passkey) and Admin Panel", () => {
       body: new URLSearchParams({ csrfToken, email: "jimmy@example.com", callbackUrl: "http://localhost:8787/admin" }),
     });
     expect(okSignIn.status).toBeLessThan(400);
+    expect(sendEmail).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      from: "login@oracle.example", to: "jimmy@example.com",
+    }));
+    const capturedLink = sendEmail.mock.calls[0]![0].text.split("\n").find(line => line.startsWith("http"))!;
     expect(capturedLink).toContain("/api/auth/callback/email");
 
     // Follow magic link to establish session cookie

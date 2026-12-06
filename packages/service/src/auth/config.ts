@@ -54,6 +54,7 @@ export function buildAuthConfig(options: AdminAuthOptions): AuthConfig {
         // Reject non-allowlisted email addresses before dispatching outbound mail.
         throw new Error("This email address is not authorized for admin access.");
       }
+      if (!options.sandbox && !options.emailFrom.trim()) throw new Error("Configure a verified admin email sender.");
       if (options.sendEmail) {
         await options.sendEmail({
           from: options.emailFrom,
@@ -69,7 +70,7 @@ export function buildAuthConfig(options: AdminAuthOptions): AuthConfig {
           options.onSandboxMagicLink?.({ email: normalized, url, createdAtMs: Date.now() });
           return;
         }
-        throw new Error("AUTH_RESEND_KEY is required to send admin sign-in emails.");
+        throw new Error("Configure the Cloudflare email binding or a Resend API key for admin sign-in.");
       }
       const { host } = new URL(url);
       const response = await fetch("https://api.resend.com/emails", {

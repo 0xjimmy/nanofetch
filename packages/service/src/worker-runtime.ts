@@ -188,7 +188,7 @@ export async function gatewayDependencies(env: WorkerBindings): Promise<GatewayD
     .split(",")
     .map((s) => s.trim().toLowerCase())
     .filter(Boolean);
-  const authEmailFrom = configured(env.AUTH_EMAIL_FROM) ?? `${VARIANT_CONFIG.variant.name} Admin <no-reply@nanofetch.0xjimmy.xyz>`;
+  const authEmailFrom = configured(env.AUTH_EMAIL_FROM) ?? "";
 
   const adminAuthConfigured = Boolean(authSecret && adminEmails.length > 0);
   const adminAuth: AdminAuthOptions = {

@@ -129,7 +129,7 @@ to a plain address on a domain you control.
 SST enables the sender domain and binds email delivery to the Worker. It limits the
 binding to the configured sender and admin recipients. A stage can reuse an existing
 sender. Teardown keeps the sender domain because other stages may use it.
-On Workers Free, verify each destination address in Cloudflare Email Service.
+On Workers Free, register each admin with `pnpm exec wrangler email routing addresses create you@example.com`. Open the confirmation link in that inbox. Check the result with `pnpm exec wrangler email routing addresses list`.
 For Resend, set `gateway.admin.emailDelivery` to `"resend"`, configure a verified
 sender, and set `AUTH_RESEND_KEY`.
 
