@@ -161,9 +161,10 @@ The Admin Panel at `/admin` is served from the **same origin** as the API so Aut
 [`.github/workflows/deploy.yml`](../.github/workflows/deploy.yml) deploys automatically on merge to `main` (GitHub Environment `production`) and on-demand via `workflow_dispatch` for staging or forks.
 
 - When `stage === "production"`, `sst.config.ts` binds `cloudflare.productionDomain` from `nanofetch.config.json` (configured as `nanofetch.0xjimmy.xyz` in upstream; forks should change or clear `productionDomain` to use `*.workers.dev` or their own domain).
-- **Required GitHub Environment secrets (`production` / `<stage>`):**
-  - AWS: `AWS_ROLE_ARN` (recommended OIDC) **or** `AWS_ACCESS_KEY_ID` + `AWS_SECRET_ACCESS_KEY`
-  - Cloudflare: `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_DEFAULT_ACCOUNT_ID`
+- **GitHub environment settings for each stage**
+  - For AWS OIDC, set `AWS_ROLE_ARN` as an environment variable or secret. The role must trust the repository and its GitHub environment. If the role requires a permissions boundary, set the `AWS_RUNTIME_PERMISSIONS_BOUNDARY` variable to that policy ARN. SST applies it to the instance and Lambda roles under `/<variant>-<stage>/`.
+  - For AWS access keys, set `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` as environment secrets.
+  - For Cloudflare, store `CLOUDFLARE_API_TOKEN` as a secret and `CLOUDFLARE_DEFAULT_ACCOUNT_ID` as a variable or secret.
   - Admin Panel (optional): `ADMIN_EMAILS`, `AUTH_RESEND_KEY`, `ADMIN_API_TOKEN`
 - **Optional GitHub Environment variables:** `AWS_REGION`, `AUTH_EMAIL_FROM`, `MPP_RECIPIENT`, `NANOFETCH_DOMAIN`.
 - All internal secrets (`ProverToken`, `FleetControlToken`, `BbVerifierToken`, `MppSecretKey`, `AuthSecret`) are auto-generated once per stage into SST's encrypted secret backend by `pnpm nf deploy`.

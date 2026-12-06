@@ -32,7 +32,7 @@ Options:
     return 1;
   }
 
-  const { config } = loadConfig(flagString(flags, "config"));
+  const { config, path: configPath } = loadConfig(flagString(flags, "config"));
   const tier = (flagString(flags, "tier") ?? config.tier) as DeploymentTier;
   if (tier === "sandbox") {
     console.error("Tier 'sandbox' has no cloud resources to destroy.");
@@ -66,7 +66,7 @@ Options:
     return 2;
   }
 
-  const sstEnv = buildSstEnv(config, tier, auth.env);
+  const sstEnv = buildSstEnv(config, tier, auth.env, { NANOFETCH_CONFIG: configPath });
   const manifest = loadManifest(config.variant.id, stage);
   const tagFilters = [
     `Name=tag:Project,Values=${config.variant.id}`,

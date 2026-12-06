@@ -170,7 +170,7 @@ Options:
     return 1;
   }
 
-  const { config } = loadConfig(flagString(flags, "config"));
+  const { config, path: configPath } = loadConfig(flagString(flags, "config"));
   const tier = (flagString(flags, "tier") ?? config.tier) as DeploymentTier;
   if (tier === "sandbox") {
     console.error("Tier 'sandbox' runs locally. Use 'pnpm nf sandbox' instead, or pass --tier prover-only|hosted.");
@@ -269,41 +269,43 @@ Options:
   // Step 5: Run unified root `sst deploy --stage <stage>`
   const sstEnv = buildSstEnv(config, tier, auth.env, {
     NANOFETCH_PROOF_RELEASE: proofRes.dir,
+    NANOFETCH_CONFIG: configPath,
   });
   log(`[5/9] Deploying unified SST stack (stage=${stage}, tier=${tier}, region=${sstEnv["AWS_REGION"]})...`);
-  const sstRes = await runStreaming("sst", ["deploy", "--stage", stage], {
-    cwd: rootDir,
-    env: sstEnv,
-    silent: asJson,
-  });
-  if (!sstRes.ok) {
-    if (asJson) printJson({ ok: false, phase: "sst-deploy", error: sstRes.stderr });
-    else console.error(`sst deploy failed.`);
-    return 1;
-  }
-
-  const outputsPath = resolve(rootDir, ".sst/outputs.json");
-  if (!existsSync(outputsPath)) {
-    const msg = `SST finished but ${outputsPath} was not created.`;
-    if (asJson) printJson({ ok: false, phase: "sst-outputs", error: msg });
-    else console.error(msg);
-    return 1;
-  }
-  const outputs = JSON.parse(readFileSync(outputsPath, "utf8")) as Record<string, string>;
-  const instanceId = outputs["instanceId"] ?? "";
-  const artifactBucket = outputs["artifactBucket"] ?? "";
-  const proverProxyUrl = outputs["proverProxyUrl"] ?? "";
-  if (!instanceId || !artifactBucket || !proverProxyUrl) {
-    const msg = `SST outputs missing required keys (instanceId, artifactBucket, proverProxyUrl).`;
-    if (asJson) printJson({ ok: false, phase: "sst-outputs", error: msg });
-    else console.error(msg);
-    return 1;
-  }
-
   let manifest: DeploymentManifest;
   let manifestPath: string;
   let verifyRes: Awaited<ReturnType<typeof runVerifyDeploy>>;
+  let instanceId = "";
   try {
+    const sstRes = await runStreaming("sst", ["deploy", "--stage", stage], {
+      cwd: rootDir,
+      env: sstEnv,
+      silent: asJson,
+    });
+    if (!sstRes.ok) {
+      if (asJson) printJson({ ok: false, phase: "sst-deploy", error: sstRes.stderr });
+      else console.error(`sst deploy failed.`);
+      return 1;
+    }
+
+    const outputsPath = resolve(rootDir, ".sst/outputs.json");
+    if (!existsSync(outputsPath)) {
+      const msg = `SST finished but ${outputsPath} was not created.`;
+      if (asJson) printJson({ ok: false, phase: "sst-outputs", error: msg });
+      else console.error(msg);
+      return 1;
+    }
+    const outputs = JSON.parse(readFileSync(outputsPath, "utf8")) as Record<string, string>;
+    instanceId = outputs["instanceId"] ?? "";
+    const artifactBucket = outputs["artifactBucket"] ?? "";
+    const proverProxyUrl = outputs["proverProxyUrl"] ?? "";
+    if (!instanceId || !artifactBucket || !proverProxyUrl) {
+      const msg = `SST outputs missing required keys (instanceId, artifactBucket, proverProxyUrl).`;
+      if (asJson) printJson({ ok: false, phase: "sst-outputs", error: msg });
+      else console.error(msg);
+      return 1;
+    }
+
     // Ensure EC2 instance is running before S3/SSM provisioning (for repeat deploys on a stopped fleet host)
     for (const op of [["start-instances"], ["wait", "instance-running"]]) {
       const result = runCapture("aws", ["ec2", ...op, "--instance-ids", instanceId], { env: sstEnv });
@@ -557,9 +559,21 @@ Options:
 
   } finally {
     if (stopAfterVerify) {
-      for (const op of [["stop-instances"], ["wait", "instance-stopped"]]) {
-        const result = runCapture("aws", ["ec2", ...op, "--instance-ids", instanceId], { env: sstEnv });
-        if (!result.ok) throw new Error(`Could not confirm EC2 stop for ${instanceId}: ${result.stderr}`);
+      let hosts = instanceId ? [instanceId] : [];
+      if (!instanceId) {
+        // SST can launch the host and then fail before it writes the stage outputs.
+        const result = runCapture("aws", ["ec2", "describe-instances", "--filters",
+          "Name=tag:Project,Values=" + config.variant.id, "Name=tag:Stage,Values=" + stage,
+          "Name=tag:Role,Values=nitro-prover", "Name=instance-state-name,Values=pending,running,stopping",
+          "--query", "Reservations[].Instances[].InstanceId", "--output", "json"], { env: sstEnv });
+        if (!result.ok) throw new Error("Could not check for running stage hosts after deployment failure.");
+        hosts = JSON.parse(result.stdout) as string[];
+      }
+      if (hosts.length) {
+        for (const op of [["stop-instances"], ["wait", "instance-stopped"]]) {
+          const result = runCapture("aws", ["ec2", ...op, "--instance-ids", ...hosts], { env: sstEnv });
+          if (!result.ok) throw new Error(`Could not confirm EC2 stop for ${hosts.join(", ")}: ${result.stderr}`);
+        }
       }
     }
   }

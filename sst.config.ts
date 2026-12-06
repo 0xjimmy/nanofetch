@@ -85,7 +85,7 @@ export default $config({
   async run() {
     const { existsSync, readFileSync } = await import("node:fs");
     const { isIPv4 } = await import("node:net");
-    const { join, resolve } = await import("node:path");
+    const { join, relative, resolve } = await import("node:path");
     const parseOptionalCidr = (raw: string | undefined): string | undefined => {
       const cidr = raw?.trim();
       if (!cidr || cidr === "none") return undefined;
@@ -303,6 +303,7 @@ ${bootstrap}`,
     const proverProxy = new sst.aws.Function("NitroProverProxy", {
       transform: { role: roleScope },
       handler: "packages/tee/proxy/handler.handler",
+      streaming: true,
       runtime: "nodejs24.x",
       memory: "256 MB",
       timeout: "10 minutes",
@@ -382,11 +383,11 @@ ${bootstrap}`,
       const copyFiles = missingFiles.length === 0
         ? [
             ...requiredVerifierFiles.map((file) => ({
-              from: join(proofReleaseDir, file),
+              from: relative(rootDir, join(proofReleaseDir, file)),
               to: `proof/${file}`,
             })),
             {
-              from: resolve(rootDir, cfg.trust.measurementsPath),
+              from: relative(rootDir, resolve(rootDir, cfg.trust.measurementsPath)),
               to: "measurements.json",
             },
           ]
