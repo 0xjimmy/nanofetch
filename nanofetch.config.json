@@ -29,10 +29,10 @@
     },
     "measurementsPath": "packages/tee/measurements.json",
     "proofRelease": {
-      "url": "",
+      "url": "https://github.com/0xjimmy/nanofetch/releases/download/circuits-v0.1.0-beta.1",
       "localDir": "packages/circuits/target/release",
-      "vkSha256": "",
-      "manifestSha256": ""
+      "vkSha256": "a7a13695fed5e3d8c92ce830befb92b3772af4c0e8bd85e576c49c7e3f4f59de",
+      "manifestSha256": "d0bf2f31fe9d24561c1714f483da4f9e4af5e1e17ae3d90a38dc3b9e2ef4f637"
     }
   },
   "aws": {
