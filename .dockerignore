@@ -18,6 +18,7 @@ packages/circuits/*
 !packages/circuits/observation/
 !packages/circuits/common/
 !packages/circuits/cmd/
+!packages/circuits/evm/
 !packages/circuits/internal/
 !packages/circuits/target/
 packages/circuits/target/*

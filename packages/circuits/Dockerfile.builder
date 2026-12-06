@@ -15,6 +15,7 @@ COPY packages/circuits/chain packages/circuits/chain
 COPY packages/circuits/observation packages/circuits/observation
 COPY packages/circuits/common packages/circuits/common
 COPY packages/circuits/cmd packages/circuits/cmd
+COPY packages/circuits/evm packages/circuits/evm
 COPY packages/circuits/internal packages/circuits/internal
 RUN bash packages/circuits/prepare.sh /release
 
