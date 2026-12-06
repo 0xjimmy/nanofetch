@@ -1,4 +1,4 @@
-import type { DecodedObservation, DecodedOutputValue, OutputField, ProverObserveEnvelope } from "../types.ts";
+import type { DecodedObservation, DecodedOutputValue, OutputField } from "../types.ts";
 import { bytesToHex, sha256Hex } from "./policy.ts";
 
 const headerLength = 181;

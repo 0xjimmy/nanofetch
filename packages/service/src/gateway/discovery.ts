@@ -1,3 +1,4 @@
+import { PROFILE_ID,ZK_EVIDENCE } from "../protocol/statement.ts";
 import { PAYMENT_NETWORK } from "../payments/index.ts";
 import type { GatewayRuntimeSettings, VariantBrandInfo } from "../types.ts";
 
@@ -159,6 +160,12 @@ export function openApiDocument(
         Bearer: { type: "http", scheme: "bearer" },
       },
       schemas: {
+        ProofEnvelope: {...object({
+          evidenceKind: {const:ZK_EVIDENCE},profileId:{const:PROFILE_ID},
+          publicPayload:{type:"string",contentEncoding:"base64",maxLength:352},
+          chainValidFromMs:{type:"string",pattern:"^[1-9][0-9]*$"},chainValidUntilMs:{type:"string",pattern:"^[1-9][0-9]*$"},
+          proof:{type:"string",contentEncoding:"base64",minLength:512,maxLength:512},
+        }),additionalProperties:false},
         Policy: object({ version: count, name: string, feedId: hash, request: record, output: array(record), time: record }),
         PolicyCatalog: object({ feeds: array(object({
           name: string, policyHash: hash, requestHash: hash, feedId: hash, policy: schema("Policy"),
@@ -173,7 +180,7 @@ export function openApiDocument(
         Observation: object({
           jobId: string, observationId: string, feedName: nullable(string), profileId: nullable(string),
           evidenceKind: string, protocolVersion: count, observedAtMs: count, header: record, decoded: record,
-          formatted: record, commitments: record, evidence: record, receipt: nullable(record),
+          formatted: record, commitments: record, evidence: schema("ProofEnvelope"), receipt: nullable(record),
           steps: array(record), timings: record,
         }),
         ArchiveSummary: object({
@@ -183,11 +190,11 @@ export function openApiDocument(
           receipt: nullable(record), createdAtMs: count,
         }),
         ArchiveList: object({ observations: array(schema("ArchiveSummary")), count }),
-        ArchiveDetail: { allOf: [schema("ArchiveSummary"), object({ r2Key: string, evidence: record, policy: schema("Policy") }, ["r2Key", "evidence"])] },
+        ArchiveDetail: { allOf: [schema("ArchiveSummary"), object({ r2Key: string, evidence: schema("ProofEnvelope"), policy: schema("Policy") }, ["r2Key", "evidence"])] },
         VerifyRequest: {
           ...object({
             ...selection,
-            evidence: record,
+            evidence: schema("ProofEnvelope"),
             expectedPolicyHash: hash, expectedCaHash: hash, expectedChallenge: hash,
           }, ["evidence", "expectedChallenge"]),
           ...feedOrPolicy,
@@ -268,7 +275,7 @@ export function llmsText(
     "- `GET /v1/health` checks the gateway and prover.",
     "- `GET /v1/jobs/{id}` returns the status for an `X-NanoFetch-Job-Id`.",
     "- `GET /v1/archive` lists observations. `GET /v1/archive/{id}` returns the evidence.",
-    "- `POST /v1/verify` checks the complete ZK proof, Nitro attestation, payload commitments, and expected challenge.",
+    "- `POST /v1/verify` checks the observation proof against the expected feed, CA, request, and challenge.",
     "- `GET /openapi.json` returns the route schemas.",
     "",
   ].join("\n");

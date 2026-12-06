@@ -27,3 +27,18 @@ Each PCR is 48 bytes. Hashes and the feed ID are 32 bytes. The enclave version i
 The proof concatenates A (64 bytes), B (128), C (64), one commitment (64) and its proof of knowledge (64). Coordinates use the EIP-197 uncompressed representation. The commitment scalar uses Keccak-256 reduced modulo the BN254 scalar order. This profile permits one private commitment and two public inputs. The key loader rejects a different transcript. The consumer checks both pairings, the trusted policy and its own use conditions.
 
 The circuit accepts at most 4,591 signed message bytes, 1,024 bytes per certificate, 896 bytes per certificate body and 384 enclave payload bytes. It accepts the AWS document and certificate profiles in the hardware fixtures. A change to the supported certificate structure can require a new circuit and verification key.
+
+## Qualification commands
+
+Set `NANOFETCH_HARDWARE_TEST_DIR` to an empty directory when running the Go qualification test. It exports the public proof of the archived request, public key, policy and the two consumer inputs. The qualification log prints the expected key digest. Keep test keys separate from release pins.
+
+Run the following commands from the repository root. Use Python with web3 8.0.0, eth-tester 0.14.0b1, py-evm 0.12.1b1 and solders 0.29.0. The chain tests set the VM clock to the signed time and restore the challenge that was pending for the archived request. Both send the update and then submit it a second time to check replay rejection.
+
+```sh
+packages/circuits/consumers/solana/build.sh "$TEST_DIR/consumer.so"
+python packages/circuits/consumers/test/evm.py "$TEST_DIR"
+python packages/circuits/consumers/test/solana.py "$TEST_DIR" "$TEST_DIR/consumer.so"
+node packages/service/scripts/qualify-browser.ts "$TEST_DIR" "$WASM_DIR" "$TEST_VK_SHA256"
+```
+
+Set `SOLC` to the Solidity 0.8.30 executable. The WASM directory contains `verify.wasm` and `wasm_exec.js` from the Go build. Open the local browser test at `http://localhost:18142`. It uses the application verifier, a Web Worker, a compressed transfer and 100 warm checks.

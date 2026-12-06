@@ -12,8 +12,6 @@
     "build:worker": "esbuild src/worker.ts --bundle --format=esm --platform=neutral --main-fields=browser,module,main --conditions=workerd,worker,browser --external:sst --external:cloudflare:workers --external:node:* --external:@modelcontextprotocol/sdk/types.js --outfile=.tmp/worker.mjs",
     "test": "vitest run",
     "check": "pnpm verify:catalog && tsc --noEmit && tsc -p web/tsconfig.json --noEmit && pnpm test && pnpm build:worker && pnpm build:web",
-    "sst:install": "sst install",
-    "check:infra": "tsc -p tsconfig.infra.json --noEmit",
     "db:migrate:local": "wrangler d1 migrations apply nanofetch-service --local"
   },
   "dependencies": {

@@ -102,8 +102,7 @@ export const VARIANT_CONFIG = {
     },
     contracts: {
       chainId: ${cfg.gateway.contracts?.chainId ?? 84532},
-      verifierAddress: ${JSON.stringify(cfg.gateway.contracts?.verifierAddress ?? "")},
-      selectors: ${JSON.stringify(cfg.gateway.contracts?.selectors ?? [])} as readonly string[],
+      consumerAddress: ${JSON.stringify(cfg.gateway.contracts?.consumerAddress ?? "")},
     },
   },
 } as const;

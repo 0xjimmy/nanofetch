@@ -19,6 +19,13 @@ if [[ ! -d $target ]]; then
   chmod 755 "$temp/nitro-proof"
   mv -T "$temp" "$target"
 fi
+# Recheck a cached installation before executing any of its files.
+echo "$manifest_sha  $target/manifest.json" | sha256sum -c -
+for name in nitro-proof observation.r1cs observation.pk observation.vk; do
+  digest=$(jq -er --arg name "$name" '.sha256[$name]' "$target/manifest.json")
+  [[ $digest =~ ^[a-f0-9]{64}$ ]]
+  echo "$digest  $target/$name" | sha256sum -c -
+done
 ln -s "$target" "$temp-link"
 trap 'rm -rf "$temp"; rm -f "$temp-link"' EXIT
 # The first install can have a directory at the service path.
@@ -27,7 +34,7 @@ mv -Tf "$temp-link" proof
 cat >proof.env <<ENV
 NANOFETCH_PROOF_DIR=/opt/nanofetch/proof
 NANOFETCH_MANIFEST_SHA256=$manifest_sha
-NANOFETCH_MEASUREMENTS=/opt/nanofetch/src/measurements.json
+NANOFETCH_MEASUREMENTS=/opt/nanofetch/approved-measurements.json
 NANOFETCH_PROOF_MAX_AGE_MS=$max_age_ms
 ENV
 install -m 644 src/build/nanofetch-prover.service /etc/systemd/system/

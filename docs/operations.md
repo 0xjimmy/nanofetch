@@ -44,7 +44,7 @@ pnpm nf secrets status --stage production
 
 Rotate any internal SST secret (`ProverToken`, `FleetControlToken`, `VerifierToken`, `MppSecretKey`, `AuthSecret`):
 ```bash
-pnpm nf secrets rotate ProverToken --stage production
+pnpm nf secrets rotate ProverToken --stage qualification
 pnpm nf deploy --stage qualification --stop-after-verify
 ```
 > **Note:** Rotating `ProverToken` automatically stages the new token over private AES256 S3 to `/opt/nanofetch/prover-token.env` (`chmod 600`) on EC2 and immediately deletes the temporary S3 object. Rotating `AuthSecret` signs out active `/admin` sessions.
@@ -53,7 +53,7 @@ pnpm nf deploy --stage qualification --stop-after-verify
 
 ## 4. Manage API Keys & Remote D1 Migrations
 
-Apply SQL migrations idempotently (`0001_init.sql`, `0002_admin_and_auth.sql`):
+Apply SQL migrations idempotently in numerical order:
 ```bash
 pnpm nf d1 migrate --stage production
 ```
@@ -88,8 +88,12 @@ Only needed when modifying Go code inside `packages/tee/enclave` or `packages/te
 
 ## Install proof parameters
 
-Obtain the manifest hash and VK hash from the reviewed ceremony record. Pin both in the variant configuration. Run `pnpm nf variant sync` and `pnpm nf proof fetch`. The installer checks each artifact before it activates a release. A verifier-only install uses `pnpm nf proof fetch --verifier-only`.
+Obtain the manifest hash and VK hash from the reviewed ceremony record. Pin both in the variant configuration. Run `pnpm nf variant sync` and `pnpm nf proof fetch`. The installer checks each artifact before it activates a release. A verifier-only install uses `pnpm nf proof fetch --verifier-only`. The release mirror contains the verifier archive and numbered prover archive parts. To install a mirror, run `sha256sum -c SHA256SUMS`, extract `cat prover.tgz.part* | tar -xz -C "$RELEASE_DIR"` and run `pnpm nf proof verify --dir "$RELEASE_DIR"` against the independent pins.
 
 Before cutover, stop new observations at the ingress. Keep job status and receipt reads available. Wait for active and queued jobs to finish. Reconcile pending purchases with their original authorization. Run the forward D1 migrations, deploy the approved release, verify a fresh observation and enable new requests. Keep customer, quota and receipt records.
 
 Archive verification uses the expected policy and challenge, the signed observation time and the CA acceptance interval. [Native command](../packages/circuits/README.md)
+
+## Measure a temporary host
+
+Run `pnpm nf verify-deploy --stage qualification --mode full-zk --benchmark --json` on an isolated deployment. It stops and starts the host five times and submits 100 sequential requests. Each sample uses fresh HTTPS data and a new challenge. It records the time to readiness, time through first verification, fetch and proof durations, and peak worker RSS. The command stops the host when the measurements finish. Check the Spot quote for the host's actual zone and interval. EBS storage and applicable public address charges are separate from running-instance time.

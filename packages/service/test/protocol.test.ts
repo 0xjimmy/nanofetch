@@ -3,12 +3,13 @@ import { describe, expect, it } from "vitest";
 
 import type { OutputField } from "../src/types.ts";
 import {
-  AWS_NITRO_ROOT_PEM, canonicalJson, checkLiveFreshness, checkObservationTime, computeFeedId,
+  canonicalJson, checkLiveFreshness, checkObservationTime, computeFeedId,
   decodeCanonicalPayload, findFeedByName, findFeedByPolicyHash,
   formatScaledDecimal, getMeasurements, getPolicyCatalog, parseStrictJson, resolveRequestAndHash,
-  validateAndHashPolicy, verifyNitroAttestationDoc,
+  validateAndHashPolicy,
 } from "../src/protocol/index.ts";
-import { BUNDLED_MEASUREMENTS } from "../src/protocol/catalog.generated.ts";
+import { vectors,fixtureFor } from "./proof-fixture.ts";
+import { publicFields } from "../src/protocol/statement.ts";
 
 // Generated with Go's ComputeFeedID, LoadAndHashPolicy, and ResolveRequest.
 const goCommitments = `
@@ -221,8 +222,8 @@ describe("canonical payload", () => {
   });
 });
 
-describe("nitro attestation verification", () => {
-  it("verifies the real archived Nitro COSE_Sign1 document, chain, PCRs, and timing", async () => {
+describe("signed observation time", () => {
+  it("checks the clock against the signed time and chain bounds", async () => {
     const envelope: {canonicalPayload:string;attestationDoc:string} = JSON.parse(readFileSync(
       new URL("../../tee/verify/testdata/nitro-v2.json", import.meta.url), "utf8",
     ));
@@ -230,17 +231,7 @@ describe("nitro attestation verification", () => {
     const b64 = envelope.canonicalPayload;
     if (!feed || !b64 || !envelope.attestationDoc) throw new Error("Missing Nitro fixture");
     const decoded = await decodeCanonicalPayload(b64, feed.output);
-    const expectedPcrs = [
-      BUNDLED_MEASUREMENTS.Measurements.PCR0,
-      BUNDLED_MEASUREMENTS.Measurements.PCR1,
-      BUNDLED_MEASUREMENTS.Measurements.PCR2,
-    ] as const;
-
-    const verified = await verifyNitroAttestationDoc(envelope.attestationDoc, {
-      trustedRootPem: AWS_NITRO_ROOT_PEM,
-      expectedPcrs,
-      expectedUserDataHex: decoded.observationDigest,
-    });
+    const verified=publicFields(fixtureFor(vectors[0]!));
     expect(verified.timestampMs).toBe(1796434290163);
     expect(() => checkObservationTime(feed.policy, decoded.header, verified.timestampMs)).not.toThrow();
     expect(() => checkLiveFreshness(feed.policy, decoded.header, verified, {
@@ -261,25 +252,6 @@ describe("nitro attestation verification", () => {
       })).toThrow(/valid clock/i);
     }
 
-    // Tampered signature byte must fail Web Crypto ECDSA P-384 verification.
-    const bytes = Uint8Array.from(atob(envelope.attestationDoc), (char) => char.charCodeAt(0));
-    bytes[bytes.length - 5] = (bytes[bytes.length - 5] ?? 0) ^ 0xff;
-    const tamperedB64 = btoa(String.fromCharCode(...bytes));
-    await expect(verifyNitroAttestationDoc(tamperedB64, {
-      trustedRootPem: AWS_NITRO_ROOT_PEM, expectedPcrs, expectedUserDataHex: decoded.observationDigest,
-    })).rejects.toThrow();
-
-    // Wrong PCR0 or wrong userData must fail.
-    await expect(verifyNitroAttestationDoc(envelope.attestationDoc, {
-      trustedRootPem: AWS_NITRO_ROOT_PEM,
-      expectedPcrs: ["0".repeat(96), expectedPcrs[1], expectedPcrs[2]],
-      expectedUserDataHex: decoded.observationDigest,
-    })).rejects.toThrow(/PCR0/);
-    await expect(verifyNitroAttestationDoc(envelope.attestationDoc, {
-      trustedRootPem: AWS_NITRO_ROOT_PEM,
-      expectedPcrs,
-      expectedUserDataHex: "0".repeat(64),
-    })).rejects.toThrow(/digest/i);
     expect(() => checkObservationTime(feed.policy, decoded.header, decoded.header.startedAtMs + 60_000)).toThrow();
   });
 });

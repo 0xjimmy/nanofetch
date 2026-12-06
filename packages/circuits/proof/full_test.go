@@ -10,6 +10,7 @@ import (
 	compactvk "github.com/0xjimmy/nanofetch/packages/circuits/compact"
 	"github.com/0xjimmy/nanofetch/packages/circuits/proof"
 	"github.com/0xjimmy/nanofetch/packages/circuits/relation"
+	"github.com/0xjimmy/nanofetch/packages/circuits/release"
 	"github.com/0xjimmy/nanofetch/packages/circuits/statement"
 	"github.com/0xjimmy/nanofetch/packages/tee/protocol"
 	"github.com/0xjimmy/nanofetch/packages/tee/verifier"
@@ -19,28 +20,43 @@ import (
 	cs "github.com/consensys/gnark/constraint/bn254"
 	"github.com/consensys/gnark/frontend"
 	"github.com/consensys/gnark/frontend/cs/r1cs"
+	"github.com/consensys/gnark/logger"
+	"github.com/rs/zerolog"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 )
 
-// One disposable setup covers every operator and feed. Only public test artifacts can be exported.
+// One key covers every operator and feed. Export only public verification artifacts.
 func TestFullProof(t *testing.T) {
+	previous := logger.Logger()
+	logger.Set(zerolog.New(os.Stderr).With().Timestamp().Logger())
+	defer logger.Set(previous)
 	start := time.Now()
 	system, err := frontend.Compile(ecc.BN254.ScalarField(), r1cs.NewBuilder, &relation.Circuit{}, frontend.WithCapacity(7500000))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Logf("compile=%s constraints=%d commitments=%d", time.Since(start), system.GetNbConstraints(), len(system.GetCommitments().(constraint.Groth16Commitments)))
-	var pk g16.ProvingKey
-	var vk g16.VerifyingKey
-	if err := g16.Setup(system.(*cs.R1CS), &pk, &vk); err != nil {
-		t.Fatal(err)
-	}
+	var pk *g16.ProvingKey
 	var serialized bytes.Buffer
-	if _, err = vk.WriteTo(&serialized); err != nil {
-		t.Fatal(err)
+	if dir := os.Getenv("NANOFETCH_QUALIFICATION_RELEASE"); dir != "" {
+		var raw []byte
+		pk, raw, err = release.MatchCompiledCircuit(dir, os.Getenv("NANOFETCH_MANIFEST_SHA256"), system.(*cs.R1CS))
+		if err != nil {
+			t.Fatal(err)
+		}
+		serialized.Write(raw)
+	} else {
+		pk = new(g16.ProvingKey)
+		var vk g16.VerifyingKey
+		if err := g16.Setup(system.(*cs.R1CS), pk, &vk); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = vk.WriteTo(&serialized); err != nil {
+			t.Fatal(err)
+		}
 	}
 	key, err := proof.LoadKey(serialized.Bytes(), sha256.Sum256(serialized.Bytes()))
 	if err != nil {
@@ -101,7 +117,7 @@ func TestFullProof(t *testing.T) {
 			}
 			opts := verifier.VerifyOptions{RawPolicyJSON: rawPolicy, ExpectedPCRs: att.PCRs, ExpectedCaHash: [32]byte(raw.CanonicalPayload[98:130]), Challenge: [32]byte(raw.CanonicalPayload[147:179]), Historical: true}
 			before := time.Now()
-			e, err := proof.Prove(system.(*cs.R1CS), &pk, raw)
+			e, err := proof.Prove(system.(*cs.R1CS), pk, raw)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -131,7 +147,7 @@ func TestFullProof(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				t.Logf("disposable VK sha256=%x", sha256.Sum256(serialized.Bytes()))
+				t.Logf("qualification VK sha256=%x", sha256.Sum256(serialized.Bytes()))
 			}
 			e.Proof[0] ^= 1
 			if _, err = key.Verify(*e, opts); err == nil {

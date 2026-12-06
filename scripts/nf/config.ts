@@ -93,8 +93,7 @@ export interface NanoFetchConfig {
     };
     contracts?: {
       chainId?: number;
-      verifierAddress?: string;
-      selectors?: string[];
+      consumerAddress?: string;
     };
   };
 }
@@ -112,7 +111,6 @@ const COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 const AWS_REGION_RE = /^[a-z]{2}(-[a-z]+)+-\d+$/;
 const USD_PRICE_RE = /^\d+(?:\.\d{1,6})?$/;
 const EVM_ADDR_RE = /^0x[0-9a-fA-F]{40}$/;
-const SELECTOR_RE = /^0x[0-9a-fA-F]{8}$/;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -464,25 +462,15 @@ export function validateConfig(raw: unknown): ConfigValidationResult {
       if (!isRecord(gw.contracts)) {
         errors.push("gateway.contracts: must be an object");
       } else {
-        checkAllowedKeys(gw.contracts, ["chainId", "verifierAddress", "selectors"], "gateway.contracts", errors);
+        checkAllowedKeys(gw.contracts, ["chainId", "consumerAddress"], "gateway.contracts", errors);
         if (gw.contracts.chainId !== undefined) {
           requireInt(gw.contracts, "chainId", "gateway.contracts", errors, { min: 1 });
         }
-        const addr = optionalString(gw.contracts, "verifierAddress", "gateway.contracts", errors);
+        const addr = optionalString(gw.contracts, "consumerAddress", "gateway.contracts", errors);
         if (addr && !EVM_ADDR_RE.test(addr)) {
-          errors.push("gateway.contracts.verifierAddress: must be empty or a 0x-prefixed 40-hex EVM address");
+          errors.push("gateway.contracts.consumerAddress: must be empty or a 0x-prefixed 40-hex EVM address");
         }
-        if (gw.contracts.selectors !== undefined) {
-          if (!Array.isArray(gw.contracts.selectors)) {
-            errors.push("gateway.contracts.selectors: must be an array");
-          } else {
-            for (const [idx, sel] of gw.contracts.selectors.entries()) {
-              if (typeof sel !== "string" || !SELECTOR_RE.test(sel)) {
-                errors.push(`gateway.contracts.selectors[${idx}]: must match ^0x[0-9a-fA-F]{8}$`);
-              }
-            }
-          }
-        }
+
       }
     }
   }

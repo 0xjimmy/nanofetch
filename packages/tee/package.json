@@ -4,12 +4,7 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "check": "go test ./... && node --test fleet/*.test.ts proxy/*.test.ts verifier-lambda/*.test.ts",
-    "sst:install": "sst install",
-    "check:infra": "tsc --noEmit"
-  },
-  "devDependencies": {
-    "sst": "4.17.2"
+    "check": "tsc --noEmit && go test ./... && node --test fleet/*.test.ts proxy/*.test.ts verifier-lambda/*.test.ts"
   },
   "dependencies": {
     "@aws-sdk/client-ec2": "^3.1185.0"

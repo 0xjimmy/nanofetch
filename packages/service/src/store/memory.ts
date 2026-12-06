@@ -1,4 +1,4 @@
-import { ZK_EVIDENCE } from "../protocol/statement.ts";
+import { PROFILE_ID, ZK_EVIDENCE } from "../protocol/statement.ts";
 import type {
   ApiKeyRecord, GatewayRuntimeSettings, JobRecord, ManagedPolicyRecord,
   ObservationDetail, ObservationSummary, PurchaseRecord,
@@ -21,6 +21,7 @@ export class MemoryStore implements ServiceStore {
   private settings: GatewayRuntimeSettings | null = null;
   private readonly jobs = new Map<string, JobRecord>();
   private readonly observations = new Map<string, Omit<ObservationDetail, "evidence">>();
+  private readonly quotaOwners = new Map<string, string>();
   private readonly evidence = new Map<string, string>();
   private readonly purchases = new Map<string, PurchaseRecord>();
 
@@ -86,8 +87,13 @@ export class MemoryStore implements ServiceStore {
   async completeApiKeyObservation(keyHash: string, detail: ObservationDetail): Promise<number | null> {
     if (!detail.receipt) throw new Error("Receipt is required when completing an API key observation");
     const key = this.keys.get(keyHash);
-    if (!key || key.disabled || key.quotaUsed >= key.quotaLimit) return null;
+    if (!key) return null;
+    if (this.observations.has(detail.observationId)) {
+      return this.quotaOwners.get(detail.observationId) === keyHash ? key.quotaLimit - key.quotaUsed : null;
+    }
+    if (key.disabled || key.quotaUsed >= key.quotaLimit) return null;
     this.saveObservationSync(detail);
+    this.quotaOwners.set(detail.observationId, keyHash);
     return key.quotaLimit - ++key.quotaUsed;
   }
 
@@ -122,7 +128,7 @@ export class MemoryStore implements ServiceStore {
   async listObservations(filter: ObservationFilter = {}): Promise<ObservationSummary[]> {
     const { limit, offset } = observationPage(filter);
     return [...this.observations.values()]
-      .filter((item) => item.evidenceKind === ZK_EVIDENCE && (filter.feedName === undefined || item.feedName === filter.feedName)
+      .filter((item) => item.evidenceKind === ZK_EVIDENCE && item.profileId === PROFILE_ID && (filter.feedName === undefined || item.feedName === filter.feedName)
         && (filter.evidenceKind === undefined || item.evidenceKind === filter.evidenceKind)
         && (!filter.settledOnly || item.receipt !== null))
       .sort((left, right) => right.observedAtMs - left.observedAtMs || compareKeys(left.observationId, right.observationId))
@@ -132,7 +138,7 @@ export class MemoryStore implements ServiceStore {
 
   async getObservation(id: string): Promise<ObservationDetail | null> {
     const record = read(this.observations, id);
-    if (!record || record.evidenceKind !== ZK_EVIDENCE) return null;
+    if (!record || record.evidenceKind !== ZK_EVIDENCE || record.profileId !== PROFILE_ID) return null;
     const rawEvidence = this.evidence.get(record.r2Key);
     if (rawEvidence === undefined) throw new Error(`Missing archived evidence for observation ${id}`);
     return { ...record, ...deserializeArchivePayload(rawEvidence) };

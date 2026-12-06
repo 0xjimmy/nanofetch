@@ -26,7 +26,6 @@ export interface ProverClient {
 export interface HttpProverClientOptions {
   baseUrl?: string;
   token?: string;
-  access?: { clientId: string; clientSecret: string };
   timeoutMs?: number;
   healthTimeoutMs?: number;
   maxResponseBytes?: number;
@@ -132,10 +131,6 @@ export class HttpProverClient implements ProverClient {
   ) {
     const headers = new Headers({ Accept: accept });
     if (this.options.token) headers.set("Authorization", `Bearer ${this.options.token}`);
-    if (this.options.access) {
-      headers.set("CF-Access-Client-Id", this.options.access.clientId);
-      headers.set("CF-Access-Client-Secret", this.options.access.clientSecret);
-    }
     if (body !== undefined) headers.set("Content-Type", "application/json");
     const fetchImpl = this.options.fetch ?? fetch;
     return fetchImpl(this.baseUrl + path, {

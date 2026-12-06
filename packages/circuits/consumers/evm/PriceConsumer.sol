@@ -22,6 +22,7 @@ contract PriceConsumer {
         uint64 maxSourceAgeMs;
         bool hasSourceTime;
     }
+    uint256 private constant BASE_FIELD = 21888242871839275222246405745257275088696311157297823662689037894645226208583;
     IObservationVerifier public immutable verifier;
     bytes32 public immutable verifierCodeHash;
     address public immutable issuer;
@@ -73,7 +74,11 @@ contract PriceConsumer {
         for (uint256 offset;offset<384;) {
             uint256 width=offset==64 ? 128 : 64;
             bool finite;
-            for (uint256 i; i<width; i+=32) if(bytes32(proof[offset+i:offset+i+32])!=0) finite=true;
+            for (uint256 i; i<width; i+=32) {
+                uint256 coordinate = uint256(bytes32(proof[offset+i:offset+i+32]));
+                if (coordinate >= BASE_FIELD) revert PriceConsumer__InvalidObservation();
+                if (coordinate != 0) finite = true;
+            }
             if(!finite) revert PriceConsumer__InvalidObservation();
             offset+=width;
         }

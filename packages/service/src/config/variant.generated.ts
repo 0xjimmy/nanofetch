@@ -43,8 +43,7 @@ export const VARIANT_CONFIG = {
     },
     contracts: {
       chainId: 84532,
-      verifierAddress: "",
-      selectors: [] as readonly string[],
+      consumerAddress: "",
     },
   },
 } as const;

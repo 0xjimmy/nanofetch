@@ -1,31 +1,54 @@
+import { verifyObservationLocally } from "../../../service/web/src/lib/verification/verify-core.ts";
+
 async function measure() {
-  const start = performance.now();
-  importScripts("./wasm_exec.js");
-  const read = async (name) => new Uint8Array(await (await fetch(name)).arrayBuffer());
-  const [wasm, key, digest, data] = await Promise.all(["verify.wasm", "compact.key", "digest.bin", "input.bin"].map(read));
-  const fetched = performance.now();
-  const proof = data.subarray(91);
-  const go = new Go();
-  const { instance } = await WebAssembly.instantiate(wasm, go.importObject);
-  void go.run(instance);
-  const keyDigest = new Uint8Array(await crypto.subtle.digest("SHA-256", key));
-  if (!loadNanoFetchKey(key, keyDigest)) throw Error("Test key rejected");
-  const initialized = performance.now();
-  const check = () => {
-    const before = performance.now();
-    if (!verifyNanoFetchProof(proof, digest)) throw Error("Test proof rejected");
-    return performance.now() - before;
+  const request = await (await fetch("/request.json")).json();
+  const run = async (expected, input = request) => {
+    const start = performance.now();
+    const result = await verifyObservationLocally(input);
+    if (result.ok !== expected) throw Error(result.error ?? "Invalid proof accepted.");
+    return performance.now() - start;
   };
-  const first = check();
-  const warm = Array.from({ length: 100 }, check).sort((a,b) => a-b);
-  for (const offset of [0,64,192,256,320]) {
-    const bad = proof.slice();
-    bad.fill(255,offset,offset+32);
-    if (verifyNanoFetchProof(bad,digest)) throw Error("Invalid point accepted");
+  const start = performance.now();
+  const cold = await run(true);
+  const ready = performance.getEntriesByName("nanofetch-verifier-ready")[0].startTime;
+  const resources = performance
+    .getEntriesByType("resource")
+    .filter((r) => new URL(r.name).pathname.startsWith("/proof/"));
+  const fetched = Math.max(...resources.map((r) => r.responseEnd));
+  const warm = [];
+  for (let i = 0; i < 100; i++) warm.push(await run(true));
+  warm.sort((a, b) => a - b);
+  for (const offset of [0, 64, 192, 256, 320]) {
+    const bytes = Uint8Array.from(atob(request.evidence.proof), (c) => c.charCodeAt(0));
+    bytes.fill(255, offset, offset + 32);
+    await run(false, {
+      ...request,
+      evidence: { ...request.evidence, proof: btoa(String.fromCharCode(...bytes)) },
+    });
   }
-  digest[0] ^= 1;
-  if (verifyNanoFetchProof(proof,digest)) throw Error("Changed statement accepted");
-  return {userAgent:navigator.userAgent,crossOriginIsolated,downloadMs:fetched-start,
-    initializationMs:initialized-fetched,firstMs:first,warmP50Ms:warm[49],warmP95Ms:warm[94]};
+  const bytes = Uint8Array.from(atob(request.evidence.publicPayload), (c) => c.charCodeAt(0));
+  bytes[bytes.length - 1] ^= 1;
+  await run(false, {
+    ...request,
+    evidence: { ...request.evidence, publicPayload: btoa(String.fromCharCode(...bytes)) },
+  });
+  return {
+    userAgent: navigator.userAgent,
+    crossOriginIsolated,
+    downloadMs: fetched - start,
+    initializationMs: ready - fetched,
+    firstVerificationMs: start + cold - ready,
+    coldTotalMs: cold,
+    warmP50Ms: warm[49],
+    warmP95Ms: warm[94],
+    resources: resources.map((r) => ({
+      name: new URL(r.name).pathname,
+      encoded: r.encodedBodySize,
+      decoded: r.decodedBodySize,
+    })),
+    invalidRejected: 6,
+  };
 }
-measure().then(postMessage.bind(self)).catch(error => postMessage({error:String(error)}));
+measure()
+  .then((result) => postMessage(result))
+  .catch((error) => postMessage({ error: String(error) }));

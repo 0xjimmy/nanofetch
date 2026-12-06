@@ -203,8 +203,7 @@
           "additionalProperties": false,
           "properties": {
             "chainId": { "type": "integer", "minimum": 1 },
-            "verifierAddress": { "type": "string" },
-            "selectors": { "type": "array", "items": { "type": "string", "pattern": "^0x[0-9a-fA-F]{8}$" } }
+            "consumerAddress": { "type": "string" }
           }
         }
       }

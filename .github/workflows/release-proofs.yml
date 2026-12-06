@@ -21,7 +21,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           dir=$(jq -er .dir release-result.json)
-          verifier=(manifest.json observation.vk compact.key Verifier.sol consumer.so verify.wasm wasm_exec.js nitro-proof ceremony.json)
+          verifier=(manifest.json observation.vk compact.key Verifier.sol PriceConsumer.sol evm.json consumer.so verify.wasm wasm_exec.js nitro-proof ceremony.json)
           tar -czf verifier.tgz -C "$dir" "${verifier[@]}"
-          tar -czf prover.tgz -C "$dir" "${verifier[@]}" observation.r1cs observation.pk
-          gh release create "$GITHUB_REF_NAME" verifier.tgz prover.tgz --verify-tag --title "NanoFetch proof parameters $GITHUB_REF_NAME" --notes "The manifest authenticates each file."
+          tar -czf - -C "$dir" "${verifier[@]}" observation.r1cs observation.pk | split -b 1G -d -a 3 - prover.tgz.part
+          sha256sum verifier.tgz prover.tgz.part* > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" verifier.tgz prover.tgz.part* SHA256SUMS --verify-tag --title "NanoFetch proof parameters $GITHUB_REF_NAME" --notes "The manifest authenticates each file."

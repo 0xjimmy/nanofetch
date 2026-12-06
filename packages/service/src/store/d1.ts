@@ -191,50 +191,34 @@ export class D1R2Store implements ServiceStore {
 
   async completeApiKeyObservation(keyHash: string, detail: ObservationDetail): Promise<number | null> {
     if (!detail.receipt) throw new Error("Receipt is required when completing an API key observation");
-    const r2Key = observationR2Key(detail.observationId);
+    // A concurrent attempt must never replace or delete the winning evidence.
+    const r2Key = observationR2Key(detail.observationId + "/" + crypto.randomUUID());
     await this.blobs.putJson(r2Key, serializeArchivePayload(detail));
-    const insertObs = this.db.prepare(`
+    const insert = this.db.prepare(`
       INSERT INTO observations (
         observation_id, feed_name, feed_id, policy_hash, request_hash, ca_bundle_hash, observed_at_ms,
         source_timestamp_ms, evidence_kind, profile_id, protocol_version, decoded_json, r2_key,
-        receipt_json, created_at_ms
+        receipt_json, created_at_ms, quota_key_hash
       )
-      SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-      WHERE EXISTS (
-        SELECT 1 FROM api_keys WHERE key_hash = ? AND disabled = 0 AND quota_used < quota_limit
-      )
-      ON CONFLICT(observation_id) DO UPDATE SET
-        feed_name = excluded.feed_name, feed_id = excluded.feed_id, policy_hash = excluded.policy_hash,
-        request_hash = excluded.request_hash, ca_bundle_hash = excluded.ca_bundle_hash,
-        observed_at_ms = excluded.observed_at_ms, source_timestamp_ms = excluded.source_timestamp_ms,
-        evidence_kind = excluded.evidence_kind, profile_id = excluded.profile_id,
-        protocol_version = excluded.protocol_version, decoded_json = excluded.decoded_json,
-        r2_key = excluded.r2_key, receipt_json = excluded.receipt_json
+      SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, key_hash FROM api_keys
+      WHERE key_hash = ? AND disabled = 0 AND quota_used < quota_limit
+      ON CONFLICT(observation_id) DO NOTHING
     `).bind(
       detail.observationId, detail.feedName, detail.feedId, detail.policyHash, detail.requestHash,
       detail.caBundleHash, detail.observedAtMs, detail.sourceTimestampMs, detail.evidenceKind,
       detail.profileId, detail.protocolVersion, JSON.stringify(detail.decoded), r2Key,
-      jsonOrNull(detail.receipt), detail.createdAtMs,
-      keyHash,
+      jsonOrNull(detail.receipt), detail.createdAtMs, keyHash,
     );
-    const updateQuota = this.db.prepare(`
-      UPDATE api_keys SET quota_used = quota_used + 1
-      WHERE key_hash = ? AND disabled = 0 AND quota_used < quota_limit
-      RETURNING quota_limit - quota_used AS remaining
-    `).bind(keyHash);
-    let quotaResult;
-    try {
-      [, quotaResult] = await this.db.batch<{ remaining: number }>([insertObs, updateQuota]);
-    } catch (error) {
-      await this.blobs.remove(r2Key).catch(() => {});
-      throw error;
-    }
-    const remaining = quotaResult?.results?.[0]?.remaining;
-    if (typeof remaining !== "number") {
-      await this.blobs.remove(r2Key).catch(() => {});
-      return null;
-    }
-    return remaining;
+    const read = this.db.prepare(`
+      SELECT r2_key AS r2Key, quota_limit - quota_used AS remaining FROM observations
+      JOIN api_keys ON observations.quota_key_hash = api_keys.key_hash
+      WHERE observation_id = ? AND key_hash = ?
+    `).bind(detail.observationId, keyHash);
+    // If the database response is lost after commit, the archive still owns its object.
+    const [, saved] = await this.db.batch<{ r2Key: string; remaining: number }>([insert, read]);
+    const row = saved?.results[0];
+    if (row?.r2Key !== r2Key) await this.blobs.remove(r2Key);
+    return row?.remaining ?? null;
   }
 
   async createJob(job: JobRecord): Promise<void> {
@@ -311,7 +295,7 @@ export class D1R2Store implements ServiceStore {
         source_timestamp_ms AS sourceTimestampMs, evidence_kind AS evidenceKind, profile_id AS profileId,
         protocol_version AS protocolVersion, decoded_json AS decodedJson, r2_key AS r2Key, receipt_json AS receiptJson,
         created_at_ms AS createdAtMs FROM observations
-      WHERE evidence_kind = 'zk-nitro-v3' AND (?1 IS NULL OR feed_name = ?1) AND (?2 IS NULL OR evidence_kind = ?2)
+      WHERE evidence_kind = 'zk-nitro-v3' AND profile_id = 'nitro-direct-gnark-groth16-bn254-1' AND (?1 IS NULL OR feed_name = ?1) AND (?2 IS NULL OR evidence_kind = ?2)
         AND (?3 = 0 OR receipt_json IS NOT NULL)
       ORDER BY observed_at_ms DESC, observation_id ASC LIMIT ?4 OFFSET ?5
     `).bind(filter.feedName ?? null, filter.evidenceKind ?? null, settledOnly, limit, offset).all<ObservationRow>();
@@ -324,7 +308,7 @@ export class D1R2Store implements ServiceStore {
         request_hash AS requestHash, ca_bundle_hash AS caBundleHash, observed_at_ms AS observedAtMs,
         source_timestamp_ms AS sourceTimestampMs, evidence_kind AS evidenceKind, profile_id AS profileId,
         protocol_version AS protocolVersion, decoded_json AS decodedJson, r2_key AS r2Key, receipt_json AS receiptJson,
-        created_at_ms AS createdAtMs FROM observations WHERE observation_id = ? AND evidence_kind = 'zk-nitro-v3'
+        created_at_ms AS createdAtMs FROM observations WHERE observation_id = ? AND evidence_kind = 'zk-nitro-v3' AND profile_id = 'nitro-direct-gnark-groth16-bn254-1'
     `).bind(id).first<ObservationRow>();
     if (!row) return null;
     const raw = await this.blobs.getText(row.r2Key);

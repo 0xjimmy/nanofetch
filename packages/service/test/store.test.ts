@@ -15,6 +15,7 @@ const migration = readFileSync(new URL("../migrations/0001_init.sql", import.met
 function sqliteD1() {
   const sqlite = new DatabaseSync(":memory:");
   sqlite.exec(migration);
+  sqlite.exec(readFileSync(new URL("../migrations/0003_remove_proof_cache.sql", import.meta.url), "utf8"));
   const calls: { query: string; bindings: unknown[] }[] = [];
   const db = {
     prepare(query: string) {
@@ -173,6 +174,9 @@ function exerciseStore(makeStore: () => { store: ServiceStore; close?: () => voi
         },
       };
       expect(await store.completeApiKeyObservation(key.keyHash, first)).toBe(0);
+      expect(await store.completeApiKeyObservation(key.keyHash, { ...first, decoded: { price: "13" } })).toBe(0);
+      expect((await store.getObservation(first.observationId))?.decoded).toEqual(first.decoded);
+      expect((await store.getApiKeyByHash(key.keyHash))?.quotaUsed).toBe(1);
       expect(await store.completeApiKeyObservation(key.keyHash, { ...first, observationId: "obs-overflow" })).toBeNull();
       expect(await store.getObservation("obs-overflow")).toBeNull();
       expect((await store.getObservation("obs-custom"))?.policy?.name).toBe("custom-price");
@@ -224,6 +228,23 @@ describe("MemoryStore", () => {
   });
 });
 
+it("requires drained jobs and preserves purchases across the cutover", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec(migration);
+    db.exec("INSERT INTO purchases(purchase_id,protocol,amount,status,created_at_ms) VALUES('paid','x402','1','pending',1)");
+    db.exec("INSERT INTO jobs(job_id,evidence_kind,auth_mode,status,steps_json,created_at_ms,updated_at_ms) VALUES('work','unsupported','x402','running','[]',1,1)");
+    const cutover=readFileSync(new URL("../migrations/0003_remove_proof_cache.sql",import.meta.url),"utf8");
+    db.exec("BEGIN");
+    expect(()=>db.exec(cutover)).toThrow(/CHECK/);
+    db.exec("ROLLBACK");
+    db.exec("UPDATE jobs SET status='completed'");
+    db.exec(cutover);
+    expect(db.prepare("SELECT status FROM purchases").get()?.status).toBe("pending");
+    expect(db.prepare("SELECT count(*) AS n FROM jobs").get()?.n).toBe(1);
+  } finally { db.close(); }
+});
+
 describe("D1R2Store", () => {
   exerciseStore(() => {
     const { db, sqlite } = sqliteD1();
@@ -258,7 +279,7 @@ describe("D1R2Store", () => {
     }
   });
 
-  it("rejects unwrapped archive blobs and cleans up R2 objects if a D1 batch fails", async () => {
+  it("keeps evidence available when a D1 commit cannot be confirmed", async () => {
     const { deserializeArchivePayload } = await import("../src/store/interface.ts");
     expect(() => deserializeArchivePayload(JSON.stringify({ evidenceKind: "raw-nitro-v2" }))).toThrow(/Invalid archived/);
     const { db, sqlite } = sqliteD1();
@@ -273,7 +294,8 @@ describe("D1R2Store", () => {
       await expect(store.completeApiKeyObservation(key.keyHash, {
         ...observation, observationId: "obs-cleanup", receipt: { protocol: "api-key", status: "quota_used" },
       })).rejects.toThrow("D1 batch rejected");
-      expect(r2Mock.objects.has("observations/zk-nitro-v3/obs-cleanup.json")).toBe(false);
+      expect(r2Mock.objects.size).toBe(1);
+      expect(await store.getObservation("obs-cleanup")).toBeNull();
     } finally {
       sqlite.close();
     }

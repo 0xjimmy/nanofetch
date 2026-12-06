@@ -326,7 +326,7 @@ export interface ServiceHealthResponse {
   };
   contracts?: {
     chainId: number;
-    verifierAddress?: string;
+    consumerAddress?: string;
   };
 }
 

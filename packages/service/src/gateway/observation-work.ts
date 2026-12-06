@@ -1,3 +1,4 @@
+import { observationR2Key } from "../store/interface.ts";
 import { publicFields } from "../protocol/statement.ts";
 import { VARIANT_CONFIG } from "../config/variant.generated.ts";
 import { VerifierUnavailable, ZK_EVIDENCE, ZK_MAX_AGE_MS } from "../prover/zk.ts";
@@ -243,7 +244,7 @@ export async function finishObservation(
     observedAtMs, sourceTimestampMs: header.sourceTimestampMs,
     evidenceKind: envelope.evidenceKind, profileId: envelope.profileId, protocolVersion: 2,
     decoded: decoded.values, receipt: null, createdAtMs: Date.now(),
-    r2Key: `observations/${observationId}.json`, evidence: envelope,
+    r2Key: observationR2Key(observationId), evidence: envelope,
     // Snapshot inline and admin-managed custom policies in R2 so later admin edits or deletions never break archive replay.
     ...(selected.feedName === null || selected.source === "custom" ? { policy: selected.policy } : {}),
   };

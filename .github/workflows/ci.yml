@@ -40,10 +40,6 @@ jobs:
         run: |
           pnpm sst:install
           pnpm check:infra
-          pnpm --dir packages/tee sst:install
-          pnpm --dir packages/tee check:infra
-          pnpm --dir packages/service sst:install
-          pnpm --dir packages/service check:infra
 
       - name: Run local sandbox end-to-end smoke test
         run: pnpm nf sandbox --smoke-test
@@ -58,7 +54,21 @@ jobs:
         with:
           go-version-file: packages/circuits/go.mod
           cache-dependency-path: packages/circuits/go.sum
-      - name: Run the circuit with disposable parameters
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: pnpm/action-setup@v4
+      - name: Load published parameters when the reviewed pins are present
+        run: |
+          set -euo pipefail
+          pin=$(jq -r .trust.proofRelease.manifestSha256 nanofetch.config.json)
+          if [[ -n "$pin" ]]; then
+            pnpm install --frozen-lockfile
+            pnpm nf proof fetch --json > "$RUNNER_TEMP/proof-release.json"
+            echo "NANOFETCH_QUALIFICATION_RELEASE=$(jq -er .dir "$RUNNER_TEMP/proof-release.json")" >> "$GITHUB_ENV"
+            echo "NANOFETCH_MANIFEST_SHA256=$pin" >> "$GITHUB_ENV"
+          fi
+      - name: Prove the full statement
         working-directory: packages/circuits
         env:
           GOMEMLIMIT: 9GiB
@@ -71,3 +81,26 @@ jobs:
           name: hardware-proof-test-only
           path: ${{ runner.temp }}/hardware-proof
           retention-days: 7
+
+      - name: Verify the same hardware proof on EVM and Solana
+        working-directory: packages/circuits/consumers
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/sbf-target
+          SOLANA_PLATFORM_TOOLS: ${{ runner.temp }}/platform-tools
+          SOLC: ${{ runner.temp }}/solc
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl --fail --location --retry 3 -o solc https://github.com/ethereum/solidity/releases/download/v0.8.30/solc-static-linux
+          curl --fail --location --retry 3 -o sdk.tar.bz2 https://github.com/anza-xyz/platform-tools/releases/download/v1.58/platform-tools-linux-x86_64.tar.bz2
+          echo "f3e987dc6ecebd4bd350c48edcbc320b46cf9e3109bd3fc3d88f1acaf4c428f7  solc" | sha256sum -c -
+          echo "7b82eb420b5aebd1e5590db0ae25c523eca06724d4238ae02139690535636c37  sdk.tar.bz2" | sha256sum -c -
+          chmod +x solc
+          mkdir "$SOLANA_PLATFORM_TOOLS"
+          tar -xjf sdk.tar.bz2 -C "$SOLANA_PLATFORM_TOOLS"
+          python3 -m venv chain-test
+          chain-test/bin/pip install web3==8.0.0 eth-tester==0.14.0b1 py-evm==0.12.1b1 solders==0.29.0
+          cd "$GITHUB_WORKSPACE/packages/circuits/consumers"
+          solana/build.sh "$RUNNER_TEMP/consumer.so"
+          "$RUNNER_TEMP/chain-test/bin/python" test/evm.py "$RUNNER_TEMP/hardware-proof"
+          "$RUNNER_TEMP/chain-test/bin/python" test/solana.py "$RUNNER_TEMP/hardware-proof" "$RUNNER_TEMP/consumer.so"

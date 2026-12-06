@@ -8,7 +8,7 @@ import { MemoryStore } from "../../src/store/index.ts";
 import type { ProverObserveResult } from "../../src/prover/index.ts";
 import * as api from "../src/lib/api.ts";
 import { archivedCommitments, archivedStartedAtMs } from "../src/lib/evidence.ts";
-import { DEFAULT_VERIFIER_SELECTORS, payAndObserve, replayPaymentAttempt, submitCalldata } from "../src/lib/wallet.ts";
+import { CONSUME_SELECTOR, payAndObserve, replayPaymentAttempt, submitCalldata } from "../src/lib/wallet.ts";
 import type { SavedPaymentAttempt } from "../src/lib/wallet.ts";
 
 const gateway = "https://nanofetch.example";
@@ -152,18 +152,18 @@ it.each(["mpp", "x402"] as const)("signs %s and does not settle a failed ZK requ
   expect(wrongUsd).toMatch(/maxAmount|Exceeds|amount|No method found/i);
   expect(settle).toHaveBeenCalledTimes(1);
   await expect(submitCalldata({
-    chainId: 84532, verifierAddress: "0x0000000000000000000000000000000000000003",
-    trustedVerifierAddress: "0x0000000000000000000000000000000000000004", trustedChainId: 1,
-    calldata: `${DEFAULT_VERIFIER_SELECTORS[0]}00`,
+    chainId: 84532, consumerAddress: "0x0000000000000000000000000000000000000003",
+    trustedConsumerAddress: "0x0000000000000000000000000000000000000004", trustedChainId: 1,
+    calldata: `${CONSUME_SELECTOR}00`,
   })).rejects.toThrow(/chain/i);
   await expect(submitCalldata({
-    chainId: 84532, verifierAddress: "0x0000000000000000000000000000000000000003",
-    trustedVerifierAddress: "0x0000000000000000000000000000000000000004", trustedChainId: 84532,
-    calldata: `${DEFAULT_VERIFIER_SELECTORS[0]}00`,
+    chainId: 84532, consumerAddress: "0x0000000000000000000000000000000000000003",
+    trustedConsumerAddress: "0x0000000000000000000000000000000000000004", trustedChainId: 84532,
+    calldata: `${CONSUME_SELECTOR}00`,
   })).rejects.toThrow(/pinned/i);
   await expect(submitCalldata({
-    chainId: 84532, verifierAddress: "0x0000000000000000000000000000000000000003",
-    trustedVerifierAddress: "0x0000000000000000000000000000000000000003", trustedChainId: 84532,
+    chainId: 84532, consumerAddress: "0x0000000000000000000000000000000000000003",
+    trustedConsumerAddress: "0x0000000000000000000000000000000000000003", trustedChainId: 84532,
     calldata: "0xdeadbeef",
   })).rejects.toThrow(/disallowed/i);
 
@@ -181,9 +181,9 @@ it.each(["mpp", "x402"] as const)("signs %s and does not settle a failed ZK requ
   });
   vi.stubGlobal("window", { location: { origin: "https://demo.example" }, ethereum: { request: txRequest } });
   const txHash = await submitCalldata({
-    chainId: 84532, verifierAddress: "0x0000000000000000000000000000000000000003",
-    trustedVerifierAddress: "0x0000000000000000000000000000000000000003", trustedChainId: 84532,
-    calldata: `${DEFAULT_VERIFIER_SELECTORS[0]}00`,
+    chainId: 84532, consumerAddress: "0x0000000000000000000000000000000000000003",
+    trustedConsumerAddress: "0x0000000000000000000000000000000000000003", trustedChainId: 84532,
+    calldata: `${CONSUME_SELECTOR}00`,
   });
   expect(txHash).toBe(sentTx);
   expect(txRequest.mock.calls.filter(([req]) => req.method === "eth_chainId").length).toBeGreaterThanOrEqual(2);
@@ -191,8 +191,8 @@ it.each(["mpp", "x402"] as const)("signs %s and does not settle a failed ZK requ
   forceWrongChainOnSend = true;
   sendCalls = 2;
   await expect(submitCalldata({
-    chainId: 84532, verifierAddress: "0x0000000000000000000000000000000000000003",
-    trustedVerifierAddress: "0x0000000000000000000000000000000000000003", trustedChainId: 84532,
-    calldata: `${DEFAULT_VERIFIER_SELECTORS[0]}00`,
+    chainId: 84532, consumerAddress: "0x0000000000000000000000000000000000000003",
+    trustedConsumerAddress: "0x0000000000000000000000000000000000000003", trustedChainId: 84532,
+    calldata: `${CONSUME_SELECTOR}00`,
   })).rejects.toThrow(/chain/i);
 });

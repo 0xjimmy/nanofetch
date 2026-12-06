@@ -3,10 +3,15 @@ package release
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"github.com/0xjimmy/nanofetch/packages/circuits/proof"
 	"github.com/consensys/gnark-crypto/ecc"
+	"github.com/consensys/gnark/backend"
+	g16 "github.com/consensys/gnark/backend/groth16/bn254"
 	mpc "github.com/consensys/gnark/backend/groth16/bn254/mpcsetup"
+	"github.com/consensys/gnark/backend/solidity"
 	cs "github.com/consensys/gnark/constraint/bn254"
 	"github.com/consensys/gnark/frontend"
 	"github.com/consensys/gnark/frontend/cs/r1cs"
@@ -68,6 +73,37 @@ func TestVerifyCeremony(t *testing.T) {
 	}
 	pin := fmt.Sprintf("%x", sha256.Sum256(raw))
 	if err = Finalize(dir, pin, filepath.Join(dir, "out")); err != nil {
+		t.Fatal(err)
+	}
+	keyRaw, err := os.ReadFile(filepath.Join(dir, "out", "observation.vk"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := proof.LoadKey(keyRaw, sha256.Sum256(keyRaw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkFile, err := os.Open(filepath.Join(dir, "out", "observation.pk"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pkFile.Close()
+	var pk g16.ProvingKey
+	if _, err = pk.ReadFrom(pkFile); err != nil {
+		t.Fatal(err)
+	}
+	w, err := frontend.NewWitness(&setupCircuit{A: 3, B: 4, X: 2, Y: 3}, ecc.BN254.ScalarField())
+	if err != nil {
+		t.Fatal(err)
+	}
+	observation, err := g16.Prove(system, &pk, w, solidity.WithProverTargetSolidityVerifier(backend.GROTH16))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var digest [32]byte
+	binary.BigEndian.PutUint64(digest[8:16], 3)
+	binary.BigEndian.PutUint64(digest[24:], 4)
+	if err = key.Check(observation.MarshalSolidity(), digest); err != nil {
 		t.Fatal(err)
 	}
 	if err = os.WriteFile(filepath.Join(dir, "phase2"), []byte("changed"), 0600); err != nil {

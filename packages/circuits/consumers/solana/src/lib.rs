@@ -11,6 +11,10 @@ use solana_program::{
 
 entrypoint!(process_instruction);
 const INVALID: ProgramError = ProgramError::InvalidInstructionData;
+const BASE_FIELD: [u8; 32] = [
+    48, 100, 78, 114, 225, 49, 160, 41, 184, 80, 69, 182, 129, 129, 88, 93, 151, 129, 106, 145,
+    104, 113, 202, 141, 60, 32, 140, 22, 216, 124, 253, 71,
+];
 const ORDER: [u8; 32] = [
     48, 100, 78, 114, 225, 49, 160, 41, 184, 80, 69, 182, 129, 129, 88, 93, 40, 51, 232, 72, 121,
     185, 112, 145, 67, 225, 245, 147, 240, 0, 0, 1,
@@ -42,6 +46,12 @@ fn pairing(pairs: &[u8]) -> ProgramResult {
     Ok(())
 }
 fn verify(key: &[u8], proof: &[u8], digest: &[u8; 32]) -> ProgramResult {
+    if proof
+        .chunks_exact(32)
+        .any(|coordinate| coordinate >= BASE_FIELD.as_slice())
+    {
+        return Err(INVALID);
+    }
     if key.len() != KEY_SIZE || proof.len() != 384 {
         return Err(INVALID);
     }

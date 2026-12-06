@@ -20,6 +20,8 @@ type Manifest struct {
 	Gnark        string            `json:"gnark"`
 	Crypto       string            `json:"gnarkCrypto"`
 	Go           string            `json:"go"`
+	Solc         string            `json:"solc"`
+	SolanaTools  string            `json:"solanaPlatformTools"`
 	PublicInputs []string          `json:"publicInputs"`
 	Commitments  int               `json:"commitments"`
 	Files        map[string]string `json:"sha256"`
@@ -37,10 +39,10 @@ func ReadManifest(dir, pin string) (Manifest, error) {
 	if _, err = protocol.DecodeObject(b, &m); err != nil {
 		return m, err
 	}
-	if m.Profile != statement.Profile || m.Encoding != "bn254-affine-be-384" || m.Gnark != "v0.16.5" || m.Crypto != "v0.22.1-0.20261109214502-1b28c4e97311" || m.Go == "" || len(m.PublicInputs) != 2 || m.PublicInputs[0] != "statementHashHi" || m.PublicInputs[1] != "statementHashLo" || m.Commitments != 1 {
+	if m.Profile != statement.Profile || m.Encoding != "bn254-affine-be-384" || m.Gnark != "v0.16.5" || m.Crypto != "v0.22.1-0.20261109214502-1b28c4e97311" || m.Go != "go1.26.8" || m.Solc != "0.8.30+commit.73712a01" || m.SolanaTools != "v1.58" || len(m.PublicInputs) != 2 || m.PublicInputs[0] != "statementHashHi" || m.PublicInputs[1] != "statementHashLo" || m.Commitments != 1 {
 		return m, fmt.Errorf("unsupported proof manifest")
 	}
-	for _, name := range []string{"observation.r1cs", "observation.pk", "observation.vk", "compact.key", "Verifier.sol", "verify.wasm", "wasm_exec.js", "consumer.so", "ceremony.json", "nitro-proof"} {
+	for _, name := range []string{"observation.r1cs", "observation.pk", "observation.vk", "compact.key", "Verifier.sol", "PriceConsumer.sol", "evm.json", "verify.wasm", "wasm_exec.js", "consumer.so", "ceremony.json", "nitro-proof"} {
 		if _, err := protocol.ParseHex32(m.Files[name], name); err != nil {
 			return m, err
 		}
@@ -86,18 +88,50 @@ func LoadProver(dir, pin string) (*cs.R1CS, *g16.ProvingKey, error) {
 		return nil, nil, err
 	}
 	var system cs.R1CS
-	var pk g16.ProvingKey
 	if err := readPinned(dir, "observation.r1cs", m.Files["observation.r1cs"], &system); err != nil {
 		return nil, nil, err
 	}
-	if err := checkSystem(&system); err != nil {
+	pk, err := loadProvingKey(dir, m, &system)
+	return &system, pk, err
+}
+
+// MatchCompiledCircuit ensures the reviewed parameters correspond to the current Go source.
+func MatchCompiledCircuit(dir, pin string, system *cs.R1CS) (*g16.ProvingKey, []byte, error) {
+	m, err := ReadManifest(dir, pin)
+	if err != nil {
 		return nil, nil, err
 	}
-	if err := readPinned(dir, "observation.pk", m.Files["observation.pk"], &pk); err != nil {
+	digest := sha256.New()
+	if _, err = system.WriteTo(digest); err != nil {
 		return nil, nil, err
+	}
+	if fmt.Sprintf("%x", digest.Sum(nil)) != m.Files["observation.r1cs"] {
+		return nil, nil, fmt.Errorf("compiled circuit digest mismatch")
+	}
+	pk, err := loadProvingKey(dir, m, system)
+	if err != nil {
+		return nil, nil, err
+	}
+	raw, err := protocol.ReadFileBounded(filepath.Join(dir, "observation.vk"), 65536)
+	if err != nil {
+		return nil, nil, err
+	}
+	if fmt.Sprintf("%x", sha256.Sum256(raw)) != m.Files["observation.vk"] {
+		return nil, nil, fmt.Errorf("verification key digest mismatch")
+	}
+	return pk, raw, nil
+}
+
+func loadProvingKey(dir string, m Manifest, system *cs.R1CS) (*g16.ProvingKey, error) {
+	if err := checkSystem(system); err != nil {
+		return nil, err
+	}
+	var pk g16.ProvingKey
+	if err := readPinned(dir, "observation.pk", m.Files["observation.pk"], &pk); err != nil {
+		return nil, err
 	}
 	if len(pk.CommitmentKeys) != m.Commitments {
-		return nil, nil, fmt.Errorf("setup commitment count differs")
+		return nil, fmt.Errorf("setup commitment count differs")
 	}
-	return &system, &pk, nil
+	return &pk, nil
 }

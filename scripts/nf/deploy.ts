@@ -383,6 +383,7 @@ Options:
           "protocol",
           "enclave",
           "parent",
+          "verifier",
         ],
         { env: sstEnv },
       );
@@ -475,7 +476,7 @@ Options:
       // Hash-gated proof release install on EC2
       await runSsmShell(
         instanceId,
-        [`bash /opt/nanofetch/src/build/install-prover.sh ${artifactBucket} ${proofTarSha} ${config.trust.proofRelease.manifestSha256} ${config.aws.proofMaxAgeMs}`],
+        [`printf %s '${Buffer.from(JSON.stringify({Measurements:{PCR0:expectedPcrs[0],PCR1:expectedPcrs[1],PCR2:expectedPcrs[2]}})).toString("base64")}' | base64 -d > /opt/nanofetch/approved-measurements.json && bash /opt/nanofetch/src/build/install-prover.sh ${artifactBucket} ${proofTarSha} ${config.trust.proofRelease.manifestSha256} ${config.aws.proofMaxAgeMs}`],
         sstEnv,
         600,
       );

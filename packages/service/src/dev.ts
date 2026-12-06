@@ -1,4 +1,3 @@
-import { readFile } from "node:fs/promises";
 import { serve } from "@hono/node-server";
 import { isAddress } from "viem";
 
@@ -56,18 +55,14 @@ const paymentGate = recipient && isAddress(recipient) && secretKey ? createPayme
 const pricing = { ...DEFAULT_PRICING };
 if (env["PRICE_ZK_USD"]) pricing[ZK_EVIDENCE] = env["PRICE_ZK_USD"];
 
-const verifierAddress = env["VERIFIER_CONTRACT_ADDRESS"];
-const chain = env["VERIFIER_CHAIN_ID"];
+const consumerAddress = env["CONSUMER_CONTRACT_ADDRESS"];
+const chain = env["CONSUMER_CHAIN_ID"];
 const chainId = Number(chain || "84532");
-const contracts = (verifierAddress || chain) && Number.isSafeInteger(chainId) && chainId > 0
-  ? { chainId, ...(verifierAddress ? { verifierAddress } : {}) }
+const contracts = (consumerAddress || chain) && Number.isSafeInteger(chainId) && chainId > 0
+  ? { chainId, ...(consumerAddress ? { consumerAddress } : {}) }
   : undefined;
 
-const nitroRootFile = env["NITRO_ROOT_PEM_FILE"];
-const nitroRootPem = env["NITRO_ROOT_PEM"] ?? (nitroRootFile ? await readFile(nitroRootFile, "utf8") : undefined);
 const nitroTrust = parseNitroTrustEnv({
-  NITRO_ROOT_PEM: nitroRootPem,
-  NITRO_EXPECTED_PCRS: env["NITRO_EXPECTED_PCRS"],
   TRUSTED_CA_HASHES: env["TRUSTED_CA_HASHES"],
 });
 
@@ -122,6 +117,6 @@ const port = Number(env["PORT"] || "8787");
 serve({ fetch: app.fetch, port, hostname: "127.0.0.1" }, ({ port: bound }) => {
   console.info(
     `${VARIANT_CONFIG.variant.name} service listens on http://127.0.0.1:${bound}` +
-    (sandbox ? ` [SANDBOX MODE | demoKey=${demoKey} | adminEmail=${adminEmails[0] ?? "none"}]` : ""),
+    (sandbox ? ` [SANDBOX MODE | adminEmail=${adminEmails[0] ?? "none"}]` : ""),
   );
 });

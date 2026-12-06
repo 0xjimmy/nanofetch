@@ -105,7 +105,7 @@ describe("cost estimator", () => {
 });
 
 describe("variant sync & browser trust VK integrity", () => {
-  it("verifies trust.generated.ts embedded base64 VKs match SHA-256 pins in nanofetch.config.json", () => {
+  it("verifies trust.generated.ts pins the configured verification key digest in nanofetch.config.json", () => {
     const { config } = loadConfig();
     const trustPath = resolve(findRepoRoot(), "packages/service/web/src/lib/verification/trust.generated.ts");
     const check = verifyTrustGeneratedFile(

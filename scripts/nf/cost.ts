@@ -1,7 +1,7 @@
 import { loadConfig, type DeploymentTier } from "./config.ts";
 import { flagBool, flagString, parseArgs, printJson } from "./exec.ts";
 
-// Approximate us-east-1 on-demand pricing (USD) for deterministic operator planning.
+// Reference hourly prices in USD. The default host uses the dated Spot quote below.
 const EC2_HOURLY_USD: Record<string, number> = {
   "c8a.4xlarge": 0.2564, // Spot, us-east-1c, 2026-12-06 03:00 UTC.
   "c6i.xlarge": 0.17,
@@ -159,7 +159,7 @@ export async function handleCostCommand(argv: readonly string[]): Promise<number
 
 Options:
   --tier <sandbox|prover-only|hosted>  Deployment tier (defaults to nanofetch.config.json)
-  --instance-type <type>               EC2 instance type override (default: c6i.2xlarge)
+  --instance-type <type>               EC2 instance type override (default: c8a.4xlarge)
   --active-hours-per-day <n>           Expected active proving hours per day (default: 1)
   --no-fleet                           Estimate always-on EC2 (fleet auto-stop disabled)
   --config <path>                      Alternate nanofetch.config.json path

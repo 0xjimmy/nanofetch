@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -27,6 +28,7 @@ import (
 	"github.com/consensys/gnark/frontend"
 	"github.com/consensys/gnark/frontend/cs/r1cs"
 	"github.com/consensys/gnark/logger"
+	"github.com/consensys/gnark/profile"
 )
 
 func compile(path string) error {
@@ -129,6 +131,22 @@ func worker(args []string) error {
 	if err != nil {
 		return err
 	}
+	manifest, err := release.ReadManifest(*dir, *pin)
+	if err != nil {
+		return err
+	}
+	vkPin, err := protocol.ParseHex32(manifest.Files["observation.vk"], "verification key")
+	if err != nil {
+		return err
+	}
+	keyBytes, err := protocol.ReadFileBounded(filepath.Join(*dir, "observation.vk"), 64<<10)
+	if err != nil {
+		return err
+	}
+	key, err := proof.LoadKey(keyBytes, vkPin)
+	if err != nil {
+		return err
+	}
 	// systemd owns the private runtime directory and removes stale sockets on restart.
 	ln, err := net.Listen("unix", *sock)
 	if err != nil {
@@ -140,20 +158,32 @@ func worker(args []string) error {
 	}
 	var busy atomic.Bool
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
+		if raw, err := os.ReadFile("/proc/self/status"); err == nil {
+			for _, line := range strings.Split(string(raw), "\n") {
+				if strings.HasPrefix(line, "VmHWM:") {
+					words := strings.Fields(line)
+					if len(words) == 3 && words[2] == "kB" {
+						w.Header().Set("X-Worker-Peak-Rss-KiB", words[1])
+					}
+				}
+			}
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
 	mux.HandleFunc("POST /prove", func(w http.ResponseWriter, r *http.Request) {
 		if !busy.CompareAndSwap(false, true) {
 			http.Error(w, "prover busy", 429)
 			return
 		}
 		defer busy.Store(false)
-		b, err := protocol.ReadBounded(r.Body, 128<<10)
+		b, err := protocol.ReadBounded(r.Body, protocol.MaxPolicyBytes+128<<10)
 		if err != nil {
 			http.Error(w, "invalid request size", 400)
 			return
 		}
-		var raw protocol.ObserveSuccess
-		if _, err := protocol.DecodeObject(b, &raw); err != nil {
+		var job verifier.WorkerRequest
+		if _, err := protocol.DecodeObject(b, &job); err != nil {
 			http.Error(w, "invalid evidence", 400)
 			return
 		}
@@ -162,12 +192,18 @@ func worker(args []string) error {
 		// gnark has no cancellation API. Exit to stop its CPU work. The service manager starts a fresh worker.
 		stop := context.AfterFunc(ctx, func() { os.Exit(1) })
 		defer stop()
-		e, err := proof.Prove(system, pk, raw)
+		before := time.Now()
+		e, err := proof.Prove(system, pk, job.Evidence)
+		proveTime := time.Since(before)
+		if err == nil {
+			_, err = key.Verify(*e, verifier.VerifyOptions{RawPolicyJSON: job.Policy, ExpectedCaHash: job.CAHash, ExpectedPCRs: job.Measurements, Challenge: job.Challenge, NowMs: uint64(time.Now().UnixMilli()), MaxAgeMs: job.MaxAgeMs, MaxSkewMs: 5000})
+		}
 		if err != nil {
 			log.Printf("proof failed: %v", err)
 			http.Error(w, "proof failed", 422)
 			return
 		}
+		log.Printf("proof verified: prove=%s verify=%s", proveTime, time.Since(before)-proveTime)
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(e)
 	})
@@ -179,7 +215,11 @@ func run(args []string) error {
 	if len(args) > 0 {
 		switch args[0] {
 		case "compile":
-			if len(args) == 2 {
+			if len(args) == 2 || len(args) == 3 {
+				if len(args) == 3 {
+					p := profile.Start(profile.WithPath(args[2]), profile.WithoutOperations())
+					defer p.Stop()
+				}
 				return compile(args[1])
 			}
 		case "finalize":
@@ -220,7 +260,7 @@ func run(args []string) error {
 			return verify(args[1:], os.Stdin, os.Stdout)
 		}
 	}
-	return fmt.Errorf("usage: nitro-proof compile FILE | finalize DIRECTORY SHA256 OUTPUT | export VK SHA256 DIRECTORY | worker [flags] | verify [flags]")
+	return fmt.Errorf("usage: nitro-proof compile FILE [CONSTRAINT_PROFILE] | finalize DIRECTORY SHA256 OUTPUT | export VK SHA256 DIRECTORY | worker [flags] | verify [flags]")
 }
 func main() {
 	logger.SetOutput(os.Stderr)

@@ -6,15 +6,13 @@ import type { DecodedOutputValue, PolicyCatalogEntry, ServiceHealthResponse } fr
 import { decodeBase64Json, errorMessage, jsonText } from "../lib/api.ts";
 import { archivedCommitments, archivedStartedAtMs, publicPayload, formatArchived } from "../lib/evidence.ts";
 import type { InspectorResult } from "../lib/evidence.ts";
-import { parseCustomSelectors } from "../lib/storage.ts";
 import { verifyObservationInBrowser } from "../lib/verification/client.ts";
 import type { BrowserVerifyResponse } from "../lib/verification/client.ts";
 import { Badge, CodeBlock, formatDate } from "./Shared.tsx";
 
 const commitmentNames = ["feedId", "policyHash", "requestHash", "caBundleHash", "observationDigest", "challenge"];
-const TRUSTED_VERIFIER: string = (import.meta.env.VITE_VERIFIER_CONTRACT_ADDRESS || "").trim();
-const TRUSTED_CHAIN_ID = Number(import.meta.env.VITE_VERIFIER_CHAIN_ID || "84532");
-const TRUSTED_SELECTORS = parseCustomSelectors(import.meta.env.VITE_VERIFIER_SELECTORS);
+const TRUSTED_CONSUMER: string = VARIANT_CONFIG.defaults.contracts.consumerAddress;
+const TRUSTED_CHAIN_ID: number = VARIANT_CONFIG.defaults.contracts.chainId;
 
 type Verification =
   | { kind: "idle" }
@@ -106,10 +104,10 @@ function Result({
     }
   } catch { /* An incomplete response has no transaction representation. */ }
   const contracts = health?.contracts;
-  const verifierAddress = contracts?.verifierAddress?.trim();
-  const canSubmitCalldata = Boolean(calldata && verifierAddress && TRUSTED_VERIFIER && TRUSTED_SELECTORS.valid
+  const consumerAddress = contracts?.consumerAddress?.trim();
+  const canSubmitCalldata = Boolean(calldata && consumerAddress && TRUSTED_CONSUMER
     && Number.isSafeInteger(TRUSTED_CHAIN_ID) && TRUSTED_CHAIN_ID > 0 && contracts?.chainId === TRUSTED_CHAIN_ID
-    && verifierAddress.toLowerCase() === TRUSTED_VERIFIER.toLowerCase());
+    && consumerAddress.toLowerCase() === TRUSTED_CONSUMER.toLowerCase());
 
   async function verify() {
     if (!knownPolicy || !payload || !expectedChallenge) return;
@@ -130,16 +128,15 @@ function Result({
   }
 
   async function submit() {
-    if (!calldata || !verifierAddress || !contracts || !canSubmitCalldata) return;
+    if (!calldata || !consumerAddress || !contracts || !canSubmitCalldata) return;
     setTransaction({ kind: "running" });
     try {
       const { submitCalldata } = await import("../lib/wallet.ts");
       const hash = await submitCalldata({
         calldata,
-        verifierAddress,
-        trustedVerifierAddress: TRUSTED_VERIFIER,
+        consumerAddress,
+        trustedConsumerAddress: TRUSTED_CONSUMER,
         trustedChainId: TRUSTED_CHAIN_ID,
-        ...(TRUSTED_SELECTORS.selectors.length ? { allowedSelectors: TRUSTED_SELECTORS.selectors } : {}),
         chainId: contracts.chainId,
       });
       setTransaction({ kind: "complete", message: hash });
@@ -198,8 +195,8 @@ function Result({
         {canSubmitCalldata && <button className="button" type="button" disabled={transaction?.kind === "running"}
           onClick={() => void submit()}>{transaction?.kind === "running" ? "Check your wallet…" : "Submit On-Chain"}</button>}
       </div>
-      {calldata && verifierAddress && !canSubmitCalldata && (
-        <p className="muted">Configure VITE_VERIFIER_CONTRACT_ADDRESS matching {verifierAddress} to enable on-chain calldata submission.</p>
+      {calldata && consumerAddress && !canSubmitCalldata && (
+        <p className="muted">Pin {consumerAddress} in gateway.contracts.consumerAddress to enable submission.</p>
       )}
       {!payload && <p className="muted">This evidence does not include a canonical payload.</p>}
       {verification.kind === "failed" && <p className="inline-error" role="alert">{verification.message}</p>}

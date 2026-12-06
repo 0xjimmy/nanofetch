@@ -21,7 +21,11 @@ func socketClient(path string) *http.Client {
 func (s *parentServer) prove(ctx context.Context, raw *protocol.ObserveSuccess, policy, ca []byte, challenge string) (json.RawMessage, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
-	b, err := json.Marshal(raw)
+	expected, err := protocol.ParseHex32(challenge, "challenge")
+	if err != nil {
+		return nil, err
+	}
+	b, err := json.Marshal(verifier.WorkerRequest{Evidence: *raw, Policy: policy, CAHash: protocol.ComputeCaBundleHash(ca), Measurements: s.measurements, Challenge: expected, MaxAgeMs: s.proofMaxAge})
 	if err != nil {
 		return nil, err
 	}
@@ -43,18 +47,6 @@ func (s *parentServer) prove(ctx context.Context, raw *protocol.ObserveSuccess, 
 	}
 	if !json.Valid(out) {
 		return nil, fmt.Errorf("invalid proof response")
-	}
-	expected, err := protocol.ParseHex32(challenge, "challenge")
-	if err != nil {
-		return nil, err
-	}
-	root, _, err := protocol.ParseAWSNitroRoot()
-	if err != nil {
-		return nil, err
-	}
-	_, err = verifier.VerifyObservation(verifier.VerifyOptions{Response: *raw, RawPolicyJSON: policy, ExpectedCaHash: protocol.ComputeCaBundleHash(ca), ExpectedPCRs: s.measurements, NitroRootCert: root, Challenge: expected, NowMs: uint64(time.Now().UnixMilli()), MaxAgeMs: s.proofMaxAge, MaxSkewMs: 5000})
-	if err != nil {
-		return nil, err
 	}
 	return out, nil
 }

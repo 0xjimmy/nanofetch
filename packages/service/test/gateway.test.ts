@@ -169,7 +169,9 @@ describe("gateway", () => {
   it("uses Wrangler bindings and seeds the Worker demo quota once", async () => {
     const db = new DatabaseSync(":memory:");
     try {
-      db.exec(readFileSync(new URL("../migrations/0001_init.sql", import.meta.url), "utf8"));
+      for (const file of ["0001_init.sql", "0002_admin_and_auth.sql", "0003_remove_proof_cache.sql"]) {
+        db.exec(readFileSync(new URL("../migrations/" + file, import.meta.url), "utf8"));
+      }
       const { d1, bucket, objects } = archiveBindings(db);
       const env = {
         SERVICE_DB: d1, EVIDENCE_BUCKET: bucket, DEMO_API_KEY: apiKey,
@@ -226,7 +228,9 @@ describe("gateway", () => {
   it("round-trips a proof through the D1 and R2 archive", async () => {
     const db = new DatabaseSync(":memory:");
     try {
-      db.exec(readFileSync(new URL("../migrations/0001_init.sql", import.meta.url), "utf8"));
+      for (const file of ["0001_init.sql", "0002_admin_and_auth.sql", "0003_remove_proof_cache.sql"]) {
+        db.exec(readFileSync(new URL("../migrations/" + file, import.meta.url), "utf8"));
+      }
       const { d1, bucket, objects } = archiveBindings(db);
       const store = new D1R2Store(d1, bucket);
       const opaqueEnvelope = fixture;
@@ -237,7 +241,9 @@ describe("gateway", () => {
       const response = await app.request("/v1/observe", post({ feed, challenge, evidenceKind: ZK_EVIDENCE }));
       expect(response.status).toBe(200);
       const accepted: ObserveGatewayResponse = await response.json();
-      const archivedBytes = objects.get(`observations/zk-nitro-v3/${accepted.observationId}.json`);
+      const stored = await store.getObservation(accepted.observationId);
+      expect(stored?.r2Key).toMatch(new RegExp("^observations/zk-nitro-v3/" + accepted.observationId + "/"));
+      const archivedBytes = objects.get(stored!.r2Key);
       expect(JSON.parse(new TextDecoder().decode(archivedBytes))).toEqual({ schemaVersion: 1, evidence: opaqueEnvelope });
       const archived = await app.request(`/v1/archive/${accepted.observationId}`);
       expect(archived.status).toBe(200);

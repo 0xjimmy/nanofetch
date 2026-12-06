@@ -68,15 +68,22 @@ export async function runSandboxSmokeTest(): Promise<{ ok: boolean; checks: stri
   const checks: string[] = [];
   const errors: string[] = [];
 
+  // Supply a deterministic upstream price only to the smoke server.
+  const upstream = `const original = globalThis.fetch;
+    globalThis.fetch = (url, init) =>
+      String(url) === "https://api.binance.com/api/v3/ticker/bookTicker?symbol=BTCUSDT"
+        ? Promise.resolve(Response.json({ symbol: "BTCUSDT", bidPrice: "123.45" }))
+        : original(url, init);`;
   const child = spawn(
     process.execPath,
-    [resolve(root, "packages/service/src/dev.ts"), "--sandbox"],
+    ["--import", "data:text/javascript," + encodeURIComponent(upstream), resolve(root, "packages/service/src/dev.ts"), "--sandbox"],
     {
       cwd: resolve(root, "packages/service"),
       env: withLocalBinPath({
         ...process.env,
         PORT: String(port),
         ADMIN_EMAILS: adminEmail,
+        DEMO_API_KEY: "nf_smoke_local",
         AUTH_URL: baseUrl,
       }),
       stdio: ["ignore", "pipe", "pipe"],
@@ -112,10 +119,20 @@ export async function runSandboxSmokeTest(): Promise<{ ok: boolean; checks: stri
     }
     checks.push(`GET /v1/policies listed ${polJson.feeds.length} feeds`);
 
-    const archive = await fetch(`${baseUrl}/v1/archive`);
-    const page = await archive.json();
-    if (!archive.ok || !Array.isArray(page.observations)) throw new Error("Sandbox archive unavailable.");
-    checks.push("GET /v1/archive returned the sandbox observations");
+    const issuedChallenge = "af".repeat(32);
+    const observe = await fetch(baseUrl + "/v1/observe", {
+      method: "POST",
+      headers: {"content-type":"application/json", authorization:"Bearer nf_smoke_local"},
+      body: JSON.stringify({ feed:"binance-spot-btcusdt-bid", challenge:issuedChallenge }),
+    });
+    const observation = await observe.json();
+    if (!observe.ok || observation.evidenceKind!=="zk-nitro-v3" || observation.commitments?.challenge!==issuedChallenge
+      || observation.receipt?.status!=="quota_used") throw new Error("Sandbox observation failed: " + JSON.stringify(observation));
+    checks.push("POST /v1/observe consumed quota and returned the requested challenge");
+    const archive = await fetch(baseUrl + "/v1/archive/" + observation.observationId);
+    const saved = await archive.json();
+    if (!archive.ok || saved.evidence?.proof !== observation.evidence.proof) throw new Error("Sandbox archive read failed.");
+    checks.push("GET /v1/archive returned the recorded sandbox proof");
 
     // 4. Auth.js config + Email magic link sign-in
     const authCfgRes = await fetch(`${baseUrl}/api/auth/config`);
@@ -282,7 +299,7 @@ export async function handleSandboxCommand(argv: readonly string[]): Promise<num
   if (flagBool(flags, "help")) {
     console.log(`Usage: pnpm nf sandbox [options]
 
-Starts the zero-cloud local NanoFetch sandbox (live HTTPS fetches + pre-seeded real Nitro fixture + Admin Panel).
+Starts the zero-cloud local NanoFetch sandbox (live HTTPS fetches, simulated proofs and the Admin Panel).
 
 Options:
   --port <n>         API server port (default: 8787)

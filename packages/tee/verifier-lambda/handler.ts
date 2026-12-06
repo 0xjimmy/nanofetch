@@ -29,10 +29,12 @@ export interface VerifyRunnerInput {
   evidenceJson: string;
   maxAgeMs: number;
   historical: boolean;
-  caWindow:{activeFromMs:number;retireAtMs:number;distrustFromMs:number};
+  caWindow: { activeFromMs: number; retireAtMs: number; distrustFromMs: number };
 }
 
-export type VerifyRunner = (input: VerifyRunnerInput) => Promise<{ ok: true; stdout: string } | { ok: false; timeout?: boolean; message: string }>;
+export type VerifyRunner = (
+  input: VerifyRunnerInput,
+) => Promise<{ ok: true; stdout: string } | { ok: false; timeout?: boolean; message: string }>;
 
 const HEX_32 = /^[0-9a-f]{64}$/;
 const MAX_BODY_BYTES = 4 * (1 << 20) + (128 << 10);
@@ -60,7 +62,9 @@ function authorized(headers: VerifierLambdaEvent["headers"], token: string): boo
   return supplied.length === expected.length && timingSafeEqual(supplied, expected);
 }
 
-async function runNativeVerify(input: VerifyRunnerInput): Promise<{ ok: true; stdout: string } | { ok: false; timeout?: boolean; message: string }> {
+async function runNativeVerify(
+  input: VerifyRunnerInput,
+): Promise<{ ok: true; stdout: string } | { ok: false; timeout?: boolean; message: string }> {
   const dir = await mkdtemp(join(tmpdir(), "nanofetch-verify-"));
   try {
     const policyPath = join(dir, "policy.json");
@@ -70,17 +74,28 @@ async function runNativeVerify(input: VerifyRunnerInput): Promise<{ ok: true; st
 
     const args = [
       "verify",
-      "--vk", input.vkPath,
-      "--vk-sha256", input.vkSha256,
-      "--measurements", input.measurementsPath,
-      "--policy", policyPath,
-      "--ca-hash", input.caHash,
-      "--challenge", input.challenge,
-      "--ca-active-from-ms",String(input.caWindow.activeFromMs),
-      "--ca-retire-at-ms",String(input.caWindow.retireAtMs),
-      "--ca-distrust-from-ms",String(input.caWindow.distrustFromMs),
-      "--max-age-ms", String(input.maxAgeMs),
-      "--max-skew-ms", "5000",
+      "--vk",
+      input.vkPath,
+      "--vk-sha256",
+      input.vkSha256,
+      "--measurements",
+      input.measurementsPath,
+      "--policy",
+      policyPath,
+      "--ca-hash",
+      input.caHash,
+      "--challenge",
+      input.challenge,
+      "--ca-active-from-ms",
+      String(input.caWindow.activeFromMs),
+      "--ca-retire-at-ms",
+      String(input.caWindow.retireAtMs),
+      "--ca-distrust-from-ms",
+      String(input.caWindow.distrustFromMs),
+      "--max-age-ms",
+      String(input.maxAgeMs),
+      "--max-skew-ms",
+      "5000",
       ...(input.historical ? ["--historical"] : []),
     ];
 
@@ -115,7 +130,7 @@ export function createVerifierLambda(config: {
   measurementsPath: string;
   vkSha256: string;
   trustedCaHashes: string[];
-  caWindows:Record<string,VerifyRunnerInput["caWindow"]>;
+  caWindows: Record<string, VerifyRunnerInput["caWindow"]>;
   maxAgeMs?: number;
   runner?: VerifyRunner;
   checkBinary?: (path: string) => Promise<boolean>;
@@ -124,14 +139,16 @@ export function createVerifierLambda(config: {
   const trustedCa = new Set(config.trustedCaHashes.map((h) => h.trim()).filter((h) => HEX_32.test(h)));
   const maxAgeMs = config.maxAgeMs ?? 360_000;
   const runner = config.runner ?? runNativeVerify;
-  const checkBinary = config.checkBinary ?? (async (path: string) => {
-    try {
-      await access(path, constants.R_OK);
-      return true;
-    } catch {
-      return false;
-    }
-  });
+  const checkBinary =
+    config.checkBinary ??
+    (async (path: string) => {
+      try {
+        await access(path, constants.R_OK);
+        return true;
+      } catch {
+        return false;
+      }
+    });
 
   const nitroProofBin = join(config.proofDir, "nitro-proof");
   const vkPath = join(config.proofDir, "observation.vk");
@@ -163,11 +180,12 @@ export function createVerifierLambda(config: {
       return jsonResponse(404, { ok: false, error: "not_found" });
     }
 
-    const rawBody = event.body === undefined
-      ? ""
-      : event.isBase64Encoded
-        ? Buffer.from(event.body, "base64").toString("utf8")
-        : event.body;
+    const rawBody =
+      event.body === undefined
+        ? ""
+        : event.isBase64Encoded
+          ? Buffer.from(event.body, "base64").toString("utf8")
+          : event.body;
 
     if (!rawBody || Buffer.byteLength(rawBody, "utf8") > MAX_BODY_BYTES) {
       return jsonResponse(400, { ok: false, error: "invalid or oversized verification request" });
@@ -193,7 +211,7 @@ export function createVerifierLambda(config: {
     if (!policy || typeof policy !== "object" || !evidence || typeof evidence !== "object") {
       return jsonResponse(422, { ok: false, error: "missing policy or evidence" });
     }
-    const caWindow=config.caWindows[caHash];
+    const caWindow = config.caWindows[caHash];
     if (!HEX_32.test(caHash) || !trustedCa.has(caHash) || !caWindow) {
       return jsonResponse(422, { ok: false, error: "untrusted CA hash" });
     }
@@ -235,7 +253,10 @@ export const handler = createVerifierLambda({
   proofDir: process.env["NANOFETCH_PROOF_DIR"] ?? join(process.cwd(), "proof"),
   measurementsPath: process.env["NANOFETCH_MEASUREMENTS"] ?? join(process.cwd(), "measurements.json"),
   vkSha256: process.env["NANOFETCH_VK_SHA256"] ?? "",
-  trustedCaHashes: (process.env["TRUSTED_CA_HASHES"] ?? "").split(",").map((s) => s.trim()).filter(Boolean),
-  caWindows:JSON.parse(process.env["NANOFETCH_CA_WINDOWS"] || "{}"),
+  trustedCaHashes: (process.env["TRUSTED_CA_HASHES"] ?? "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean),
+  caWindows: JSON.parse(process.env["NANOFETCH_CA_WINDOWS"] || "{}"),
   maxAgeMs: Number(process.env["NANOFETCH_PROOF_MAX_AGE_MS"] || "360000"),
 });

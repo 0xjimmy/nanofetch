@@ -1,16 +1,12 @@
-import { VARIANT_CONFIG } from "../config/variant.generated.ts";
 import {
   bytesToHex,
   findFeedByName,
-  resolveRequestAndHash,
   validateAndHashPolicy,
 } from "../protocol/index.ts";
 import type { ServiceStore } from "../store/interface.ts";
 import type { FeedPolicy, ObserveFailure, ProverObserveEnvelope, ProverObserveRequest } from "../types.ts";
 import type { ProverClient, ProverObserveOptions, ProverObserveResult } from "./client.ts";
 import { PROFILE_ID, Proofs, ZK_EVIDENCE } from "./zk.ts";
-
-const DEV_CA_HASH = VARIANT_CONFIG.trustedCaHashes[0] ?? "e356a5219f234da64b8589947e3a6f1ed9fc0906358c8d354d804bf3c0ff2f12";
 
 function encodeBase64(bytes: Uint8Array): string {
   return Buffer.from(bytes).toString("base64");

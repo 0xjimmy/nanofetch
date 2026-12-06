@@ -169,6 +169,7 @@ func (s *parentServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	conn.Close()
+	var peakRssKiB uint64
 	evidenceKinds := []string{}
 	if s.proofDir != "" {
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
@@ -184,6 +185,7 @@ func (s *parentServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		reply.Body.Close()
+		peakRssKiB, _ = strconv.ParseUint(reply.Header.Get("X-Worker-Peak-Rss-KiB"), 10, 64)
 		if reply.StatusCode != 204 {
 			writeFailure(w, 503, "proof", "worker_unavailable", "the proof worker is not ready", nil)
 			return
@@ -197,6 +199,7 @@ func (s *parentServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"zkEnabled":              s.proofDir != "",
 		"proofBusy":              s.proofJob.Load(),
 		"supportedEvidenceKinds": evidenceKinds,
+		"workerPeakRssKiB":       peakRssKiB,
 	})
 }
 

@@ -11,9 +11,7 @@ import type { SavedPaymentAttempt } from "./storage.ts";
 
 export type { SavedPaymentAttempt } from "./storage.ts";
 
-export const DEFAULT_VERIFIER_SELECTORS = [
-  toFunctionSelector("consume(bytes,uint64,uint64,bytes)"),
-] as const;
+export const CONSUME_SELECTOR = toFunctionSelector("consume(bytes,uint64,uint64,bytes)");
 
 declare global {
   interface Window {
@@ -167,34 +165,30 @@ export async function replayPaymentAttempt(attempt: SavedPaymentAttempt) {
 
 export async function submitCalldata({
   chainId,
-  verifierAddress,
-  trustedVerifierAddress,
+  consumerAddress,
+  trustedConsumerAddress,
   trustedChainId,
-  allowedSelectors,
   calldata,
 }: {
   chainId: number;
-  verifierAddress: string;
-  trustedVerifierAddress?: string;
+  consumerAddress: string;
+  trustedConsumerAddress?: string;
   trustedChainId?: number;
-  allowedSelectors?: readonly string[];
   calldata: string;
 }) {
   if (trustedChainId === undefined || !Number.isSafeInteger(trustedChainId) || trustedChainId <= 0 || chainId !== trustedChainId) {
-    throw new Error("Gateway verifier chain ID does not match the pinned build chain ID.");
+    throw new Error("Gateway consumer chain ID does not match the pinned build chain ID.");
   }
-  const pinned = trustedVerifierAddress?.trim();
+  const pinned = trustedConsumerAddress?.trim();
   if (!pinned || !isAddress(pinned)) {
-    throw new Error("No trusted build-time verifier contract address is pinned.");
+    throw new Error("No trusted build-time consumer contract address is pinned.");
   }
-  if (!isAddress(verifierAddress) || verifierAddress.toLowerCase() !== pinned.toLowerCase()) {
-    throw new Error("Gateway verifier address does not match the pinned verifier contract.");
+  if (!isAddress(consumerAddress) || consumerAddress.toLowerCase() !== pinned.toLowerCase()) {
+    throw new Error("Gateway consumer address does not match the pinned consumer contract.");
   }
-  const permitted = (allowedSelectors?.length ? allowedSelectors : DEFAULT_VERIFIER_SELECTORS)
-    .map((selector) => selector.toLowerCase());
   if (!isHex(calldata, { strict: true }) || calldata.length < 10 || calldata.length % 2 !== 0
-    || !permitted.includes(calldata.slice(0, 10).toLowerCase())) {
-    throw new Error("The gateway returned disallowed verifier calldata.");
+    || calldata.slice(0, 10).toLowerCase() !== CONSUME_SELECTOR) {
+    throw new Error("The gateway returned disallowed consumer calldata.");
   }
   const targetChain = trustedChainId === baseSepolia.id
     ? baseSepolia

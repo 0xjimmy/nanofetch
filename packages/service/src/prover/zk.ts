@@ -2,28 +2,48 @@ import type { FeedPolicy } from "../types.ts";
 import { parseProof, publicFields, type ProofEnvelope } from "../protocol/statement.ts";
 export { PROFILE_ID, ZK_EVIDENCE } from "../protocol/statement.ts";
 export type { ProofEnvelope } from "../protocol/statement.ts";
-export const ZK_MAX_AGE_MS=360_000;
-export const ZK_UPSTREAM_TIMEOUT_MS=360_000;
-type Verify = (request:{evidence:ProofEnvelope;policy:FeedPolicy;caHash:string;challenge:string;historical?:boolean},signal?:AbortSignal)=>Promise<void>;
-export type VerifierHealth = { ok:boolean;error?:string };
-type HealthCheck=(signal?:AbortSignal)=>Promise<VerifierHealth>;
+export const ZK_MAX_AGE_MS = 360_000;
+export const ZK_UPSTREAM_TIMEOUT_MS = 360_000;
+type Verify = (
+  request: {
+    evidence: ProofEnvelope;
+    policy: FeedPolicy;
+    caHash: string;
+    challenge: string;
+    historical?: boolean;
+  },
+  signal?: AbortSignal,
+) => Promise<void>;
+export type VerifierHealth = { ok: boolean; error?: string };
+type HealthCheck = (signal?: AbortSignal) => Promise<VerifierHealth>;
 export class ProofRejected extends Error {}
 export class VerifierUnavailable extends Error {}
-function record(value:unknown):value is Record<string,unknown>{return typeof value==="object" && value!==null && !Array.isArray(value)}
+function record(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
 export class Proofs {
   readonly parse = parseProof;
   readonly verify: Verify;
   readonly health: HealthCheck;
-  constructor(verify: Verify, health: HealthCheck=async()=>({ok:true})){this.verify=verify;this.health=health}
+  constructor(verify: Verify, health: HealthCheck = async () => ({ ok: true })) {
+    this.verify = verify;
+    this.health = health;
+  }
 }
-export function httpProofs(config: {
-  url: string; token: string;  allowLoopback?: boolean;
-}): Proofs {
+export function httpProofs(config: { url: string; token: string; allowLoopback?: boolean }): Proofs {
   const base = new URL(config.url);
   const local = config.allowLoopback && ["127.0.0.1", "[::1]", "localhost"].includes(base.hostname);
-  if ((base.protocol !== "https:" && !(local && base.protocol === "http:"))
-    || base.username || base.password || base.hash || base.search || !config.token.trim()) {
-    throw new Error("Configure an authenticated HTTPS proof verifier, or a loopback verifier for local development.");
+  if (
+    (base.protocol !== "https:" && !(local && base.protocol === "http:")) ||
+    base.username ||
+    base.password ||
+    base.hash ||
+    base.search ||
+    !config.token.trim()
+  ) {
+    throw new Error(
+      "Configure an authenticated HTTPS proof verifier, or a loopback verifier for local development.",
+    );
   }
   const basePath = base.pathname.replace(/\/+$/, "");
   const verifyEndpoint = new URL(base);
@@ -54,7 +74,7 @@ export function httpProofs(config: {
     }
   };
 
-  return new Proofs( async (request, signal) => {
+  return new Proofs(async (request, signal) => {
     const deadline = AbortSignal.timeout(25_000);
     let response: Response;
     try {
@@ -80,9 +100,15 @@ export function httpProofs(config: {
     try {
       result = await response.json();
     } catch (error) {
-      throw new VerifierUnavailable("The native proof verifier returned an invalid response.", { cause: error });
+      throw new VerifierUnavailable("The native proof verifier returned an invalid response.", {
+        cause: error,
+      });
     }
-    if (!record(result) || result["verified"] !== true || result["observedAtMs"] !== publicFields(request.evidence).timestampMs) {
+    if (
+      !record(result) ||
+      result["verified"] !== true ||
+      result["observedAtMs"] !== publicFields(request.evidence).timestampMs
+    ) {
       throw new ProofRejected("The native verifier did not authenticate the observation.");
     }
   }, checkHealth);
