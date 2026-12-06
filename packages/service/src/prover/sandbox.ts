@@ -63,14 +63,26 @@ function evalSimplePath(root: unknown, expr: string, vars: Record<string, unknow
     return neg ? -val : val;
   }
 
-  const findIdx = /^find_index\((.+),\s*\.([A-Za-z0-9_]+)\s*==\s*"([^"]*)"\)$/.exec(trimmed);
+  const selectOne = /^select_one\((.+)\)$/.exec(trimmed);
+  if (selectOne) {
+    const arr = evalSimplePath(root, selectOne[1]!, vars);
+    if (!Array.isArray(arr) || arr.length !== 1) throw new Error(`select_one expected single-element array: ${selectOne[1]}`);
+    return arr[0];
+  }
+
+  const findIdx = /^find_index\((.+),\s*\.([A-Za-z0-9_]+)\s*==\s*(?:"([^"]*)"|(-?\d+))\)$/.exec(trimmed);
   if (findIdx) {
     const arr = evalSimplePath(root, findIdx[1]!, vars);
     if (!Array.isArray(arr)) throw new Error(`find_index target is not an array: ${findIdx[1]}`);
     const field = findIdx[2]!;
-    const target = findIdx[3]!;
-    const idx = arr.findIndex((item) => item && typeof item === "object" && (item as Record<string, unknown>)[field] === target);
-    if (idx < 0) throw new Error(`No item matched .${field} == "${target}"`);
+    const strTarget = findIdx[3];
+    const numTarget = findIdx[4] !== undefined ? Number(findIdx[4]) : undefined;
+    const idx = arr.findIndex((item) => {
+      if (!item || typeof item !== "object") return false;
+      const val = (item as Record<string, unknown>)[field];
+      return numTarget !== undefined ? val === numTarget : val === strTarget;
+    });
+    if (idx < 0) throw new Error(`No item matched .${field} == ${numTarget ?? JSON.stringify(strTarget)}`);
     return idx;
   }
 

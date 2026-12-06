@@ -26,7 +26,7 @@ import { registerVerifyRoute } from "./routes/verify.ts";
 
 export const JOB_HEADER = "X-NanoFetch-Job-Id";
 export const DEFAULT_PRICING = { [ZK_EVIDENCE]: "0.01" };
-const MAX_INPUT_BYTES = 128 * 1024;
+const MAX_INPUT_BYTES = 512 * 1024;
 
 export type ClaimPurchaseOptions = {
   staleBeforeMs?: number;

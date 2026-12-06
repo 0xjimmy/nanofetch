@@ -11,6 +11,7 @@ type Verify = (
     caHash: string;
     challenge: string;
     historical?: boolean;
+    customCa?: boolean;
   },
   signal?: AbortSignal,
 ) => Promise<void>;
