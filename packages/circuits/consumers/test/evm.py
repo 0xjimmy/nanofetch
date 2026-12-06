@@ -6,7 +6,7 @@ import subprocess
 import sys
 
 from unittest.mock import patch
-from eth_tester import EthereumTester
+from eth_tester import EthereumTester, PyEVMBackend
 from web3 import Web3, EthereumTesterProvider
 
 directory = Path(sys.argv[1])
@@ -21,7 +21,8 @@ observed_seconds = int.from_bytes(payload[8:16], "big") // 1000
 archived = (directory / "pins.bin").exists()
 # Start the chain before the recorded observation so the consumer can use its own clock.
 patch("eth._utils.headers.eth_now", return_value=observed_seconds - 30).start()
-tester = EthereumTester()
+params = PyEVMBackend.generate_genesis_params(overrides={"timestamp": observed_seconds - 30})
+tester = EthereumTester(backend=PyEVMBackend(genesis_parameters=params))
 w3 = Web3(EthereumTesterProvider(tester))
 payer = w3.eth.accounts[0]
 def deploy(name, *args):
@@ -69,6 +70,9 @@ assert consumer.functions.pendingChallenge().call() == payload[25:57]
 first = send()
 assert first.status == 1 and consumer.functions.latestPrice().call() == int.from_bytes(payload[59:], "big")
 assert send().status == 0
-print(json.dumps({"gas": first.gasUsed, "calldataBytes": len(w3.eth.get_transaction(first.transactionHash).input),
+calldata = bytes(w3.eth.get_transaction(first.transactionHash).input)
+intrinsic = 21000 + sum(4 if byte == 0 else 16 for byte in calldata)
+print(json.dumps({"gas": first.gasUsed, "executionGas": first.gasUsed - intrinsic,
+                  "intrinsicGas": intrinsic, "calldataBytes":len(calldata),
                   "consumerRuntimeBytes": len(w3.eth.get_code(consumer.address)),
                   "verifierRuntimeBytes": len(w3.eth.get_code(verifier.address)), "invalidPointsRejected": 5, "replayRejected": True}))

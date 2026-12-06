@@ -42,3 +42,30 @@ node packages/service/scripts/qualify-browser.ts "$TEST_DIR" "$WASM_DIR" "$TEST_
 ```
 
 Set `SOLC` to the Solidity 0.8.30 executable. The WASM directory contains `verify.wasm` and `wasm_exec.js` from the Go build. Open the local browser test at `http://localhost:18142`. It uses the application verifier, a Web Worker, a compressed transfer and 100 warm checks.
+
+## Measurements on 6 December 2026
+
+One disposable VK verified six hardware observations from Sydney and Virginia. The Go circuit compiled in 57.29 s with 7,916,935 constraints, two public inputs and one private commitment. Each proof was 384 bytes. The GitHub runner took 40.39–41.80 s per proof. Peak RSS for the whole compile, setup and six-proof test was 9,595,952 KiB. The constraint evaluator also rejected 25 changed witnesses. A local enclave build matched the three pinned PCRs. [Full fixture run](https://github.com/0xjimmy/nanofetch/actions/runs/47612817391)
+
+The following tests used the same Hyperliquid mark-price proof. The native verifier also ran in a clean Linux container with networking disabled. Its inputs were the envelope, policy, expected challenge, trust pins and clock. It rejected a changed proof.
+
+| Consumer | Result |
+| --- | --- |
+| EVM, local Prague VM | 390,988 gas for the mined update. Execution used 361,824 gas. The 676-byte calldata and transaction base cost used 29,164 gas. The consumer runtime was 3,319 bytes and the verifier runtime was 5,670 bytes. |
+| Solana, LiteSVM | 754 bytes for the signed v0 transaction. The update used 140,674 compute units. |
+| Browser, Linux Chrome 158 on Intel Core i7-9700F | Loopback download 19.1 ms, initialization 76.1 ms, first verification 15.7 ms. The 100 warm verifications took 12.4 ms at p50 and 26.2 ms at p95. |
+| Browser assets | 979,974 bytes transferred with gzip and 3,416,548 bytes decoded, including the worker, test manifest and key. Cross-origin isolation was off. |
+
+Both chains rejected five malformed points and a repeated update. The browser rejected five malformed points and a changed public result. These tests used a recorded outstanding challenge on each chain. A separate disposable transcript exercised challenge issuance and consumption.
+
+| Tested artifact | SHA-256 |
+| --- | --- |
+| Disposable native VK | `8f67f8fca60031bc1fa28ca3f0e5853b0ddddf3736aa95bea4549cbd805f5783` |
+| Disposable compact key | `ede215930bcdb615daea7e83de86d4dba1b6264be4502610539abbbab9e1d281` |
+| Test envelope | `9956edd801e994eff5772ab613b528f35885e145de95439fbe1427f43dd7f6c3` |
+| Browser WASM | `03d302a1203bbd880d658c9cd7135e2aefed66d4285b11192c6d1d17f7125414` |
+| Rust program | `696ee30e0692b37656bd8a9c65d8474ea1a242fbd60c56927ffd351feaaf24d3` |
+
+AWS reported USD 0.2564/hour for Linux on `c8a.4xlarge` Spot in `us-east-1c` at 03:00 UTC. At that rate, 24 active hours cost USD 6.15 for compute. The 30 GiB gp3 volume costs about USD 2.40/month at USD 0.08/GiB-month. EC2 releases the automatically assigned public address on stop. Application cost per 1,000 proofs and intermittent-use cost await measurements on the target host. [EBS rates](https://aws.amazon.com/ebs/general-purpose/) · [EC2 address lifecycle](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/how-ec2-instance-stop-start-works.html)
+
+Release gates remain open for independent constraint review, the public ceremony, production artifact pins and temporary-stage qualification. The stage test must cover 100 warm proofs, five wakes, interruption, capacity failure, teardown, two operators, a payment or quota retry, and an archive read with the host stopped. Production EVM and Solana deployments and production-key browser measurements also remain open.
