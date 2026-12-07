@@ -520,7 +520,7 @@ ${bootstrap}`,
       ...(configuredDomain ? { domain: configuredDomain } : {}),
       compatibility: {
         date: cfg.cloudflare.compatibilityDate,
-        flags: ["nodejs_compat"],
+        flags: ["nodejs_compat", "fetch_redirect_error"],
       },
       build: {
         esbuild: {

@@ -93,10 +93,9 @@ export async function runVerifyDeploy(options: {
     if (needsProverWake && fleet) {
       const before = await fleet.status();
       restoreStopped = before === "stopped" || before === "stopping";
-      if (restoreStopped) {
-        if (before === "stopping") await stopQualificationHost(fleet);
-        await wakeQualificationHost(fleet, prover);
-      }
+      if (before === "stopping") await stopQualificationHost(fleet);
+      // A running EC2 instance can still be loading the proof worker.
+      await wakeQualificationHost(fleet, prover);
     }
     // 1. Prover Proxy health (skipped in service-only mode because EC2 is stopped idle)
     if (options.mode !== "service" && options.manifest.proverProxyUrl) {
