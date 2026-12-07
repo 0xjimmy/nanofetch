@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { describe, it } from "node:test";
 import { checkAwsAuth, checkCloudflareAuth } from "./auth.ts";
 import { isValidStageName, loadConfig, validateConfig } from "./config.ts";
+import { nitroHostPolicy } from "./ec2-placement.ts";
 import { estimateCost } from "./cost.ts";
 import { ENV_SCHEMA, redactValue, renderEnvExample, requiredSstSecretsForTier } from "./env-schema.ts";
 import { findRepoRoot, runCapture } from "./exec.ts";
@@ -70,6 +71,17 @@ describe("env-schema & .env.selfhost.example parity", () => {
     const redacted = redactValue("super-secret-token-value-12345");
     assert.ok(!redacted.includes("secret-token"));
     assert.ok(redacted.includes("len=30"));
+  });
+});
+
+describe("Nitro host policy", () => {
+  it("uses On-Demand without an idle timeout only for production", () => {
+    assert.deepEqual(nitroHostPolicy("production", 300), {
+      market: "on-demand", quotaCode: "L-1216C47A", idleSeconds: 0,
+    });
+    assert.deepEqual(nitroHostPolicy("staging", 450), {
+      market: "spot", quotaCode: "L-34B43A08", idleSeconds: 450,
+    });
   });
 });
 

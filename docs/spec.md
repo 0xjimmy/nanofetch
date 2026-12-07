@@ -106,8 +106,8 @@ The gateway accepts API keys with quotas, x402, and MPP. The operator configures
 
 When fleet control is enabled, the gateway queues authorized proof requests in a Durable Object. An AWS controller starts the configured Nitro host when the first job needs it. The gateway waits for ZK readiness, then dispatches one proof at a time. The host uses systemd to start the enclave at boot and restart it after exit.
 
-The gateway stops the host after five minutes with no queued or active proofs. The operator can change the idle timeout. Archive reads and verification do not start the host. Stopping the EC2 parent saves on-demand compute charges. Storage can still incur charges. [EC2 billing by instance state](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-instance-lifecycle.html)
+Production uses an On-Demand host and leaves it running. Other stages use Spot and stop the host after five minutes with no queued or active proofs by default. The operator can override the timeout with `NANOFETCH_FLEET_IDLE_SECONDS`. A value of zero disables idle shutdown. Archive reads and verification do not start the host. Stopping the EC2 parent saves on-demand compute charges. Storage can still incur charges. [EC2 billing by instance state](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-instance-lifecycle.html)
 
 ### Deployment
 
-The parent runs on a persistent EBS-backed Spot instance in an offered availability zone. The default is c8a.4xlarge in us-east-1. Two cores and 512 MiB belong to the enclave. The worker has a Go concurrency limit of 14. The direct prover and hosted gateway use the same release manifest.
+The parent runs on an EBS-backed instance in an available zone. The default is c8a.4xlarge in us-east-1. Two cores and 512 MiB belong to the enclave. The worker has a Go concurrency limit of 14. The direct prover and hosted gateway use the same release manifest.

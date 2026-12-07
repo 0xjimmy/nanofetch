@@ -94,6 +94,10 @@ Before cutover, stop new observations at the ingress. Keep job status and receip
 
 Archive verification uses the expected policy and challenge, the signed observation time and the CA acceptance interval. [Native command](../packages/circuits/README.md)
 
+## Restore the production prover
+
+Run the GitHub Deploy workflow on `main` with stage `production`, tier `hosted`, verification mode `full-zk`, and `stop_after_verify` enabled. The deployment stops the new instance after it verifies a proof. After the workflow succeeds, start the instance from the deployment summary. Check `/v1/health` for a reachable prover with ZK enabled. Production does not stop the instance when the queue is empty. EC2 compute charges continue while the instance runs.
+
 ## Measure a temporary host
 
 Run `pnpm nf verify-deploy --stage qualification --mode full-zk --benchmark --json` on an isolated deployment. It stops and starts the host five times and submits 100 sequential requests. Each sample uses fresh HTTPS data and a new challenge. It records the time to readiness, time through first verification, fetch and proof durations, and peak worker RSS. The command stops the host when the measurements finish. Check the Spot quote for the host's actual zone and interval. EBS storage and applicable public address charges are separate from running-instance time.

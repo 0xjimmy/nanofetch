@@ -85,7 +85,7 @@ export default $config({
     const { existsSync, readFileSync } = await import("node:fs");
     const { isIPv4 } = await import("node:net");
     const { join, relative, resolve } = await import("node:path");
-    const { selectNitroAvailabilityZone } = await import("./scripts/nf/ec2-placement.ts");
+    const { nitroHostPolicy, selectNitroAvailabilityZone } = await import("./scripts/nf/ec2-placement.ts");
     const parseOptionalCidr = (raw: string | undefined): string | undefined => {
       const cidr = raw?.trim();
       if (!cidr || cidr === "none") return undefined;
@@ -113,6 +113,7 @@ export default $config({
       if (!release.ok) throw new Error(release.errors.join(" "));
     }
     const stage = $app.stage;
+    const hostPolicy = nitroHostPolicy(stage, cfg.aws.fleet.idleSeconds);
     const variantId = cfg.variant.id;
     const tier = (process.env["NANOFETCH_TIER"]?.trim() || cfg.tier) as NanoFetchConfig["tier"];
     const tags = { Project: variantId, Stage: stage, ManagedBy: "sst" };
@@ -312,11 +313,11 @@ export default $config({
       name: "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64",
     });
     const bootstrap = readFileSync(join(rootDir, "packages/tee/build/bootstrap-host.sh"), "utf8");
-    const launch = new aws.ec2.LaunchTemplate("NitroSpotLaunch", {
+    const launch = hostPolicy.market === "spot" ? new aws.ec2.LaunchTemplate("NitroSpotLaunch", {
       instanceMarketOptions: { marketType: "spot", spotOptions: { spotInstanceType: "persistent", instanceInterruptionBehavior: "stop" } },
       tagSpecifications: [{ resourceType: "spot-instances-request", tags: hostTags }],
       tags: hostTags,
-    });
+    }) : undefined;
     const host = new aws.ec2.Instance("NitroHost", {
       ami: ami.value,
       instanceType,
@@ -324,7 +325,7 @@ export default $config({
       vpcSecurityGroupIds: [firewall.id],
       iamInstanceProfile: profile.name,
       associatePublicIpAddress: true,
-      launchTemplate: { id: launch.id, version: launch.latestVersion.apply(String) },
+      ...(launch ? { launchTemplate: { id: launch.id, version: launch.latestVersion.apply(String) } } : {}),
       enclaveOptions: { enabled: true },
       metadataOptions: { httpEndpoint: "enabled", httpTokens: "required" },
       volumeTags: tags,
@@ -337,7 +338,10 @@ NANOFETCH_ENCLAVE_MEMORY_MIB=${enclaveMemoryMib}
 ${bootstrap}`,
       userDataReplaceOnChange: true,
       tags: { ...hostTags, Name: `${variantId}-${stage}-nitro` },
-    }, { dependsOn: [route, artifactRead, ssm] });
+    }, {
+      dependsOn: [route, artifactRead, ssm],
+      ...(hostPolicy.market === "on-demand" ? { replaceOnChanges: ["launchTemplate"] } : {}),
+    });
 
     // ---- 4. AWS VPC Streaming Prover Proxy Lambda (replaces CF Tunnel & EIP) ----
     const proverProxy = new sst.aws.Function("NitroProverProxy", {
@@ -561,7 +565,9 @@ ${bootstrap}`,
       environment: {
         NANOFETCH_PROVER_URL: proxyStage.invokeUrl,
         NANOFETCH_FLEET_CONTROL_URL: fleetControl ? fleetControl.url : "",
-        NANOFETCH_FLEET_IDLE_SECONDS: String(positiveInt("NANOFETCH_FLEET_IDLE_SECONDS", cfg.aws.fleet.idleSeconds)),
+        NANOFETCH_FLEET_IDLE_SECONDS: String(process.env["NANOFETCH_FLEET_IDLE_SECONDS"]?.trim() === "0"
+          ? 0
+          : positiveInt("NANOFETCH_FLEET_IDLE_SECONDS", hostPolicy.idleSeconds)),
         NANOFETCH_VERIFIER_URL: verifierUrl,
         NANOFETCH_VK_SHA256: vkPin,
         NANOFETCH_MANIFEST_SHA256: manifestPin,
