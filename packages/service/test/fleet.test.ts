@@ -144,6 +144,50 @@ describe("Nitro fleet", () => {
     }
   });
 
+  it("keeps a warm host and processes proof work after a prior idle stop was scheduled", async () => {
+    const db = new DatabaseSync(":memory:");
+    vi.useFakeTimers();
+    vi.setSystemTime(fixtureTime);
+    try {
+      const queue = new FleetQueue(storageFor(db), 0);
+      db.prepare("UPDATE lifecycle SET phase = 'stopping', idle_at_ms = ? WHERE id = 1").run(fixtureTime - 1);
+      const store = new MemoryStore();
+      const keyHash = await sha256Hex(apiKey);
+      await store.seedApiKey({ keyHash, label: "Fleet", quotaLimit: 2, quotaUsed: 0, disabled: false, createdAtMs: fixtureTime });
+      const observe = vi.fn(async () => ({ ok: true, envelope: zkFixture, durationMs: 20 }) as const);
+      const deps: GatewayDependencies = {
+        store, queue, proofs: testProofs(), runtime: "cloudflare-worker", pricing: DEFAULT_PRICING,
+        prover: { configured: true, observe, health: async () => healthy }, claimPurchase: async () => true,
+      };
+      const control: FleetControl = {
+        status: async () => "running", start: vi.fn(async () => "pending" as const), stop: vi.fn(async () => "stopping" as const),
+      };
+      await queue.advance(deps, control);
+      expect(db.prepare("SELECT idle_at_ms FROM lifecycle").get()?.["idle_at_ms"]).toBeNull();
+      const app = createApp(deps);
+      expect(await (await app.request("/v1/health")).json()).toMatchObject({
+        prover: { fleetState: "ready", reachable: true },
+      });
+      const jobId = "job_" + crypto.randomUUID();
+      const submission = await app.request(`/v1/observe?jobId=${jobId}`, {
+        method: "POST", headers: { "Content-Type": "application/json", "X-API-Key": apiKey },
+        body: JSON.stringify({ feed, challenge: fixtureChallenge }),
+      });
+      expect(submission.status).toBe(202);
+      await queue.advance(deps, control);
+      expect((await store.getJob(jobId))?.status).toBe("completed");
+      expect(observe).toHaveBeenCalledOnce();
+      vi.setSystemTime(fixtureTime + 300_000);
+      await queue.advance(deps, control);
+      expect(db.prepare("SELECT idle_at_ms FROM lifecycle").get()?.["idle_at_ms"]).toBeNull();
+      expect(control.stop).not.toHaveBeenCalled();
+      expect(control.start).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      db.close();
+    }
+  });
+
   it.each(["mpp", "x402"] as const)("settles %s only after the queued ZK proof is archived", async (mode) => {
     const db = new DatabaseSync(":memory:");
     try {

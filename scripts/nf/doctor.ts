@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { requireProviderAuth } from "./auth.ts";
 import { loadConfig, type DeploymentTier } from "./config.ts";
 import { commandExists, findRepoRoot, flagBool, flagString, parseArgs, printJson, runCapture, withLocalBinPath } from "./exec.ts";
+import { nitroHostPolicy } from "./ec2-placement.ts";
 import { fetchOrLocateProofRelease } from "./proof.ts";
 import { runVariantSync } from "./variant-sync.ts";
 
@@ -152,9 +153,11 @@ export async function runDoctor(options: {
     }
   }
 
-  // 5. AWS EC2 vCPU quota check (Standard Spot instances, L-34B43A08)
+  // 5. AWS EC2 vCPU quota check
   if (auth.aws?.ok && !options.serviceOnly) {
-    const neededVcpus = INSTANCE_VCPUS[cfg.aws.instanceType] ?? 8;
+    const { market, quotaCode } = nitroHostPolicy(options.stage, cfg.aws.fleet.idleSeconds);
+    const instanceType = env["NANOFETCH_INSTANCE_TYPE"]?.trim() || cfg.aws.instanceType;
+    const neededVcpus = INSTANCE_VCPUS[instanceType] ?? 8;
     const quota = runCapture(
       "aws",
       [
@@ -163,7 +166,7 @@ export async function runDoctor(options: {
         "--service-code",
         "ec2",
         "--quota-code",
-        "L-34B43A08",
+        quotaCode,
         "--query",
         "Quota.Value",
         "--output",
@@ -177,9 +180,9 @@ export async function runDoctor(options: {
         checks.push({
           id: "aws:vcpu-quota",
           status: "blocker",
-          summary: `AWS Spot Standard vCPU quota in ${auth.aws.region} is ${value}, but ${cfg.aws.instanceType} needs ${neededVcpus} vCPUs.`,
+          summary: `AWS ${market} Standard vCPU quota in ${auth.aws.region} is ${value}, but ${instanceType} needs ${neededVcpus} vCPUs.`,
           remediation: [
-            `Request a quota increase for EC2 L-34B43A08 in ${auth.aws.region} (at least ${neededVcpus} vCPUs),`,
+            `Request a quota increase for EC2 ${quotaCode} in ${auth.aws.region} (at least ${neededVcpus} vCPUs),`,
             "or try another region with sufficient quota.",
           ],
         });
@@ -187,7 +190,7 @@ export async function runDoctor(options: {
         checks.push({
           id: "aws:vcpu-quota",
           status: "pass",
-          summary: `AWS Spot Standard vCPU quota is ${value} (>= ${neededVcpus} for ${cfg.aws.instanceType})`,
+          summary: `AWS ${market} Standard vCPU quota is ${value} (>= ${neededVcpus} for ${instanceType})`,
         });
       }
     } else {

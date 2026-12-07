@@ -47,7 +47,10 @@ export class FleetQueue implements ObservationQueue {
     ).one();
   }
 
-  async status(): Promise<State> { return this.state().phase; }
+  async status(): Promise<State> {
+    if (this.idleMs === 0 && !this.first()) return "unknown";
+    return this.state().phase;
+  }
 
   async pending(jobId: string): Promise<JobRecord | null> {
     const entry = this.sql.exec<Row>("SELECT payload, admitted_ms FROM tasks WHERE job_id = ?", jobId).toArray()[0];
@@ -110,7 +113,8 @@ export class FleetQueue implements ObservationQueue {
       }
       this.sql.exec("DELETE FROM tasks WHERE job_id = ?", work.job.jobId);
       if (!this.first()) {
-        this.sql.exec("UPDATE lifecycle SET idle_at_ms = ? WHERE id = 1", Date.now() + this.idleMs);
+        const deadline = this.idleMs === 0 ? null : Date.now() + this.idleMs;
+        this.sql.exec("UPDATE lifecycle SET idle_at_ms = ? WHERE id = 1", deadline);
       }
     });
   }
@@ -139,7 +143,7 @@ export class FleetQueue implements ObservationQueue {
       await control.start();
       return "wait";
     }
-    if (ec2 === "running" && this.state().phase === "stopping") {
+    if (ec2 === "running" && this.idleMs > 0 && this.state().phase === "stopping") {
       // A stop may have reached EC2 even if the prior control call lost its reply.
       await control.stop();
       return "wait";
@@ -160,6 +164,10 @@ export class FleetQueue implements ObservationQueue {
   private async idle(deps: GatewayDependencies, control: FleetControl) {
     const state = this.state();
     if (state.idle_at_ms === null) return;
+    if (this.idleMs === 0) {
+      this.sql.exec("UPDATE lifecycle SET idle_at_ms = NULL WHERE id = 1");
+      return;
+    }
     if (state.idle_at_ms > Date.now()) {
       await this.wake(state.idle_at_ms);
       return;

@@ -13,7 +13,9 @@ export class NitroFleet extends DurableObject<WorkerBindings> {
   constructor(ctx: DurableObjectState, env: WorkerBindings) {
     super(ctx, env);
     const seconds = Number(configured(env.NANOFETCH_FLEET_IDLE_SECONDS) ?? "300");
-    if (!Number.isSafeInteger(seconds) || seconds < 1) throw new Error("Set a positive fleet idle timeout in seconds.");
+    if (!Number.isSafeInteger(seconds * 1_000) || seconds < 0 || !Number.isInteger(seconds)) {
+      throw new Error("Set the fleet idle timeout to zero or a positive integer in seconds.");
+    }
     this.queue = new FleetQueue(ctx.storage, seconds * 1_000);
   }
 

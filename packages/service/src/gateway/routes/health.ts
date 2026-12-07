@@ -52,7 +52,7 @@ export function registerHealthRoute(app: Hono, deps: GatewayDependencies): void 
       brand: getDepsBrand(deps),
       storage: { kind, ...storeHealth },
       prover: {
-        ...(fleetState === undefined ? {} : { fleetState }),
+        ...(fleetState === undefined ? {} : { fleetState: health?.ok ? "ready" : fleetState }),
         configured: deps.prover.configured,
         reachable: health?.ok === true,
         supportedEvidenceKinds: health?.supportedEvidenceKinds ?? [],
