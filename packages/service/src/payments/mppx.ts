@@ -277,17 +277,33 @@ export function createPaymentGate(options: MppxOptions): PaymentGate {
       const amount = payment.protocol === "x402"
         ? (quote.x402Amount ?? quote.amount)
         : (quote.mppAmount ?? quote.amount);
+      let phase: "credential" | "verify" | "settle" = "credential";
+      let reason: string | undefined;
       const result = await charge({
-        verify: (payload, requirements) => facilitator.verify(payload, requirements),
+        async verify(payload, requirements) {
+          phase = "verify";
+          const verified = await facilitator.verify(payload, requirements);
+          if (!verified.isValid) reason = verified.invalidReason;
+          return verified;
+        },
         async settle(payload, requirements) {
+          phase = "settle";
           // A transport failure does not prove that the transfer failed.
           outcome = "unknown";
           const settled = await facilitator.settle(payload, requirements);
           if (settled.success) transaction = settled.transaction;
-          else outcome = "rejected";
+          else {
+            outcome = "rejected";
+            reason = settled.errorReason;
+          }
           return settled;
         },
       }, amount, quote.requestHash)(request);
+      if (result.status !== 200 && payment.protocol === "x402") {
+        // Log provider codes only. Messages and payloads can contain payment credentials.
+        const code = reason && /^[a-z0-9_]{1,80}$/.test(reason) ? reason : undefined;
+        console.warn("nanofetch_x402_settlement_failed", { phase, code, network: network.network, status: result.challenge.status });
+      }
 
       if (result.status !== 200) {
         return {
