@@ -3,7 +3,7 @@
   "name": "nanofetch-service",
   "main": "src/worker.ts",
   "compatibility_date": "2026-12-01",
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_flags": ["nodejs_compat", "fetch_redirect_error"],
   "durable_objects": {
     "bindings": [{ "name": "NITRO_FLEET", "class_name": "NitroFleet" }]
   },
