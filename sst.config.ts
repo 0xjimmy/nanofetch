@@ -340,7 +340,7 @@ ${bootstrap}`,
       tags: { ...hostTags, Name: `${variantId}-${stage}-nitro` },
     }, {
       dependsOn: [route, artifactRead, ssm],
-      ...(hostPolicy.market === "on-demand" ? { replaceOnChanges: ["launchTemplate"] } : {}),
+      replaceOnChanges: ["launchTemplate"],
     });
 
     // ---- 4. AWS VPC Streaming Prover Proxy Lambda (replaces CF Tunnel & EIP) ----
