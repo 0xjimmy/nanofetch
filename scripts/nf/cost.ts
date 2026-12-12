@@ -4,12 +4,13 @@ import { flagBool, flagString, parseArgs, printJson } from "./exec.ts";
 // Reference hourly prices in USD. The default host uses the dated Spot quote below.
 const EC2_HOURLY_USD: Record<string, number> = {
   "c8a.4xlarge": 0.2564, // Spot, us-east-1c, 2026-12-06 03:00 UTC.
+  "c8a.2xlarge": 0.15, // Spot reference.
   "c6i.xlarge": 0.17,
   "c6i.2xlarge": 0.34,
   "c6i.4xlarge": 0.68,
   "c6i.8xlarge": 1.36,
   "m6i.2xlarge": 0.384,
-  "c7i.2xlarge": 0.357,
+  "c7i.2xlarge": 0.15, // Spot reference.
 };
 
 export interface CostLineItem {

@@ -21,7 +21,7 @@ interface NanoFetchConfig {
     enclaveMemoryMib: number;
     parentPort: number;
     proofMaxAgeMs: number;
-    fleet: { enabled: boolean; idleSeconds: number };
+    fleet: { enabled: boolean; idleSeconds: number; market?: "spot" | "on-demand" };
     verifier: { mode: "aws-lambda" | "external"; externalUrl?: string };
   };
   cloudflare: {
@@ -113,7 +113,7 @@ export default $config({
       if (!release.ok) throw new Error(release.errors.join(" "));
     }
     const stage = $app.stage;
-    const hostPolicy = nitroHostPolicy(stage, cfg.aws.fleet.idleSeconds);
+    const hostPolicy = nitroHostPolicy(stage, cfg.aws.fleet.idleSeconds, ((m) => m === "spot" || m === "on-demand" ? m : cfg.aws.fleet.market)(process.env["NANOFETCH_HOST_MARKET"]?.trim()));
     const variantId = cfg.variant.id;
     const tier = (process.env["NANOFETCH_TIER"]?.trim() || cfg.tier) as NanoFetchConfig["tier"];
     const tags = { Project: variantId, Stage: stage, ManagedBy: "sst" };

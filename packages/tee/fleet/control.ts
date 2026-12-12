@@ -66,7 +66,12 @@ export function createFleetControl(options: {
         if (!state) return response(503, { code: "host_unavailable" });
       }
       return response(200, { state });
-    } catch {
+    } catch (error) {
+      const name = error instanceof Error ? error.name : "";
+      if (name === "InsufficientInstanceCapacity" || name === "SpotMaxPriceTooLow") {
+        console.error(`fleet control: ${name}: ${error instanceof Error ? error.message : ""}`);
+        return response(503, { code: "spot_capacity_unavailable", retryable: true });
+      }
       return response(503, { code: "control_unavailable" });
     }
   };
