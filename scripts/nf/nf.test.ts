@@ -75,9 +75,12 @@ describe("env-schema & .env.selfhost.example parity", () => {
 });
 
 describe("Nitro host policy", () => {
-  it("uses On-Demand without an idle timeout only for production", () => {
-    assert.deepEqual(nitroHostPolicy("production", 300), {
-      market: "on-demand", quotaCode: "L-1216C47A", idleSeconds: 0,
+  it("defaults to Spot with the configured idle timeout and honors on-demand", () => {
+    assert.deepEqual(nitroHostPolicy("production", 180), {
+      market: "spot", quotaCode: "L-34B43A08", idleSeconds: 180,
+    });
+    assert.deepEqual(nitroHostPolicy("production", 180, "on-demand"), {
+      market: "on-demand", quotaCode: "L-1216C47A", idleSeconds: 180,
     });
     assert.deepEqual(nitroHostPolicy("staging", 450), {
       market: "spot", quotaCode: "L-34B43A08", idleSeconds: 450,

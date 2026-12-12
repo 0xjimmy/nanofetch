@@ -37,14 +37,15 @@
   },
   "aws": {
     "region": "us-east-1",
-    "instanceType": "c8a.4xlarge",
+    "instanceType": "c8a.2xlarge",
     "enclaveCpus": 2,
     "enclaveMemoryMib": 512,
     "parentPort": 8080,
     "proofMaxAgeMs": 360000,
     "fleet": {
       "enabled": true,
-      "idleSeconds": 300
+      "market": "spot",
+      "idleSeconds": 180
     },
     "verifier": {
       "mode": "aws-lambda",

@@ -1,7 +1,16 @@
-export function nitroHostPolicy(stage: string | undefined, defaultIdleSeconds: number) {
-  return stage === "production"
-    ? { market: "on-demand", quotaCode: "L-1216C47A", idleSeconds: 0 } as const
-    : { market: "spot", quotaCode: "L-34B43A08", idleSeconds: defaultIdleSeconds } as const;
+export type HostMarket = "spot" | "on-demand";
+
+export function nitroHostPolicy(
+  _stage: string | undefined,
+  defaultIdleSeconds: number,
+  configuredMarket?: HostMarket,
+) {
+  const market: HostMarket = configuredMarket ?? "spot";
+  return {
+    market,
+    quotaCode: market === "spot" ? "L-34B43A08" : "L-1216C47A",
+    idleSeconds: defaultIdleSeconds,
+  } as const;
 }
 
 export function selectNitroAvailabilityZone(

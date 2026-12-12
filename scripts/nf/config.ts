@@ -56,6 +56,7 @@ export interface NanoFetchConfig {
     fleet: {
       enabled: boolean;
       idleSeconds: number;
+      market?: "spot" | "on-demand";
     };
     verifier: {
       mode: "aws-lambda" | "external";
@@ -332,7 +333,10 @@ export function validateConfig(raw: unknown): ConfigValidationResult {
     if (!isRecord(raw.aws.fleet)) {
       errors.push("aws.fleet: must be an object");
     } else {
-      checkAllowedKeys(raw.aws.fleet, ["enabled", "idleSeconds"], "aws.fleet", errors);
+      checkAllowedKeys(raw.aws.fleet, ["enabled", "idleSeconds", "market"], "aws.fleet", errors);
+      if (raw.aws.fleet["market"] !== undefined && raw.aws.fleet["market"] !== "spot" && raw.aws.fleet["market"] !== "on-demand") {
+        errors.push("aws.fleet.market: must be \"spot\" or \"on-demand\"");
+      }
       requireBool(raw.aws.fleet, "enabled", "aws.fleet", errors);
       requireInt(raw.aws.fleet, "idleSeconds", "aws.fleet", errors, { min: 30 });
     }

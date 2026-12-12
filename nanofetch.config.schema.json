@@ -92,6 +92,7 @@
           "required": ["enabled", "idleSeconds"],
           "properties": {
             "enabled": { "type": "boolean" },
+            "market": { "enum": ["spot", "on-demand"] },
             "idleSeconds": { "type": "integer", "minimum": 30 }
           }
         },

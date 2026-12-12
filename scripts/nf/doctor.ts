@@ -3,7 +3,12 @@ import { resolve } from "node:path";
 import { requireProviderAuth } from "./auth.ts";
 import { loadConfig, type DeploymentTier } from "./config.ts";
 import { commandExists, findRepoRoot, flagBool, flagString, parseArgs, printJson, runCapture, withLocalBinPath } from "./exec.ts";
-import { nitroHostPolicy } from "./ec2-placement.ts";
+import { nitroHostPolicy, type HostMarket } from "./ec2-placement.ts";
+
+function hostMarket(env: Record<string, string | undefined>, configured?: HostMarket): HostMarket | undefined {
+  const v = env["NANOFETCH_HOST_MARKET"]?.trim();
+  return v === "spot" || v === "on-demand" ? v : configured;
+}
 import { fetchOrLocateProofRelease } from "./proof.ts";
 import { runVariantSync } from "./variant-sync.ts";
 
@@ -24,6 +29,7 @@ export interface DoctorReport {
 
 const INSTANCE_VCPUS: Record<string, number> = {
   "c8a.4xlarge": 16,
+  "c8a.2xlarge": 8,
   "c6i.xlarge": 4,
   "c6i.2xlarge": 8,
   "c6i.4xlarge": 16,
@@ -155,7 +161,7 @@ export async function runDoctor(options: {
 
   // 5. AWS EC2 vCPU quota check
   if (auth.aws?.ok && !options.serviceOnly) {
-    const { market, quotaCode } = nitroHostPolicy(options.stage, cfg.aws.fleet.idleSeconds);
+    const { market, quotaCode } = nitroHostPolicy(options.stage, cfg.aws.fleet.idleSeconds, hostMarket(env, cfg.aws.fleet.market));
     const instanceType = env["NANOFETCH_INSTANCE_TYPE"]?.trim() || cfg.aws.instanceType;
     const neededVcpus = INSTANCE_VCPUS[instanceType] ?? 8;
     const quota = runCapture(

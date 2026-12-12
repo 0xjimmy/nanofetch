@@ -4,7 +4,6 @@ After=local-fs.target
 
 [Service]
 EnvironmentFile=/opt/nanofetch/proof.env
-Environment=GOMAXPROCS=14
 RuntimeDirectory=nanofetch
 RuntimeDirectoryMode=0700
 ExecStart=/opt/nanofetch/proof/nitro-proof worker

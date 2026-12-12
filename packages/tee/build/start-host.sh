@@ -32,6 +32,8 @@ if [[ -z "$src_sha" || "$src_sha" != "$prev_sha" || ! -f /opt/nanofetch/enclave.
   container=$(docker create nanofetch-parent:demo)
   docker cp "$container:/parent" /opt/nanofetch/nanofetch-parent
   docker rm "$container" >/dev/null
+  docker image prune -af >/dev/null 2>&1 || true
+  docker builder prune -af >/dev/null 2>&1 || true
   if [[ -n "$src_sha" ]]; then
     printf '%s\n' "$src_sha" > /opt/nanofetch/.installed-src-sha256
   fi
