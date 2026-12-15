@@ -4,12 +4,13 @@
 
 **A trust-minimized oracle framework for public HTTPS APIs.**
 
-> **ETHGlobal Finalist:** NanoFetch was selected as an [ETHGlobal Finalist](https://ethglobal.com/showcase/nanofetch-oex9o).  
-> **v1 Refactor & Roadmap:** The repository is currently preparing a clean, minimalist **v1** reset (Solidity-ABI native payloads across EVM & SVM, 2-hash `trustId` + `specId` → `feedId`, fast 2-tier session-key proving, and a post-quantum `leanXMSS` + `leanVM` path). See the [v1 Planning Hub](docs/v1/README.md) and [v1 Issue Roadmap](docs/v1/issue-roadmap.md).
+> **ETHGlobal Finalist:** NanoFetch was selected as an [ETHGlobal Finalist](https://ethglobal.com/showcase/nanofetch-oex9o).
 
 NanoFetch turns a public HTTPS response into a typed observation backed by one 384-byte Groth16 proof. A caller selects a feed policy and supplies a challenge. A measured Go enclave running on AWS Nitro authenticates the origin over TLS 1.3, extracts the result, and obtains a Nitro attestation. Its EC2 parent proves the observation with `gnark`. Consumers pin one verification key alongside their own policy, CA bundle digest, enclave measurements, challenge, and clock—and verify on EVM, Solana, in the browser (WASM), or natively. Any operator can run the prover without registration.
 
 ## Architecture
+
+> **v1 Refactor & Roadmap:** The repository is currently preparing a clean, minimalist **v1** reset (Solidity-ABI native payloads across EVM & SVM, 2-hash `trustId` + `specId` → `feedId`, fast 2-tier session-key proving, and a post-quantum `leanXMSS` + `leanVM` path). See the [v1 Planning Hub](docs/v1/README.md) and [v1 Issue Roadmap](docs/v1/issue-roadmap.md).
 
 The proving backend runs on AWS EC2 with Nitro Enclaves behind a private VPC Lambda proxy (`NitroProverProxy`), and the hosted service runs on Cloudflare (Workers, D1, R2, and a Durable Object serving the API, web app, browser WASM verifier, and `/admin` panel from one origin). Callers can use the hosted gateway or contact a prover directly.
 
