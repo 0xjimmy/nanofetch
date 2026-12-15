@@ -1,0 +1,40 @@
+name: NanoFetch v1 Work Item
+description: Track a scoped NanoFetch v1 refactor or protocol deliverable
+title: "[v1] "
+labels: ["v1"]
+body:
+  - type: input
+    id: parent
+    attributes:
+      label: Parent Epic
+      description: Link to the main v1 tracking issue
+      placeholder: "#<epic-number>"
+    validations:
+      required: true
+  - type: input
+    id: depends_on
+    attributes:
+      label: Depends On
+      description: Blocking issues that must land before or alongside this item
+      placeholder: "None, or #2, #5"
+  - type: input
+    id: packages
+    attributes:
+      label: Target Package(s)
+      placeholder: "packages/tee, packages/contracts/evm"
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Scope & Spec Reference
+      description: Link the relevant docs/v1/* spec or ADR sections and list concrete deliverables.
+    validations:
+      required: true
+  - type: textarea
+    id: verification
+    attributes:
+      label: Verification Gate
+      description: Exact tests, benchmarks, or invariants required before merge.
+    validations:
+      required: true
