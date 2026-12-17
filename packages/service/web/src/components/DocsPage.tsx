@@ -191,7 +191,7 @@ pnpm nf deploy --stage staging --tier hosted --stop-after-verify`;
   "variant": { "id": "nanofetch", "name": "NanoFetch" },
   "aws": { "region": "us-east-1", "instanceType": "c8a.4xlarge", "idleStopMinutes": 5 },
   "trust": { "ca": { "sha256": "<pinned-pem-sha256>" } },
-  "cloudflare": { "productionDomain": "nanofetch.0xjimmy.xyz" },
+  "cloudflare": { "productionDomain": ${JSON.stringify(VARIANT_CONFIG.productionDomain)} },
   "gateway": {
     "admin": { "emailDelivery": "cloudflare", "emails": ["you@example.com"] }
   }
@@ -399,6 +399,7 @@ pnpm nf deploy --stage staging --tier hosted --stop-after-verify`;
                     <p>
                       Deep architectural specs, wire formats, cost models, and day-2 runbooks live directly in <code>./docs/</code> in the repository:
                     </p>
+                    <p>Contact <a href="mailto:james@nanofetch.dev">james@nanofetch.dev</a> for help with NanoFetch.</p>
                     <div className="grid gap-3 sm:grid-cols-2">
                       {repoDocs.map((doc) => (
                         <a

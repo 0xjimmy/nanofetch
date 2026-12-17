@@ -143,7 +143,8 @@ describe("Auth.js (Email + Passkey) and Admin Panel", () => {
     expect(updated.counter).toBe(2);
   });
 
-  it("authenticates allowlisted admin via Auth.js Email magic link, rejects non-admins, and enforces CSRF", async () => {
+  const origins = ["http://localhost:8787", "https://nanofetch.dev", "https://nanofetch.0xjimmy.xyz"];
+  it.each(origins)("keeps magic links, cookies and CSRF checks on %s", async (origin) => {
     const store = new MemoryStore();
     const adapter = createMemoryAuthAdapter();
     const sendEmail = vi.fn(async (_message: { from: string; to: string; subject: string; text: string }) => {});
@@ -171,43 +172,54 @@ describe("Auth.js (Email + Passkey) and Admin Panel", () => {
       },
     });
 
+    const providers = await app.request(`${origin}/api/auth/providers`);
+    expect(await providers.json()).toMatchObject({
+      email: { callbackUrl: `${origin}/api/auth/callback/email` },
+      passkey: { callbackUrl: `${origin}/api/auth/callback/passkey` },
+    });
+
     // Unauthenticated admin overview is 401
-    expect((await app.request("http://localhost:8787/v1/admin/overview")).status).toBe(401);
+    expect((await app.request(`${origin}/v1/admin/overview`)).status).toBe(401);
 
     // Fetch Auth.js CSRF token
-    const csrfRes = await app.request("http://localhost:8787/api/auth/csrf");
+    const csrfRes = await app.request(`${origin}/api/auth/csrf`);
     expect(csrfRes.status).toBe(200);
     let cookieJar = extractCookies(csrfRes);
     const { csrfToken } = await csrfRes.json() as { csrfToken: string };
 
     // Non-allowlisted email must NOT receive a magic link
-    const badRes = await app.request("http://localhost:8787/api/auth/signin/email", {
+    const badRes = await app.request(`${origin}/api/auth/signin/email`, {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded", Cookie: cookieJar },
-      body: new URLSearchParams({ csrfToken, email: "intruder@evil.com", callbackUrl: "http://localhost:8787/admin" }),
+      body: new URLSearchParams({ csrfToken, email: "intruder@evil.com", callbackUrl: `${origin}/admin` }),
     });
     expect(sendEmail).not.toHaveBeenCalled();
     void badRes;
 
     // Allowlisted email receives magic link
-    const okSignIn = await app.request("http://localhost:8787/api/auth/signin/email", {
+    const okSignIn = await app.request(`${origin}/api/auth/signin/email`, {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded", Cookie: cookieJar },
-      body: new URLSearchParams({ csrfToken, email: "jimmy@example.com", callbackUrl: "http://localhost:8787/admin" }),
+      body: new URLSearchParams({ csrfToken, email: "jimmy@example.com", callbackUrl: `${origin}/admin` }),
     });
     expect(okSignIn.status).toBeLessThan(400);
     expect(sendEmail).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       from: "login@oracle.example", to: "jimmy@example.com",
     }));
     const capturedLink = sendEmail.mock.calls[0]![0].text.split("\n").find(line => line.startsWith("http"))!;
-    expect(capturedLink).toContain("/api/auth/callback/email");
+    expect(capturedLink.startsWith(`${origin}/api/auth/callback/email?`)).toBe(true);
+    expect(new URL(capturedLink).searchParams.get("callbackUrl")).toBe(`${origin}/admin`);
 
     // Follow magic link to establish session cookie
     const callbackRes = await app.request(capturedLink, { headers: { Cookie: cookieJar } });
+    expect(callbackRes.headers.get("location")).toBe(`${origin}/admin`);
+    const cookies = callbackRes.headers.getSetCookie().join(";");
+    expect(cookies).not.toMatch(/domain=/i);
+    if (origin.startsWith("https:")) expect(cookies).toMatch(/__Secure-authjs.session-token=.*; Secure/i);
     cookieJar = mergeCookies(cookieJar, extractCookies(callbackRes));
 
     // Authenticated overview succeeds
-    const overviewRes = await app.request("http://localhost:8787/v1/admin/overview", {
+    const overviewRes = await app.request(`${origin}/v1/admin/overview`, {
       headers: { Cookie: cookieJar },
     });
     expect(overviewRes.status).toBe(200);
@@ -215,11 +227,11 @@ describe("Auth.js (Email + Passkey) and Admin Panel", () => {
     expect(overview.session.email).toBe("jimmy@example.com");
 
     // Cross-origin cookie mutation is blocked with 403
-    const csrfBlocked = await app.request("http://localhost:8787/v1/admin/settings", {
+    const csrfBlocked = await app.request(`${origin}/v1/admin/settings`, {
       method: "PUT",
       headers: {
         Cookie: cookieJar,
-        Origin: "https://evil.example",
+        Origin: origin === "https://nanofetch.dev" ? "https://nanofetch.0xjimmy.xyz" : "https://nanofetch.dev",
         "Content-Type": "application/json",
       },
       body: JSON.stringify({ allowInlinePolicies: false }),
@@ -255,7 +267,7 @@ describe("Auth.js (Email + Passkey) and Admin Panel", () => {
     });
 
     // 1. Add a custom policy without feedId (auto-computed)
-    const addPolicyRes = await app.request("https://nanofetch.0xjimmy.xyz/v1/admin/policies", {
+    const addPolicyRes = await app.request("https://nanofetch.dev/v1/admin/policies", {
       method: "POST",
       headers: adminHeaders,
       body: JSON.stringify({
@@ -270,25 +282,25 @@ describe("Auth.js (Email + Passkey) and Admin Panel", () => {
       }),
     });
     expect(addPolicyRes.status).toBe(201);
-    const publicPolicies = await (await app.request("https://nanofetch.0xjimmy.xyz/v1/policies")).json() as {
+    const publicPolicies = await (await app.request("https://nanofetch.dev/v1/policies")).json() as {
       feeds: Array<{ name: string }>;
     };
     expect(publicPolicies.feeds.some((f) => f.name === "custom-eth-spot")).toBe(true);
 
     // 2. Disable the policy -> disappears from public catalog
-    const disablePolicyRes = await app.request("https://nanofetch.0xjimmy.xyz/v1/admin/policies/custom-eth-spot", {
+    const disablePolicyRes = await app.request("https://nanofetch.dev/v1/admin/policies/custom-eth-spot", {
       method: "PATCH",
       headers: adminHeaders,
       body: JSON.stringify({ enabled: false }),
     });
     expect(disablePolicyRes.status).toBe(200);
-    const afterDisable = await (await app.request("https://nanofetch.0xjimmy.xyz/v1/policies")).json() as {
+    const afterDisable = await (await app.request("https://nanofetch.dev/v1/policies")).json() as {
       feeds: Array<{ name: string }>;
     };
     expect(afterDisable.feeds.some((f) => f.name === "custom-eth-spot")).toBe(false);
 
     // 3. Configure independent x402 ($0.02) and MPP ($0.05) on Base Mainnet + disable API keys
-    const saveSettingsRes = await app.request("https://nanofetch.0xjimmy.xyz/v1/admin/settings", {
+    const saveSettingsRes = await app.request("https://nanofetch.dev/v1/admin/settings", {
       method: "PUT",
       headers: adminHeaders,
       body: JSON.stringify({
@@ -307,7 +319,7 @@ describe("Auth.js (Email + Passkey) and Admin Panel", () => {
     expect(saveSettingsRes.status).toBe(200);
 
     // 4. Create an API key -> rejected while API keys are disabled
-    const createKeyRes = await app.request("https://nanofetch.0xjimmy.xyz/v1/admin/api-keys", {
+    const createKeyRes = await app.request("https://nanofetch.dev/v1/admin/api-keys", {
       method: "POST",
       headers: adminHeaders,
       body: JSON.stringify({ label: "Test Bot", quotaLimit: 5 }),
@@ -315,7 +327,7 @@ describe("Auth.js (Email + Passkey) and Admin Panel", () => {
     expect(createKeyRes.status).toBe(201);
     const { apiKey } = await createKeyRes.json() as { apiKey: string };
 
-    const blockedKey = await app.request("https://nanofetch.0xjimmy.xyz/v1/observe", {
+    const blockedKey = await app.request("https://nanofetch.dev/v1/observe", {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-API-Key": apiKey },
       body: JSON.stringify({ feed: "hyperliquid-perp-btc-mark" }),
@@ -324,7 +336,7 @@ describe("Auth.js (Email + Passkey) and Admin Panel", () => {
     expect(await blockedKey.json()).toMatchObject({ code: "api_key_disabled" });
 
     // 5. Unauthenticated observe returns 402 with Base Mainnet eip155:8453 and x402=$0.02 (20000 atomic) + MPP WWW-Authenticate
-    const challengeRes = await app.request("https://nanofetch.0xjimmy.xyz/v1/observe", {
+    const challengeRes = await app.request("https://nanofetch.dev/v1/observe", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ feed: "hyperliquid-perp-btc-mark" }),
@@ -339,12 +351,12 @@ describe("Auth.js (Email + Passkey) and Admin Panel", () => {
     });
 
     // 6. Disable MPP -> WWW-Authenticate is stripped on 402
-    await app.request("https://nanofetch.0xjimmy.xyz/v1/admin/settings", {
+    await app.request("https://nanofetch.dev/v1/admin/settings", {
       method: "PUT",
       headers: adminHeaders,
       body: JSON.stringify({ auth: { mpp: { enabled: false } } }),
     });
-    const x402Only = await app.request("https://nanofetch.0xjimmy.xyz/v1/observe", {
+    const x402Only = await app.request("https://nanofetch.dev/v1/observe", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ feed: "hyperliquid-perp-btc-mark" }),

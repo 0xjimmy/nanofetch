@@ -1,6 +1,60 @@
 # NanoFetch Operations & Day-2 Runbooks
 
-Operational procedures for running NanoFetch in production (`nanofetch.0xjimmy.xyz` or self-hosted variants).
+Operational procedures for running NanoFetch in production (`nanofetch.dev` or self-hosted variants).
+
+## Production domain
+
+Use [nanofetch.dev](https://nanofetch.dev) for new clients. Both domains use the
+`nanofetch-production-gatewayappscript` Worker. SST owns the existing
+`GatewayAppDomain` binding for `nanofetch.0xjimmy.xyz`. Keep the apex binding
+and redirect rule in Cloudflare. Do not add an SST alias or a second redirect.
+
+### Roll out the public URL
+
+1. Check DNS and TLS on both hosts. Check that Cloudflare redirects only the old
+   public pages (`/`, `/docs`, `/playground`, `/status`). Keep paths and queries.
+   Keep `/admin`, `/api/auth/*`, `/v1/*`, `/openapi.json` and `/llms.txt` on both hosts.
+2. Keep the existing GitHub `production` variables during rollout. The new code
+   accepts the old `NANOFETCH_DOMAIN` value and sets `AUTH_URL=https://nanofetch.dev`.
+   Older revisions use that variable for the SST binding. Do not point them at the apex.
+3. With production credentials and the same environment as the Deploy workflow,
+   run the checks below. Stop on any failure or unexpected resource change.
+   Check that D1 has no pending migrations. The workflow runs the migration command.
+
+   ```bash
+   pnpm nf doctor --tier hosted --stage production --service-only --json
+   aws sts get-caller-identity
+   pnpm exec wrangler whoami
+   NANOFETCH_SERVICE_ONLY=1 pnpm exec sst diff --stage production --target GatewayApp
+   ```
+
+4. After review, the merge to `main` starts CI and the service-only deployment.
+   Check both hosts again. Check the canonical links on the four public pages.
+   Remove the old `NANOFETCH_DOMAIN` override after rollout to use the config default.
+   Leave `VITE_API_URL` unset for same-origin requests.
+5. Sign in at `https://nanofetch.dev/admin` by email and register a new passkey.
+   Sessions and passkeys stay on their original host. Keep existing passkeys.
+   Use the original host to finish outstanding sign-ins and payment retries.
+
+### Change the sender separately
+
+Keep `AUTH_EMAIL_FROM=login@nanofetch.0xjimmy.xyz` until you verify outbound mail.
+The catch-all forwards incoming mail, including `james@nanofetch.dev`.
+It does not authorize outbound mail.
+
+1. Set up [Cloudflare Email Sending](https://developers.cloudflare.com/email-service/get-started/send-emails/)
+   for `nanofetch.dev`. Check the DNS records and keep Email Routing active.
+2. Run `pnpm exec wrangler email sending list nanofetch.dev`. Require an exact
+   `nanofetch.dev` row with `enabled` set to `yes`. Verify delivery from
+   `login@nanofetch.dev` to an existing admin before changing the variable.
+3. Set the GitHub `production` variable `AUTH_EMAIL_FROM=login@nanofetch.dev`.
+   Run the Deploy workflow on `main` with stage `production`, tier `service-only`
+   and verification mode `service`. Test a sign-in. Keep `ADMIN_EMAILS` unchanged.
+
+To roll back, restore the previous sender and run the same workflow.
+For a code rollback, restore the old hostname override before reverting this change.
+Keep both bindings. Disable the page redirect only if the old site must serve pages
+again. Do not destroy the stage or restore the database.
 
 ## 1. Rotate the Pinned HTTPS CA Bundle (Zero-Downtime)
 

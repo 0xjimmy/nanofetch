@@ -8,6 +8,8 @@
 
 NanoFetch turns a public HTTPS response into a typed observation backed by one 384-byte Groth16 proof. A caller selects a feed policy and supplies a challenge. A measured Go enclave running on AWS Nitro authenticates the origin over TLS 1.3, extracts the result, and obtains a Nitro attestation. Its EC2 parent proves the observation with `gnark`. Consumers pin one verification key alongside their own policy, CA bundle digest, enclave measurements, challenge, and clock—and verify on EVM, Solana, in the browser (WASM), or natively. Any operator can run the prover without registration.
 
+[Website](https://nanofetch.dev) · [Docs](https://nanofetch.dev/docs) · [Playground](https://nanofetch.dev/playground) · [Status](https://nanofetch.dev/status) · [james@nanofetch.dev](mailto:james@nanofetch.dev)
+
 ## Architecture
 
 > **v1 Refactor & Roadmap:** The repository is currently preparing a clean, minimalist **v1** reset (Solidity-ABI native payloads across EVM & SVM, 2-hash `trustId` + `specId` → `feedId`, fast 2-tier session-key proving, and a post-quantum `leanXMSS` + `leanVM` path). See the [v1 Planning Hub](docs/v1/README.md) and [v1 Issue Roadmap](docs/v1/issue-roadmap.md).

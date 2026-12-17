@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { commandFailureDetail, runStreaming } from "./exec.ts";
+import { loadConfig } from "./config.ts";
+import { gatewayDomain } from "./gateway-domain.ts";
+import { commandFailureDetail, runCapture, runStreaming } from "./exec.ts";
 import { selectNitroAvailabilityZone } from "./ec2-placement.ts";
 import { parseSstStateOutputs } from "./state.ts";
 
@@ -104,5 +106,47 @@ describe("SST state output parsing", () => {
 
   it("returns an empty object when no Stack outputs exist", () => {
     assert.deepEqual(parseSstStateOutputs(JSON.stringify({ deployment: { resources: [] } })), {});
+  });
+});
+
+describe("gateway domains", () => {
+  const { config } = loadConfig();
+  const legacy = "nanofetch.0xjimmy.xyz";
+
+  it("keeps the SST binding and verified sender when the public origin changes", () => {
+    for (const NANOFETCH_DOMAIN of ["", legacy, "nanofetch.dev"]) {
+      assert.deepEqual(gatewayDomain("production", config, { NANOFETCH_DOMAIN }), {
+        binding: legacy, origin: "https://nanofetch.dev", sender: `login@${legacy}`,
+      });
+    }
+    const updated = gatewayDomain("production", config, { AUTH_EMAIL_FROM: "login@nanofetch.dev" });
+    assert.equal(updated.sender, "login@nanofetch.dev");
+    assert.equal(updated.binding, legacy);
+  });
+
+  it("requires enabled outbound sending and never provisions the apex domain", () => {
+    const checkSender = (listing: string) => runCapture("bash", ["-c", `
+      pnpm() {
+        echo "$*" >&2
+        echo "$LISTING"
+      }
+      source scripts/nf/ensure-email-domain.sh
+    `], { env: { PATH: process.env.PATH, SENDER_DOMAIN: "nanofetch.dev", LISTING: listing } });
+    for (const listing of ["", "│ nanofetch.dev │ no │", "│ mail.nanofetch.dev │ yes │"]) {
+      const result = checkSender(listing);
+      assert.equal(result.ok, false);
+      assert.match(result.stderr, /Cannot verify Cloudflare Email Sending/);
+      assert.doesNotMatch(result.stderr, /sending enable/);
+    }
+    assert.equal(checkSender("│ nanofetch.dev │ yes │").ok, true);
+  });
+
+  it("keeps custom domains and workers.dev defaults for other deployments", () => {
+    assert.deepEqual(gatewayDomain("staging", config, {}), { binding: undefined, origin: "", sender: "" });
+    const fork = { ...config, cloudflare: { productionDomain: "oracle.example.com" } };
+    assert.deepEqual(gatewayDomain("production", fork, {}), {
+      binding: "oracle.example.com", origin: "https://oracle.example.com", sender: "login@oracle.example.com",
+    });
+    assert.equal(gatewayDomain("staging", fork, { NANOFETCH_DOMAIN: "test.example.com" }).binding, "test.example.com");
   });
 });

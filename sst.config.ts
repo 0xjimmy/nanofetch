@@ -489,19 +489,22 @@ ${bootstrap}`,
     const demoApiKey = new sst.Secret("DemoApiKey", "unset");
     const adminApiToken = new sst.Secret("AdminApiToken", "unset");
 
-    const configuredDomain = process.env["NANOFETCH_DOMAIN"]?.trim()
-      || (stage === "production" ? cfg.cloudflare.productionDomain?.trim() : "")
-      || undefined;
-
+    const { gatewayDomain } = await import("./scripts/nf/gateway-domain.ts");
+    const { binding, origin, sender } = gatewayDomain(stage, cfg, process.env);
     const adminEmails = process.env["ADMIN_EMAILS"]?.trim() || cfg.gateway.admin.emails.join(",");
-    const authEmailFrom = process.env["AUTH_EMAIL_FROM"]?.trim() || cfg.gateway.admin.emailFrom;
 
     const cloudflareEmail = cfg.gateway.admin.emailDelivery === "cloudflare";
-    const sender = authEmailFrom || (configuredDomain ? `login@${configuredDomain}` : "");
     let emailSetup: command.local.Command | undefined;
     if (cloudflareEmail && sender) {
       if (!/^[^\s<>@]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(sender)) {
         throw new Error("Cloudflare Email Sending requires a plain sender address in AUTH_EMAIL_FROM or gateway.admin.emailFrom.");
+      }
+      // A service-only deploy targets GatewayApp and can skip AdminEmailDomain.
+      if ($cli.command === "deploy" && sender.toLowerCase().endsWith("@nanofetch.dev")) {
+        const { execFileSync } = await import("node:child_process");
+        execFileSync("bash", ["scripts/nf/ensure-email-domain.sh"], {
+          cwd: rootDir, env: { ...process.env, SENDER_DOMAIN: "nanofetch.dev" },
+        });
       }
       emailSetup = new command.local.Command("AdminEmailDomain", {
         create: 'bash scripts/nf/ensure-email-domain.sh',
@@ -517,7 +520,7 @@ ${bootstrap}`,
     const appWorker = new sst.cloudflare.Worker("GatewayApp", {
       handler: "packages/service/src/worker.ts",
       url: true,
-      ...(configuredDomain ? { domain: configuredDomain } : {}),
+      ...(binding ? { domain: binding } : {}),
       compatibility: {
         date: cfg.cloudflare.compatibilityDate,
         flags: ["nodejs_compat", "fetch_redirect_error"],
@@ -575,7 +578,7 @@ ${bootstrap}`,
           TRUSTED_CA_HASHES: caHashes,
         ADMIN_EMAILS: adminEmails,
         AUTH_EMAIL_FROM: sender,
-        AUTH_URL: configuredDomain ? `https://${configuredDomain}` : "",
+        AUTH_URL: origin,
         CORS_ORIGINS: process.env["CORS_ORIGINS"] ?? cfg.gateway.corsOrigins.join(","),
         DEMO_API_KEY_QUOTA: String(cfg.gateway.demoKey.quotaLimit),
         MPP_RECIPIENT: process.env["MPP_RECIPIENT"] ?? cfg.gateway.payments.recipient ?? "",
@@ -590,8 +593,8 @@ ${bootstrap}`,
 
     return {
       ...awsOutputs,
-      appUrl: configuredDomain ? `https://${configuredDomain}` : appWorker.url,
-      workerUrl: appWorker.url,
+      appUrl: origin || appWorker.url,
+      workerUrl: origin || appWorker.url,
       d1Id: db.databaseId,
       r2Bucket: evidenceBucket.name,
     };

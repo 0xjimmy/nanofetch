@@ -77,6 +77,7 @@ export const VARIANT_CONFIG = {
     description: ${JSON.stringify(cfg.variant.description ?? "")},
     themeColor: ${JSON.stringify(cfg.variant.themeColor ?? "#ffffff")},
   },
+  productionDomain: ${JSON.stringify(cfg.cloudflare.productionDomain?.trim() ?? "")},
   defaultFeed: ${JSON.stringify(cfg.feeds.defaultFeed ?? "")},
   caDate: ${JSON.stringify(cfg.trust.ca.date)},
   caWindows: ${JSON.stringify(cfg.trust.ca.windows,null,2)} as Record<string,{activeFromMs:number;retireAtMs:number;distrustFromMs:number}>,

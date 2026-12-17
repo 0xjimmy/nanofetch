@@ -53,7 +53,7 @@
     }
   },
   "cloudflare": {
-    "productionDomain": "nanofetch.0xjimmy.xyz",
+    "productionDomain": "nanofetch.dev",
     "compatibilityDate": "2026-12-01"
   },
   "gateway": {
