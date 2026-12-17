@@ -168,14 +168,15 @@ The Admin Panel at `/admin` is served from the **same origin** as the API so Aut
 
 ---
 
-## CI/CD Auto-Deploy to Production (`nanofetch.0xjimmy.xyz`) & Forks
+## Production deployment and forks
 
 NanoFetch separates fast Cloudflare service CI/CD from manual AWS Nitro & circuit releases:
 
 - **PR & `main` CI ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)):** Runs variant sync, `@nanofetch/service` typecheck/tests, Worker & Vite web builds, and CLI script tests, then uploads the built `web/dist` artifact on `main`. Heavy Go + EVM + Solana archived proof verification is available on demand via `workflow_dispatch` (or locally via `pnpm proof:qualify`) rather than running on every web/docs change.
 - **Automatic deploy on merge to `main` ([`.github/workflows/deploy.yml`](../.github/workflows/deploy.yml), `service-only`):** Runs `pnpm nf deploy --stage production --tier hosted --service-only --verify-mode service`, updating only the Cloudflare `GatewayApp` Worker, web assets, and D1 migrations without touching or waking the AWS Nitro EC2 host.
 - **Manual AWS / full-stack deploy (`workflow_dispatch` or `pnpm nf deploy`):** Choose `hosted` (AWS + Cloudflare) or `prover-only` (AWS only) when provisioning a new stage or updating the enclave, circuit release, or AWS infrastructure. EC2 auto-starts on demand via `NitroFleetControl` and stops after idle (`--stop-after-verify`).
-- When `stage === "production"`, `sst.config.ts` binds `cloudflare.productionDomain` from `nanofetch.config.json` (configured as `nanofetch.0xjimmy.xyz` in upstream; forks should change or clear `productionDomain` to use `*.workers.dev` or their own domain).
+- For forks, change `cloudflare.productionDomain` to your own hostname. Clear it to use `*.workers.dev`. Run `pnpm nf variant sync` before the web build. The build uses this hostname for public page metadata and the sitemap.
+- For upstream production, follow the [domain rollout procedure](operations.md#production-domain). Cloudflare already has both custom domains.
 - **GitHub environment settings for each stage**
   - For AWS OIDC, set `AWS_ROLE_ARN` as an environment variable or secret. The role must trust the repository and its GitHub environment. If the role requires a permissions boundary, set the `AWS_RUNTIME_PERMISSIONS_BOUNDARY` variable to that policy ARN. SST applies it to the instance and Lambda roles under `/<variant>-<stage>/`.
   - For AWS access keys, set `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` as environment secrets.
@@ -202,7 +203,8 @@ See [`.env.selfhost.example`](../.env.selfhost.example) and the canonical schema
 | `AUTH_SECRET` | `AuthSecret` | **Yes** | Hosted | Auth.js cookie/token signing secret |
 | `ADMIN_EMAILS` | — | No | Hosted, Sandbox | Comma-separated allowlist for `/admin` Email + Passkey login |
 | `AUTH_RESEND_KEY` | `AuthResendKey` | No | Hosted | API key for the optional Resend delivery mode |
-| `AUTH_EMAIL_FROM` | — | No | Hosted | Verified From header for magic-link emails |
+| `AUTH_URL` | — | Derived | Hosted | SST sets this Worker variable from the public hostname. Do not set it in GitHub. |
+| `AUTH_EMAIL_FROM` | — | No | Hosted | Verified sender for magic links. Overrides `gateway.admin.emailFrom`. |
 | `ADMIN_API_TOKEN` | `AdminApiToken` | No | Hosted, Sandbox | Optional bearer token for headless `/v1/admin/*` automation |
 | `DEMO_API_KEY` | `DemoApiKey` | No | Hosted, Sandbox | Optional pre-seeded demo API key |
 | `NANOFETCH_DOMAIN` | — | No | Hosted | Custom Cloudflare hostname override |

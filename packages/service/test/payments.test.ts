@@ -15,7 +15,8 @@ import type { ObserveGatewayResponse } from "../src/types.ts";
 
 const account = privateKeyToAccount("0x0000000000000000000000000000000000000000000000000000000000000001");
 const recipient = "0x0000000000000000000000000000000000000002";
-const url = "https://nanofetch.example/v1/observe";
+const url = "https://nanofetch.dev/v1/observe";
+const paymentUrls = [url, "https://nanofetch.0xjimmy.xyz/v1/observe"];
 const init = {
   method: "POST",
   headers: { "Content-Type": "application/json" },
@@ -47,7 +48,7 @@ function setup(
       },
     },
     paymentGate: createPaymentGate({
-      facilitator: { verify, settle }, recipient, realm: "nanofetch.example", secretKey: "test-only-secret-key-for-nanofetch",
+      facilitator: { verify, settle }, recipient, realm: "nanofetch", secretKey: "test-only-secret-key-for-nanofetch",
       ...(extra?.verifyOnChainSettlement ? { verifyOnChainSettlement: extra.verifyOnChainSettlement } : {}),
       ...(extra?.rpcUrl ? { rpcUrl: extra.rpcUrl } : {}),
     }),
@@ -74,7 +75,7 @@ async function mppCredential(client: ReturnType<typeof setup>["client"]): Promis
 }
 
 describe("payment gate", () => {
-  it("issues genuine MPP and x402 challenges without calling the prover", async () => {
+  it.each(paymentUrls)("issues genuine MPP and x402 challenges without calling the prover on %s", async (url) => {
     const { app, observe, settle, verify } = setup();
     const response = await app.request(url, {
       ...init, headers: { ...init.headers, Origin: "https://demo.example" },
@@ -84,6 +85,8 @@ describe("payment gate", () => {
     const challenge = Challenge.fromResponse(response);
     expect(challenge).toMatchObject({ method: "evm", intent: "charge", request: { amount: "10000", recipient } });
     const terms = Header.decodePaymentRequired(response.headers.get("PAYMENT-REQUIRED") ?? "");
+    expect(terms.resource.url).toBe(url);
+    expect(challenge.realm).toBe("nanofetch");
     expect(terms.accepts[0]).toMatchObject({ amount: "10000", network: "eip155:84532", payTo: recipient });
     const exposed = response.headers.get("Access-Control-Expose-Headers") ?? "";
     for (const name of ["WWW-Authenticate", "Payment-Receipt", "PAYMENT-REQUIRED", "PAYMENT-RESPONSE",
@@ -95,7 +98,7 @@ describe("payment gate", () => {
     expect(settle).not.toHaveBeenCalled();
   });
 
-  it("charges a real MPP client after the proof is saved and replays without a second settlement", async () => {
+  it.each(paymentUrls)("charges a real MPP client after the proof is saved and replays without a second settlement on %s", async (url) => {
     const { app, store, client, observe, verify, settle, requests } = setup();
     const save = vi.spyOn(store, "saveObservation");
     const response = await client.fetch(url, init);
@@ -133,7 +136,7 @@ describe("payment gate", () => {
     expect(settle).toHaveBeenCalledTimes(1);
   });
 
-  it("accepts a real x402 EIP-3009 credential and returns PAYMENT-RESPONSE", async () => {
+  it.each(paymentUrls)("accepts a real x402 EIP-3009 credential and returns PAYMENT-RESPONSE on %s", async (url) => {
     const { app, client, settle, observe } = setup();
     const challenge = await app.request(url, init);
     const headers = new Headers(challenge.headers);

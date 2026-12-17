@@ -158,8 +158,8 @@ export const ENV_SCHEMA: readonly EnvVarSpec[] = [
     scopes: ["hosted", "sandbox"],
     requiredFor: [],
     sensitive: false,
-    example: "login@example.com",
-    description: "Verified sender address for Auth.js Admin Panel magic-link emails.",
+    example: "login@nanofetch.dev",
+    description: "Set only after you verify outbound sending for this domain. Email Routing alone does not authorize sending.",
     rotationNote: "Update in nanofetch.config.json gateway.admin.emailFrom or env.",
   },
   {
@@ -181,8 +181,8 @@ export const ENV_SCHEMA: readonly EnvVarSpec[] = [
     scopes: ["hosted", "ci"],
     requiredFor: [],
     sensitive: false,
-    example: "nanofetch.0xjimmy.xyz",
-    description: "Optional custom Cloudflare domain for GatewayApp. Production defaults to nanofetch.config.json cloudflare.productionDomain; non-prod defaults to *.workers.dev.",
+    example: "nanofetch.dev",
+    description: "Optional gateway hostname. SST derives AUTH_URL from it (https://nanofetch.dev in production).",
     rotationNote: "DNS zone must exist in the target Cloudflare account.",
   },
   {

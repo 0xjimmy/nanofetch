@@ -15,7 +15,7 @@ describe("nanofetch.config.json schema validation", () => {
     const { config } = loadConfig();
     assert.equal(config.schemaVersion, 1);
     assert.equal(config.variant.id, "nanofetch");
-    assert.equal(config.cloudflare.productionDomain, "nanofetch.0xjimmy.xyz");
+    assert.equal(config.cloudflare.productionDomain, "nanofetch.dev");
   });
 
   it("rejects unknown fields, bad prices, invalid VK hashes, and incomplete custom payment assets", () => {

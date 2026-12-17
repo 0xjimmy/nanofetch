@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://nanofetch.0xjimmy.xyz/schemas/nanofetch.config.schema.json",
+  "$id": "https://nanofetch.dev/schemas/nanofetch.config.schema.json",
   "title": "NanoFetch Variant & Self-Hosting Configuration",
   "type": "object",
   "additionalProperties": false,

@@ -72,6 +72,7 @@ export function openApiDocument(
   }
   return {
     openapi: "3.1.0",
+    servers: [{ url: "/" }],
     info: { title: `${brandName} API`, version: "1.0.0", description: `Request and retrieve ${brandName} observations.` },
     "x-service-info": { docs: { apiReference: "/openapi.json", llms: "/llms.txt" } },
     paths: {

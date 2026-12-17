@@ -10,6 +10,7 @@ export const VARIANT_CONFIG = {
     description: "Make an HTTPS observation, inspect the payment terms, or replay saved evidence.",
     themeColor: "#ffffff",
   },
+  productionDomain: "nanofetch.dev",
   defaultFeed: "hyperliquid-perp-btc-mark",
   caDate: "2026-12-03",
   caWindows: {

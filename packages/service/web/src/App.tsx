@@ -76,6 +76,12 @@ export function App() {
   useEffect(() => {
     const pageTitle = pages.find(({ path }) => path === view.page)?.title ?? "Page not found";
     document.title = `${view.page === "/" ? brand.tagline : pageTitle} | ${brand.name}`;
+    const canonical = document.querySelector<HTMLLinkElement>('link[rel="canonical"]');
+    if (canonical && view.page) {
+      canonical.href = new URL(view.page, canonical.href).href;
+      document.querySelector('meta[property="og:url"]')?.setAttribute("content", canonical.href);
+      document.querySelector('meta[property="og:title"]')?.setAttribute("content", document.title);
+    }
   }, [brand.name, brand.tagline, view.page]);
 
   useEffect(() => {

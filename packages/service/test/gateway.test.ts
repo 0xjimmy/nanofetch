@@ -137,11 +137,12 @@ describe("gateway", () => {
     expect(raw.status).toBe(400);
   });
 
-  it("returns the catalog, health and discovery documents", async () => {
+  const origins = ["https://nanofetch.dev", "https://nanofetch.0xjimmy.xyz"];
+  it.each(origins)("returns the catalog, health and discovery documents on %s", async (origin) => {
     const { app, store } = await setup();
     const [health, policies, spec, llms] = await Promise.all(
       ["/v1/health", "/v1/policies", "/openapi.json", "/llms.txt"].map(async (url) => {
-        const response = await app.request(url);
+        const response = await app.request(origin + url);
         expect(response.status).toBe(200);
         return url === "/llms.txt" ? response.text() : response.json();
       }),
@@ -154,13 +155,14 @@ describe("gateway", () => {
     expect(policies).toMatchObject({ count: 18, pricing: { "zk-nitro-v3": "0.01" } });
     expect(spec).toMatchObject({
       openapi: "3.1.0",
+      servers: [{ url: "/" }],
       paths: { "/v1/observe": { post: {
         parameters: [{ name: "jobId", in: "query" }],
         responses: { "202": { headers: { "Retry-After": expect.any(Object) } } },
         "x-payment-info": { offers: [{ price: "$0.01", method: "evm", intent: "charge", protocols: ["mpp", "x402"] }] },
       } } },
     });
-    expect(llms).toContain("npx mppx");
+    expect(llms).toContain(`npx mppx ${origin}/v1/observe`);
     expect(llms).toContain("PAYMENT-REQUIRED");
     expect(llms).toContain("poll `GET /v1/jobs/{jobId}`");
     expect(llms).toContain("$0.01");
