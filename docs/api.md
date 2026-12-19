@@ -1,0 +1,145 @@
+# HTTP API
+
+[Architecture](architecture.md) · [Policy](policy.md) · [Receipt format](protocol.md#receipt-encoding) · [Gateway](gateway.md)
+
+One API origin selects a deployment. Send JSON in UTF-8. Encode bytes as lower-case hex with `0x`.
+Use integer Unix milliseconds for all timestamps, including request cutoffs.
+Reject duplicate fields, unknown parameters, unsafe integers and malformed encodings.
+
+## Routes
+
+| Route | Access | Response |
+| --- | --- | --- |
+| `POST /v1/observe` | Paid per result | One signed observation |
+| `GET /v1/history` | Paid per page | Signed observations in a time range |
+| `GET /v1/sessions/{keyHash}` | Free | One public key, registration proof and session fields |
+| `GET /v1/policies/{policyHash}` | Free | One stored canonical policy |
+| `GET /v1/feeds` | Free | Tracked policy hashes, schemas and collection intervals |
+| `GET /v1/feeds/{policyHash}/latest` | Free | Latest tracked value |
+| `GET /v1/feeds/{policyHash}/history` | Free | Page of tracked values |
+| `GET /v1/health` | Free | Service readiness without operator details |
+
+The SDK can map a name to a policy. The API accepts no feed name.
+Public value routes show tracked observations immediately after the [archive commit](gateway.md#archive-commit).
+Each row contains only `payload` and `observedAtMs`.
+Omit signatures, key references, registration proofs and links to private objects.
+A public read never starts collection or wakes a host.
+
+### SDK verification by route
+
+The SDK selects the [verification method](protocol.md#verification) from the requested route.
+The response cannot change that choice.
+
+| Route | SDK action |
+| --- | --- |
+| `POST /v1/observe` | Call `verifyLive(result, expectedPolicy, limits)` with the original `observedAfterMs`, including on cache hits and retries. |
+| `GET /v1/history` | Call `verifyHistory(result, expectedPolicy)` for each signed row, even if the session is still active. |
+| Public feed values | Use neither method. These rows have no receipt. |
+
+If live verification fails, return the error. Never retry the result as history.
+
+## Request an observation
+
+Send exactly one full `policy` or one 32-byte `policyHash`. Always include `observedAfterMs`.
+The two allowed body shapes are `{policy, observedAfterMs}` and `{policyHash, observedAfterMs}`.
+The full form contains the [policy object](examples/policy.json) directly.
+
+```http
+POST /v1/observe HTTP/1.1
+Content-Type: application/json
+X-API-Key: <credential>
+
+{"policyHash":"0xbfb605d5a51f2aec56e095cd9e8e00a65c55d19d4b97f8a8c7c13ccd3e9ae01b","observedAfterMs":1800000000250}
+```
+
+- Resolve a hash from the policy cache and then permanent storage. An unknown hash returns `404 POLICY_NOT_FOUND`.
+  The SDK can retry with the full policy. Bind a new payment authorization if the signed request changes.
+- Require `observedAfterMs` in the [timestamp range](protocol.md#identifiers) `1..2^53-1`. The cutoff is absolute and exclusive.
+  The gateway and SDK must check **`result.observedAtMs > request.observedAfterMs`** against the signed result.
+- The enclave records `observedAtMs` after extraction and ABI encoding. Collection can start before the cutoff.
+  Check session validity and service limits separately. Clock skew never lowers the cutoff.
+- To limit the age of data reported by the origin, use [policy guards](policy.md#source-freshness).
+  A cache hit preserves the original guard result. Include the source timestamp in the payload if you need to check its age again.
+- Cached, in-progress and new collections use the same rule. To ask for a newer observation, send the last
+  verified `observedAtMs` as the next cutoff. Keep the original cutoff on retries of the same purchase.
+- Use one long HTTP request. Return `200` with the result or a terminal error.
+  A timeout returns `504`. The client needs no job ID, polling route or read token.
+
+## Result and session lookup
+
+```text
+Result = {payload, keyHash, startedAtMs, observedAtMs, signature}
+Session = {deploymentId, keyHash, publicKey, issuedAtMs, expiresAtMs, registrationProof}
+```
+
+All fields are required. The [example result](examples/observation.json) uses the same format for new and reused sessions.
+The gateway selects the signing key internally. Callers cannot request a specific key.
+Always use the returned `keyHash`. A cached result can still carry the previous key's signature after [renewal](gateway.md#session-renewal).
+The [example session](examples/registration.json) omits the proof deliberately. It tests rejection of an incomplete lookup.
+
+1. Resolve the expected policy and deployment locally. Derive the policy hash before requesting a result.
+2. Check the SDK's verified session cache. On a miss, fetch `GET /v1/sessions/{keyHash}` for the public key, times and proof.
+   The SDK [verifies registration locally by default](protocol.md#sdk-session-verification).
+   If you configure a trusted registry, a confirmed entry with matching times can replace the local Groth16 check.
+3. For every result, check `keccak256(publicKey) == result.keyHash` and verify the [receipt signature](protocol.md#verification).
+   Check the schema, timestamps and consumer limits.
+   For a live request, compare the signed observation time with the cutoff saved by the caller.
+   A consumer can set a maximum key age or minimum remaining lifetime locally.
+4. For [on-chain use](protocol.md#on-chain-use), anyone can submit the registration proof and session fields.
+   The registry stores only the two timestamps for each key hash. Supply the public key unless the consumer already has it.
+
+## History
+
+```text
+GET /v1/history?policyHash=<hash>&from=<ms>&to=<ms>&limit=100&cursor=<opaque>
+```
+
+- Require `policyHash`, `from` and `to`. Use `from <= observedAtMs < to` and `from < to`.
+  The public history route takes the hash from the path and the same remaining parameters.
+- Omit `cursor` for the first page. The maximum and default `limit` are 100 rows.
+  Reject limits outside `1..100`. A service can also stop before a response byte limit.
+- Return `{items, nextCursor}`. Order by `observedAtMs` and then observation ID, both descending.
+  Pin the first page's archive sequence and continue after the last returned row.
+  Bind the opaque cursor to the route, hash, range, limit and snapshot. Reject invalid or changed cursors.
+- Use `nextCursor: null` at the end. A known policy with no matches returns an empty page.
+  Paid history charges once per successful page, including an empty page.
+- Read stored records only. Reuse the session lookup for all matching receipts.
+  A [verified historical result](#sdk-verification-by-route) can outlive its session. It makes no claim about current freshness.
+
+## Access and payment
+
+Use exactly one enabled method on a paid route. Keep credentials out of URLs and origin requests.
+Send `Cache-Control: private, no-store` on personalized responses.
+
+| Method | Request | Success |
+| --- | --- | --- |
+| API key | `X-API-Key` | One quota use |
+| x402 | `Payment-Signature` | `Payment-Response` |
+| MPP | `Authorization: Payment …` | `Payment-Receipt` |
+
+Charge each successful logical request once, including a cache hit or shared collection.
+One page costs one unit, independent of its row count. Exclude rejected requests and failed work.
+The first successful purchase or scheduled collection makes an observation available to history.
+An unpaid request alone creates no permanent policy or observation. Session proofs remain available independently.
+Reconcile an uncertain settlement before any retry. See [delivery](gateway.md#delivery-and-recovery).
+
+`Idempotency-Key` is optional on both paid routes. The SDK creates one per logical purchase and reuses it on retries.
+Scope it to the buyer and bind it to the normalized request, price and access method.
+For observations, the normalized request includes `observedAfterMs`.
+Return `409` for a conflicting reuse. An identical retry returns the original outcome without a new charge or timestamp.
+A fresh purchase needs a new key. Without the header, two API-key calls are separate purchases.
+Always deduplicate signed payment authorizations, even if the header changes or is absent.
+
+## Errors
+
+Return `{error: {code, message}}`. Exclude provider internals and raw evidence.
+
+| Status | Conditions |
+| --- | --- |
+| 400 | Invalid request, policy, cutoff, range or cursor |
+| 401 / 402 / 403 | Missing credential, payment required or denied operation |
+| 404 | `POLICY_NOT_FOUND`, `SESSION_NOT_FOUND`, untracked policy or missing latest value |
+| 409 | Conflicting idempotency key or payment reuse |
+| 413 / 429 | Size limit or rate limit |
+| 502 / 503 | Upstream or verification failure, unavailable capacity or pending payment reconciliation |
+| 504 | Deadline exceeded |

@@ -1,6 +1,8 @@
-# Prove and verify an observation
+# Beta observation circuit
 
-The Go circuit checks the Nitro document, certificate chain, enclave payload and public statement. The witness builder reads raw Nitro evidence. The verifier reads a proof envelope, independent pins and an expected challenge. [Wire format](../../docs/nitro-proof.md)
+V1 uses a separate [session registration circuit](../../docs/protocol.md#registration-proof).
+
+The Go circuit checks the Nitro document, certificate chain, enclave payload and public statement. The witness builder reads raw Nitro evidence. The verifier reads a proof envelope, independent pins and an expected challenge.
 
 Run these commands in this directory.
 
@@ -12,7 +14,7 @@ go run ./cmd/nitro-proof compile observation.r1cs
 
 From the repository root, run `pnpm proof:qualify` on a Linux build machine before submitting a circuit change. It proves all six saved hardware observations and writes the public test files under `.tmp/`. It loads the published parameters when the variant has release pins. For an unpublished circuit it creates a disposable key.
 
-To verify the saved hardware proof with the native, compact, EVM and Solana verifiers in GitHub Actions, trigger the `CI` workflow manually (`workflow_dispatch` with `run_proof_verification=true`), or run the qualification commands in [docs/nitro-proof.md](../../docs/nitro-proof.md) locally. For a circuit update, copy the new `circuit.sha256`, `envelope.json` and public `observation.vk` into `proof/testdata/`. Name the public key `verification-key.bin` and update the test key digest in `TestArchivedHardwareProof`. Review the qualification log and the changed pins together.
+To verify the saved hardware proof with the native, compact, EVM and Solana verifiers in GitHub Actions, trigger the `CI` workflow manually (`workflow_dispatch` with `run_proof_verification=true`), or run the local qualification commands above. For a circuit update, copy the new `circuit.sha256`, `envelope.json` and public `observation.vk` into `proof/testdata/`. Name the public key `verification-key.bin` and update the test key digest in `TestArchivedHardwareProof`. Review the qualification log and the changed pins together.
 
 The resident worker loads the reviewed R1CS and proving key from an authenticated release. It listens on a private Unix socket. The release manifest pins the Go toolchain, the circuit, the setup transcript, the keys and the consumer artifacts.
 

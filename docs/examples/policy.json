@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "transport": {
+    "method": "GET",
+    "url": "https://oracle.example/price?asset=BTC",
+    "pqHybridTls": false,
+    "maxHeaderBytes": 16384,
+    "maxBodyBytes": 65536,
+    "timeoutMs": 10000
+  },
+  "program": {
+    "dslVersion": 1,
+    "bindings": {
+      "trade": "select_one($)",
+      "tradeTime": "uint64(trade.time)"
+    },
+    "requires": [
+      "tradeTime > 0",
+      "tradeTime <= observedAtMs + 1000",
+      "observedAtMs <= tradeTime + 30000"
+    ],
+    "outputs": [
+      {
+        "name": "price",
+        "solType": "uint128",
+        "expr": "uint128(decimal(trade.price) * 10**8)"
+      },
+      {
+        "name": "tradeTimeMs",
+        "solType": "uint64",
+        "expr": "tradeTime"
+      }
+    ]
+  },
+  "time": {
+    "maxRequestDurationMs": 10000
+  }
+}
