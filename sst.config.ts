@@ -514,7 +514,7 @@ ${bootstrap}`,
       });
     }
 
-    const webDistDir = join(rootDir, "packages/service/web/dist");
+    const webDistDir = join(rootDir, "packages/service/dist/public");
     const hasWebDist = existsSync(join(webDistDir, "index.html"));
 
     const appWorker = new sst.cloudflare.Worker("GatewayApp", {
@@ -534,9 +534,9 @@ ${bootstrap}`,
       ...(hasWebDist
         ? {
             assets: {
-              directory: "packages/service/web/dist",
-              notFoundHandling: "single-page-application",
-              runWorkerFirst: ["/v1/*", "/api/*", "/openapi.json", "/llms.txt"],
+              directory: "packages/service/dist/public",
+              notFoundHandling: "none",
+              runWorkerFirst: ["/v1/*"],
             },
           }
         : {}),

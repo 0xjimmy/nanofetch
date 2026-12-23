@@ -1,46 +1,30 @@
 {
   "name": "@nanofetch/service",
   "private": true,
-  "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "sync:catalog": "node scripts/sync-catalog.ts",
-    "verify:catalog": "node scripts/sync-catalog.ts --check",
-    "dev": "node src/dev.ts",
-    "dev:web": "vite --config web/vite.config.ts",
-    "build:web": "vite build --config web/vite.config.ts",
-    "build:worker": "esbuild src/worker.ts --bundle --format=esm --platform=neutral --main-fields=browser,module,main --conditions=workerd,worker,browser --external:sst --external:cloudflare:workers --external:node:* --external:@modelcontextprotocol/sdk/types.js --outfile=.tmp/worker.mjs",
-    "test": "vitest run",
-    "check": "pnpm verify:catalog && tsc --noEmit && tsc -p web/tsconfig.json --noEmit && tsc -p web/tsconfig.liquid-glass.json --noEmit && pnpm test && pnpm build:worker && pnpm build:web",
-    "db:migrate:local": "wrangler d1 migrations apply nanofetch-service --local"
+    "dev": "bun --watch dev.ts",
+    "dev:prod": "bun --watch dev.ts --prod",
+    "dev:worker": "wrangler dev",
+    "build:css": "tailwindcss -i ./src/web/index.css -o ./src/web/ui.css --minify",
+    "build": "bun run build:css && bun build.ts",
+    "preview": "bun dev.ts --preview",
+    "test": "bun test",
+    "check": "tsc --noEmit && bun run build && bun test",
+    "add": "bun scripts/ui.ts add"
   },
   "dependencies": {
-    "@auth/core": "^0.41.3",
-    "@simplewebauthn/browser": "^9.0.1",
-    "@simplewebauthn/server": "^9.0.2",
-    "@ui-sdk/core": "0.1.0-beta.13",
-    "@ui-sdk/react": "0.1.0-beta.13",
-    "class-variance-authority": "0.7.1",
-    "cn": "0.5.2",
-    "hono": "^4.13.23",
-    "mppx": "^0.22.7",
-    "radix-ui": "1.8.2",
-    "viem": "^2.58.10"
+    "preact": "11.3.0",
+    "hono": "5.0.4",
+    "lucide-preact": "1.94.0",
+    "preact-render-to-string": "6.8.4",
+    "@preact/signals": "2.12.0"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "^4.20260401.0",
-    "@hono/node-server": "^2.1.11",
-    "@tailwindcss/vite": "4.3.5",
-    "@types/react": "^19.3.3",
-    "@types/react-dom": "^19.3.0",
-    "@vitejs/plugin-react": "^6.3.1",
-    "esbuild": "^0.28.2",
-    "react": "^19.3.1",
-    "react-dom": "^19.3.1",
-    "sst": "4.17.2",
+    "@cloudflare/workers-types": "4.20260702.1",
+    "@tailwindcss/cli": "4.3.5",
+    "@types/bun": "1.5.0",
     "tailwindcss": "4.3.5",
-    "typescript": "5.9.3",
-    "vite": "^8.4.1",
-    "vitest": "^5.1.2"
+    "typescript": "5.9.3"
   }
 }

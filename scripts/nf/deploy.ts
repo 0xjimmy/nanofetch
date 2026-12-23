@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fetchCaBundle } from "../../packages/policies/scripts/ca.ts";
+import { createNanoFetchClient } from "../../packages/service/src/sdk/client.ts";
 import { requireProviderAuth } from "./auth.ts";
 import { isValidStageName, loadConfig, type DeploymentTier, type NanoFetchConfig } from "./config.ts";
 import { applyRemoteD1Migrations } from "./d1.ts";
@@ -12,8 +13,6 @@ import { saveManifest, type DeploymentManifest } from "./manifest.ts";
 import { fetchOrLocateProofRelease, fileDigest } from "./proof.ts";
 import { buildSstEnv, ensureStageSecrets, readStageSecretsMap } from "./secrets.ts";
 import { readStageOutputs } from "./state.ts";
-import { runVariantSync } from "./variant-sync.ts";
-import { runVerifyDeploy, type VerifyMode } from "./verify-deploy.ts";
 
 async function waitForSsmOnline(instanceId: string, env: NodeJS.ProcessEnv, timeoutMs = 300_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
@@ -142,6 +141,25 @@ function readExpectedPcrs(rootDir: string, cfg: NanoFetchConfig): [string, strin
   ];
 }
 
+async function checkHealth(id: string, check: () => Promise<boolean>) {
+  try {
+    const ok = await check();
+    return { id, ok, detail: ok ? "Ready" : "Not ready" };
+  } catch {
+    return { id, ok: false, detail: "Health request failed" };
+  }
+}
+
+async function checkHost(url: string, token: string | undefined, requireProver: boolean) {
+  const response = await fetch(url.replace(/\/$/, "") + "/health", {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+    redirect: "error", signal: AbortSignal.timeout(15_000),
+  });
+  const data: unknown = await response.json();
+  return response.ok && typeof data === "object" && data !== null && "ok" in data && data.ok === true
+    && (!requireProver || ("zkEnabled" in data && data.zkEnabled === true));
+}
+
 export async function handleDeployCommand(argv: readonly string[]): Promise<number> {
   const { flags } = parseArgs(argv);
   const asJson = flagBool(flags, "json");
@@ -156,11 +174,11 @@ Options:
   --stage <stage>                           SST stage name (required, e.g. staging, production, dev-alice)
   --tier <prover-only|hosted>               Deployment tier override (defaults to nanofetch.config.json)
   --service-only                            Update only the Cloudflare Worker, web assets, and D1 migrations without touching AWS EC2
-  --verify-mode <service|health|full-zk|fleet>
+  --verify-mode <service|health>
                                             Post-deploy verification mode (default: service with --service-only, else health)
   --stop-after-verify                       Stop Nitro EC2 after verification ($0/hr idle; default when fleet.enabled=true)
   --no-stop-after-verify                    Leave Nitro EC2 running after deploy
-  --skip-build-web                          Skip 'pnpm --dir packages/service build:web'
+  --skip-build-web                          Skip 'pnpm --dir packages/service run build'
   --dry-run                                 Run auth, config, proof, and secret dry-run checks without modifying cloud resources
   --config <path>                           Alternate nanofetch.config.json path
   --json                                    Emit machine-readable JSON output`);
@@ -177,14 +195,18 @@ Options:
   const tier = (flagString(flags, "tier") ?? config.tier) as DeploymentTier;
   const serviceOnly = flagBool(flags, "service-only");
   if (tier === "sandbox") {
-    console.error("Tier 'sandbox' runs locally. Use 'pnpm nf sandbox' instead, or pass --tier prover-only|hosted.");
+    console.error("Tier 'sandbox' runs locally. Use 'pnpm dev' instead, or pass --tier prover-only|hosted.");
     return 1;
   }
   if (serviceOnly && tier !== "hosted") {
     console.error("--service-only requires --tier hosted.");
     return 1;
   }
-  const verifyMode = (flagString(flags, "verify-mode") ?? (serviceOnly ? "service" : "health")) as VerifyMode;
+  const verifyMode = flagString(flags, "verify-mode") ?? (serviceOnly ? "service" : "health");
+  if (verifyMode !== "health" && !(verifyMode === "service" && tier === "hosted")) {
+    console.error("Use --verify-mode health, or service for a hosted deployment.");
+    return 1;
+  }
   const dryRun = flagBool(flags, "dry-run");
   const stopAfterVerify = serviceOnly
     ? false
@@ -210,14 +232,7 @@ Options:
     if (!asJson) console.log(msg);
   };
 
-  // Step 1: Variant & policy & VK pin verification
-  const syncRes = await runVariantSync({ configPath: flagString(flags, "config"), checkOnly: true });
-  if (!syncRes.ok) {
-    if (asJson) printJson({ ok: false, phase: "variant-sync", errors: syncRes.errors });
-    else console.error(`Variant sync check failed:\n- ${syncRes.errors.join("\n- ")}\nRun: pnpm nf variant sync`);
-    return 1;
-  }
-  log(`[1/9] Config, ${syncRes.feedCount} feeds, catalog, and browser VK pins verified.`);
+  log(`[1/9] Loaded configuration for ${config.variant.id}.`);
 
   // Step 2: Verify/fetch pinned proof release (optional in --service-only when pins aren't published yet)
   const hasReleasePins = Boolean(config.trust.proofRelease.manifestSha256 && config.trust.proofRelease.vkSha256);
@@ -240,8 +255,8 @@ Options:
   // Step 3: Build Web UI for same-origin Cloudflare Worker Assets
   if (tier === "hosted" && !flagBool(flags, "skip-build-web")) {
     if (!dryRun) {
-      log(`[3/9] Building web app & Admin Panel bundle...`);
-      const buildRes = await runStreaming("pnpm", ["--dir", resolve(rootDir, "packages/service"), "build:web"], {
+      log(`[3/9] Building the service...`);
+      const buildRes = await runStreaming("pnpm", ["--dir", "packages/service", "run", "build"], {
         cwd: rootDir,
         env: withLocalBinPath(auth.env),
         silent: asJson,
@@ -252,16 +267,15 @@ Options:
         return 1;
       }
     } else {
-      log(`[3/9] [dry-run] Would build packages/service/web/dist`);
+      log(`[3/9] [dry-run] Would build packages/service/dist/public`);
     }
   }
 
-  if (tier === "hosted" && !dryRun && proofRes.ok) {
-    const assets = resolve(rootDir, "packages/service/web/dist/proof");
-    mkdirSync(assets, { recursive: true });
-    for (const name of ["manifest.json", "compact.key", "verify.wasm", "wasm_exec.js"]) {
-      copyFileSync(join(proofRes.dir, name), join(assets, name));
-    }
+  if (tier === "hosted" && !dryRun && (
+    !existsSync(resolve(rootDir, "packages/service/dist/public/index.html")) ||
+    !existsSync(resolve(rootDir, "packages/service/dist/server/index.js"))
+  )) {
+    throw new Error("Missing service assets. Run pnpm --dir packages/service run build.");
   }
 
   // Step 4: Ensure SST secrets
@@ -304,7 +318,7 @@ Options:
   );
   let manifest: DeploymentManifest;
   let manifestPath: string;
-  let verifyRes: Awaited<ReturnType<typeof runVerifyDeploy>>;
+  const checks: Awaited<ReturnType<typeof checkHealth>>[] = [];
   let instanceId = "";
   try {
     const stageSecrets = readStageSecretsMap(stage, sstEnv);
@@ -351,7 +365,7 @@ Options:
     const d1Id = outputs["d1Id"];
     const requiredOutputs = serviceOnly
       ? ["d1Id", "appUrl"]
-      : ["instanceId", "artifactBucket", "proverProxyUrl", ...(tier === "hosted" ? ["d1Id"] : [])];
+      : ["instanceId", "artifactBucket", "proverProxyUrl", ...(tier === "hosted" ? ["d1Id", "appUrl"] : [])];
     const missingOutputs = requiredOutputs.filter((key) => !outputs[key]);
     if (missingOutputs.length) {
       const msg = `SST outputs missing required keys: ${missingOutputs.join(", ")}.`;
@@ -572,15 +586,23 @@ Options:
 
     // Step 9: Post-deploy verification + optional EC2 stop ($0/hr idle)
     log(`[9/9] Verifying live deployment (mode=${verifyMode})...`);
-    verifyRes = await runVerifyDeploy({
-      cfg: config,
-      manifest,
-      stage,
-      tier,
-      mode: verifyMode,
-      authEnv: auth.env,
-    });
-
+    if (verifyMode === "health") {
+      checks.push(await checkHealth("prover-proxy:health", () => checkHost(proverProxyUrl, proverToken, true)));
+      const verifier = manifest.verifierUrl;
+      if (verifier) {
+        checks.push(await checkHealth("verifier-lambda:health", () => checkHost(verifier, stageSecrets.get("VerifierToken"), false)));
+      }
+    }
+    if (tier === "hosted") {
+      const api = createNanoFetchClient({
+        baseUrl: outputs["appUrl"],
+        requestFetch: (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(15_000) }),
+      });
+      checks.push(await checkHealth("gateway:health", async () => {
+        const health = await api.getHealth();
+        return health.ok && health.ready && health.mode !== "mock-local";
+      }));
+    }
   } finally {
     if (stopAfterVerify) {
       let hosts = instanceId ? [instanceId] : [];
@@ -602,6 +624,7 @@ Options:
     }
   }
 
+  const verifyRes = { ok: checks.every(check => check.ok), stage, mode: verifyMode, checks };
   if (asJson) {
     printJson({
       ok: verifyRes.ok,
@@ -614,7 +637,6 @@ Options:
     console.log(`\nDeployment complete (${config.variant.id} / ${stage} / ${tier})`);
     if (manifest.appUrl) {
       console.log(`  App / Demo UI: ${manifest.appUrl}`);
-      console.log(`  Admin Panel:   ${manifest.appUrl.replace(/\/$/, "")}/admin`);
     }
     console.log(`  Prover Proxy:  ${manifest.proverProxyUrl}`);
     if (manifest.verifierUrl) console.log(`  Verifier URL:  ${manifest.verifierUrl}`);

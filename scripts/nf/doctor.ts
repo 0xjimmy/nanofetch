@@ -4,13 +4,12 @@ import { requireProviderAuth } from "./auth.ts";
 import { loadConfig, type DeploymentTier } from "./config.ts";
 import { commandExists, findRepoRoot, flagBool, flagString, parseArgs, printJson, runCapture, withLocalBinPath } from "./exec.ts";
 import { nitroHostPolicy, type HostMarket } from "./ec2-placement.ts";
+import { fetchOrLocateProofRelease } from "./proof.ts";
 
 function hostMarket(env: Record<string, string | undefined>, configured?: HostMarket): HostMarket | undefined {
   const v = env["NANOFETCH_HOST_MARKET"]?.trim();
   return v === "spot" || v === "on-demand" ? v : configured;
 }
-import { fetchOrLocateProofRelease } from "./proof.ts";
-import { runVariantSync } from "./variant-sync.ts";
 
 export interface DoctorCheck {
   id: string;
@@ -49,7 +48,7 @@ export async function runDoctor(options: {
   const env = withLocalBinPath(options.baseEnv ?? process.env);
   const checks: DoctorCheck[] = [];
 
-  // 1. Config load & schema check
+  // Config load & schema check
   let cfg;
   try {
     cfg = loadConfig(options.configPath).config;
@@ -70,7 +69,7 @@ export async function runDoctor(options: {
 
   const tier = options.tier ?? cfg.tier;
 
-  // 2. Core tool versions
+  // Core tool versions
   const nodeMajor = Number(process.versions.node.split(".")[0]);
   checks.push(
     nodeMajor >= 24
@@ -85,10 +84,10 @@ export async function runDoctor(options: {
 
   const requiredTools =
     tier === "sandbox"
-      ? ["pnpm", "go"]
+      ? ["pnpm", "bun"]
       : tier === "prover-only"
         ? ["pnpm", "go", "jq", "openssl", "tar", "aws"]
-        : ["pnpm", "go", "jq", "openssl", "tar", "aws", "wrangler"];
+        : ["pnpm", "go", "jq", "openssl", "tar", "aws", "bun", "wrangler"];
 
   for (const tool of requiredTools) {
     if (commandExists(tool, env)) {
@@ -103,29 +102,12 @@ export async function runDoctor(options: {
     }
   }
 
-  // 3. Variant / catalog / trust pin sync check
-  const syncRes = await runVariantSync({ configPath: options.configPath, checkOnly: true });
-  checks.push(
-    syncRes.ok
-      ? {
-          id: "variant-sync",
-          status: "pass",
-          summary: `Feeds (${syncRes.feedCount}), catalog, variant config, and browser VK pins are in sync`,
-        }
-      : {
-          id: "variant-sync",
-          status: "fixable",
-          summary: syncRes.errors.join("; "),
-          remediation: ["Run: pnpm nf variant sync"],
-        },
-  );
-
   if (tier === "sandbox") {
     const exitCode = computeExitCode(checks);
     return { ok: exitCode === 0, exitCode, tier, stage: options.stage, checks };
   }
 
-  // 4. Strict Provider Auth (AWS CLI + Wrangler/Cloudflare)
+  // Strict Provider Auth (AWS CLI + Wrangler/Cloudflare)
   const auth = requireProviderAuth(tier, { awsRegion: cfg.aws.region, baseEnv: env });
   if (auth.aws?.ok) {
     checks.push({
@@ -159,7 +141,7 @@ export async function runDoctor(options: {
     }
   }
 
-  // 5. AWS EC2 vCPU quota check
+  // AWS EC2 vCPU quota check
   if (auth.aws?.ok && !options.serviceOnly) {
     const { market, quotaCode } = nitroHostPolicy(options.stage, cfg.aws.fleet.idleSeconds, hostMarket(env, cfg.aws.fleet.market));
     const instanceType = env["NANOFETCH_INSTANCE_TYPE"]?.trim() || cfg.aws.instanceType;
@@ -208,7 +190,7 @@ export async function runDoctor(options: {
     }
   }
 
-  // 6. Proof release availability
+  // Proof release availability
   const proof = await fetchOrLocateProofRelease(cfg, { silent: true });
   checks.push(
     proof.ok
@@ -223,38 +205,23 @@ export async function runDoctor(options: {
         },
   );
 
-  // 7. Hosted Web dist check + Admin emails advisory
+  // Hosted service build
   if (tier === "hosted") {
-    const webIndex = resolve(rootDir, "packages/service/web/dist/index.html");
+    const missing = ["packages/service/dist/public/index.html", "packages/service/dist/server/index.js"]
+      .filter(file => !existsSync(resolve(rootDir, file)));
     checks.push(
-      existsSync(webIndex)
-        ? { id: "web-dist", status: "pass", summary: "packages/service/web/dist/index.html is built" }
+      missing.length === 0
+        ? { id: "web-dist", status: "pass", summary: "Found the public assets and server module." }
         : {
             id: "web-dist",
             status: "fixable",
-            summary: "Web UI is not built yet (packages/service/web/dist/index.html missing)",
-            remediation: ["Run: pnpm --dir packages/service build:web (automatically run by 'pnpm nf deploy')"],
+            summary: `Missing service files: ${missing.join(", ")}`,
+            remediation: ["Run pnpm --dir packages/service run build."],
           },
     );
-
-    const adminEmails = (env["ADMIN_EMAILS"]?.trim() || cfg.gateway.admin.emails.join(",")).trim();
-    if (!adminEmails) {
-      checks.push({
-        id: "admin-emails",
-        status: "warn",
-        summary: "ADMIN_EMAILS is empty — /admin Email/Passkey sign-in will stay locked until at least one admin email is configured.",
-        remediation: ["Set ADMIN_EMAILS=you@example.com or add your email to nanofetch.config.json gateway.admin.emails."],
-      });
-    } else {
-      checks.push({
-        id: "admin-emails",
-        status: "pass",
-        summary: `Admin email allowlist configured (${adminEmails.split(",").filter(Boolean).length} recipient(s))`,
-      });
-    }
   }
 
-  // 8. Optional SST secrets status if stage provided & auth succeeded
+  // Optional SST secrets status if stage provided & auth succeeded
   if (options.stage && auth.ok) {
     const secretsList = runCapture("sst", ["secret", "list", "--stage", options.stage], { env: auth.env });
     if (secretsList.ok) {
@@ -287,7 +254,7 @@ export async function handleDoctorCommand(argv: readonly string[]): Promise<numb
   if (flagBool(flags, "help")) {
     console.log(`Usage: pnpm nf doctor [options]
 
-Checks tools, config/feed/VK pin sync, AWS CLI & Wrangler/Cloudflare auth, EC2 vCPU quota, and proof release readiness.
+Checks tools, configuration, AWS CLI & Wrangler/Cloudflare auth, EC2 vCPU quota, and proof release readiness.
 Exit codes: 0 = ready, 1 = fixable local/config issue, 2 = auth/quota/tool blocker.
 
 Options:

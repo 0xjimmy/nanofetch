@@ -30,6 +30,10 @@ jobs:
 
       - uses: pnpm/action-setup@v4
 
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.5.0"
+
       - uses: actions/setup-go@v5
         with:
           go-version-file: packages/tee/go.mod
@@ -38,19 +42,24 @@ jobs:
       - name: Install workspace dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Check variant config and service package
-        run: |
-          pnpm nf variant sync --check
-          pnpm --dir packages/service check
-          pnpm exec tsc -p tsconfig.scripts.json --noEmit
-          node --test scripts/nf/*.test.ts
+      - name: Check workspace
+        run: pnpm check
 
       - name: Save the checked web build for deployment
         if: github.event_name == 'push'
         uses: actions/upload-artifact@v4
         with:
           name: web-${{ github.sha }}
-          path: packages/service/web/dist
+          path: packages/service/dist/public
+          if-no-files-found: error
+          retention-days: 3
+
+      - name: Save the server module for the Worker
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@v4
+        with:
+          name: server-${{ github.sha }}
+          path: packages/service/dist/server
           if-no-files-found: error
           retention-days: 3
 

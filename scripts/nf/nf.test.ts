@@ -8,7 +8,6 @@ import { nitroHostPolicy } from "./ec2-placement.ts";
 import { estimateCost } from "./cost.ts";
 import { ENV_SCHEMA, redactValue, renderEnvExample, requiredSstSecretsForTier } from "./env-schema.ts";
 import { findRepoRoot, runCapture } from "./exec.ts";
-import { runVariantSync, verifyTrustGeneratedFile } from "./variant-sync.ts";
 
 describe("nanofetch.config.json schema validation", () => {
   it("accepts the repository's default nanofetch.config.json", () => {
@@ -116,24 +115,6 @@ describe("cost estimator", () => {
     });
     assert.ok(hostedFleet.idleMonthlyUsd < 10, `expected <$10 idle, got ${hostedFleet.idleMonthlyUsd}`);
     assert.ok(hostedAlwaysOn.idleMonthlyUsd > 200, `expected >$200 always-on, got ${hostedAlwaysOn.idleMonthlyUsd}`);
-  });
-});
-
-describe("variant sync & browser trust VK integrity", () => {
-  it("verifies trust.generated.ts pins the configured verification key digest in nanofetch.config.json", () => {
-    const { config } = loadConfig();
-    const trustPath = resolve(findRepoRoot(), "packages/service/web/src/lib/verification/trust.generated.ts");
-    const check = verifyTrustGeneratedFile(
-      trustPath,
-      config.trust.proofRelease.vkSha256,
-    );
-    assert.equal(check.ok, true, check.errors.join("\n"));
-  });
-
-  it("passes variant sync --check with zero drift", async () => {
-    const res = await runVariantSync({ checkOnly: true });
-    assert.equal(res.ok, true, res.errors.join("\n"));
-    assert.equal(res.feedCount, 18);
   });
 });
 
