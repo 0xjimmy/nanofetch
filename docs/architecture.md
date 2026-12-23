@@ -97,7 +97,7 @@ The trade is 400 ms old at collection. This policy accepts up to 30 seconds. Con
 | API Gateway and VPC Lambda | Authenticate service requests and relay health checks, session commands and collections to the private parent address |
 | Go circuit package | Check Nitro evidence, prove registration with gnark and export verifier artifacts |
 | Cloudflare Worker | Public API, payment, policy lookup, scheduling, verification and archive |
-| Preact app and SDK | Policy authoring, local names, verification, key lookup and transaction encoding |
+| Preact + Hono app and SDK | Pages, selective islands, policy authoring, local names, verification, key lookup and transaction encoding |
 | Consumer or registry | Pin trust, verify registration, check freshness and prevent replay |
 | Operator CLI | Apply declarative configuration and manage access, publication and fleet operations |
 
