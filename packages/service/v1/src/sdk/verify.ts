@@ -1,0 +1,62 @@
+import { mockDeploymentId, mockKeyHash, mockPublicKey, mockSignature } from "./mock.ts";
+import type { DecodedPayload, ObservationResult, SessionRecord, VerificationOutcome } from "./types.ts";
+
+export function decodePayload(payload: string): DecodedPayload {
+  if (typeof payload !== "string" || !/^0x0{32}[0-9a-f]{32}0{48}[0-9a-f]{16}$/.test(payload)) {
+    throw new Error("Expected a canonical (uint128,uint64) payload.");
+  }
+  const price = BigInt(payload.slice(0, 66));
+  const tradeTimeMs = Number(BigInt("0x" + payload.slice(66)));
+  if (!Number.isSafeInteger(tradeTimeMs) || tradeTimeMs < 1) throw new Error("Invalid trade time.");
+  const digits = price.toString().padStart(9, "0");
+  return { price, priceUsd: "$" + digits.slice(0, -8) + "." + digits.slice(-8), tradeTimeMs };
+}
+
+export interface LiveLimits {
+  observedAfterMs: number;
+  nowMs?: number;
+  maxLiveAgeMs?: number;
+  maxFutureSkewMs?: number;
+}
+
+function verify(
+  result: ObservationResult, session: SessionRecord, policyHash: string, limits?: LiveLimits,
+): VerificationOutcome {
+  const mock = session.mock === true && session.keyHash === mockKeyHash &&
+    session.deploymentId === mockDeploymentId && session.publicKey === mockPublicKey;
+  const fail = (error: string): VerificationOutcome => ({ ok: false, mock, error });
+  if (!mock) return fail(session.registrationProof ? "REGISTRATION_VERIFIER_UNAVAILABLE" : "MISSING_REGISTRATION_PROOF");
+
+  const { startedAtMs, observedAtMs } = result;
+  const { issuedAtMs, expiresAtMs } = session;
+  if (![startedAtMs, observedAtMs, issuedAtMs, expiresAtMs].every(t => Number.isSafeInteger(t) && t > 0) ||
+      startedAtMs < issuedAtMs || observedAtMs < startedAtMs || observedAtMs >= expiresAtMs ||
+      observedAtMs - startedAtMs > 10_000) return fail("INVALID_TIMES");
+  if (limits) {
+    const { observedAfterMs, nowMs = Date.now(), maxLiveAgeMs = 60_000, maxFutureSkewMs = 1_000 } = limits;
+    if (!Number.isSafeInteger(observedAfterMs) || observedAfterMs < 1 || observedAtMs <= observedAfterMs) {
+      return fail("INVALID_CUTOFF");
+    }
+    if (![nowMs, maxLiveAgeMs, maxFutureSkewMs].every(t => Number.isSafeInteger(t) && t >= 0) ||
+        nowMs < issuedAtMs || nowMs >= expiresAtMs ||
+        observedAtMs - nowMs > maxFutureSkewMs || nowMs - observedAtMs > maxLiveAgeMs) return fail("NOT_LIVE");
+  }
+  let values: DecodedPayload;
+  try {
+    values = decodePayload(result.payload);
+  } catch {
+    return fail("INVALID_PAYLOAD");
+  }
+  if (result.keyHash !== mockKeyHash || !/^0x[0-9a-f]{64}$/.test(policyHash) ||
+      result.signature !== mockSignature(policyHash, result)) return fail("INVALID_MOCK_RECEIPT");
+  return { ok: true, mock: true, mode: limits ? "live" : "history", values };
+}
+
+export function verifyLive(result: ObservationResult, session: SessionRecord, policyHash: string, limits: LiveLimits) {
+  if (!limits) throw new Error("Live verification requires a cutoff.");
+  return verify(result, session, policyHash, limits);
+}
+
+export function verifyHistory(result: ObservationResult, session: SessionRecord, policyHash: string) {
+  return verify(result, session, policyHash);
+}

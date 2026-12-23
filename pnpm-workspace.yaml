@@ -3,7 +3,9 @@ packages:
   - "packages/policies"
   - "packages/tee"
   - "packages/service"
+  - "packages/service/v1"
 allowBuilds:
+  "@parcel/watcher": false
   workerd: true
   esbuild: true
   msgpackr-extract: false

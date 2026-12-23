@@ -16,6 +16,7 @@
     "proof:qualify": "bash packages/circuits/qualify.sh",
     "check:infra": "tsc -p tsconfig.infra.json --noEmit",
     "sst:install": "sst install",
+    "dev:v1": "bun --cwd packages/service/v1 run dev",
     "nf": "node scripts/nf.ts"
   },
   "devDependencies": {

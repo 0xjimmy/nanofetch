@@ -1,0 +1,97 @@
+export type SolType =
+  | `uint${number}` | `int${number}` | "bool" | "address" | "bytes32" | "bytes" | "string"
+  | { array: SolType; length?: number }
+  | { tuple: { name: string; type: SolType }[] };
+
+export interface PolicyV1 {
+  version: 1;
+  transport: {
+    method: "GET" | "POST";
+    url: string;
+    headers?: { k: string; v: string }[];
+    body?: string;
+    pqHybridTls: boolean;
+    maxHeaderBytes: number;
+    maxBodyBytes: number;
+    timeoutMs: number;
+  };
+  program: {
+    dslVersion: 1;
+    bindings: Record<string, string>;
+    requires: string[];
+    outputs: { name: string; solType: SolType; expr: string }[];
+  };
+  time: { maxRequestDurationMs: number };
+}
+
+export type ObserveRequest = { observedAfterMs: number } & (
+  | { policy: PolicyV1; policyHash?: never }
+  | { policyHash: string; policy?: never }
+);
+
+export interface PublicFeedValue {
+  payload: string;
+  observedAtMs: number;
+}
+
+export interface ObservationResult extends PublicFeedValue {
+  keyHash: string;
+  startedAtMs: number;
+  signature: string;
+}
+
+export interface SessionRecord {
+  deploymentId: string;
+  keyHash: string;
+  publicKey: string;
+  issuedAtMs: number;
+  expiresAtMs: number;
+  registrationProof?: string;
+  mock?: true;
+}
+
+export interface TrackedFeed {
+  policyHash: string;
+  label: string;
+  category: "Crypto" | "FX" | "Stocks" | "Commodities" | "Weather" | "Other";
+  source: string;
+  schema: Pick<PolicyV1["program"]["outputs"][number], "name" | "solType">[];
+  intervalSeconds: number;
+}
+
+export interface HistoryQuery {
+  from: number;
+  to: number;
+  limit?: number;
+  cursor?: string;
+}
+
+export interface HistoryPage<T = ObservationResult> {
+  items: T[];
+  nextCursor: string | null;
+}
+
+export interface HealthResponse {
+  ok: boolean;
+  ready: boolean;
+  mode: string;
+  deployment: string;
+  bindings: { d1: string; r2: string; poolCoordinator: string; cron: string };
+  collector: string;
+  awsConnected: boolean;
+  teeConnected: boolean;
+}
+
+export interface DecodedPayload {
+  price: bigint;
+  priceUsd: string;
+  tradeTimeMs: number;
+}
+
+export type VerificationOutcome =
+  | { ok: true; mock: true; mode: "live" | "history"; values: DecodedPayload }
+  | { ok: false; mock: boolean; error: string };
+
+export interface ErrorResponse {
+  error: { code: string; message: string };
+}

@@ -1,0 +1,192 @@
+/* Typed fade lengths keep the gradient smooth on a scroll timeline. */
+@property --ps-fade-start {
+  syntax: "<length-percentage>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --ps-fade-end {
+  syntax: "<length-percentage>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --ps-fade-override {
+  syntax: "*";
+  inherits: false;
+}
+
+@keyframes ps-fade-start {
+  from { --ps-fade-start: 0px; }
+  to { --ps-fade-start: var(--ps-fade-start-size); }
+}
+
+@keyframes ps-fade-end {
+  from { --ps-fade-end: var(--ps-fade-end-size); }
+  to { --ps-fade-end: 0px; }
+}
+
+@utility ps-scroll-mask {
+  --ps-fade-size: var(--scroll-fade-size, min(12%, 40px));
+  mask-image: var(
+    --ps-fade-override,
+    linear-gradient(
+      var(--ps-fade-direction),
+      transparent,
+      #000 var(--ps-fade-start),
+      #000 calc(100% - var(--ps-fade-end)),
+      transparent
+    )
+  );
+  mask-repeat: no-repeat;
+
+  @supports (animation-timeline: scroll()) {
+    --ps-fade-reveal: var(--scroll-fade-reveal, 96px);
+    animation: var(--ps-fade-animation);
+    animation-timeline: var(--ps-fade-timeline);
+    animation-range: var(--ps-fade-range);
+  }
+
+  @supports not (animation-timeline: scroll()) {
+    --ps-fade-start: var(--ps-fade-start-size);
+    --ps-fade-end: var(--ps-fade-end-size);
+  }
+}
+
+@utility scroll-fade {
+  @apply ps-scroll-mask;
+  --ps-fade-direction: to bottom;
+  --ps-fade-start-size: var(--scroll-fade-t-size, var(--ps-fade-size));
+  --ps-fade-end-size: var(--scroll-fade-b-size, var(--ps-fade-size));
+  --ps-fade-animation: ps-fade-start 1ms ease-in-out both, ps-fade-end 1ms ease-in-out both;
+  --ps-fade-timeline: scroll(self y), scroll(self y);
+  --ps-fade-range: 0 var(--ps-fade-reveal), calc(100% - var(--ps-fade-reveal)) 100%;
+}
+
+@utility scroll-fade-y {
+  @apply ps-scroll-mask;
+  --ps-fade-direction: to bottom;
+  --ps-fade-start-size: var(--scroll-fade-t-size, var(--ps-fade-size));
+  --ps-fade-end-size: var(--scroll-fade-b-size, var(--ps-fade-size));
+  --ps-fade-animation: ps-fade-start 1ms ease-in-out both, ps-fade-end 1ms ease-in-out both;
+  --ps-fade-timeline: scroll(self y), scroll(self y);
+  --ps-fade-range: 0 var(--ps-fade-reveal), calc(100% - var(--ps-fade-reveal)) 100%;
+}
+
+@utility scroll-fade-x {
+  @apply ps-scroll-mask;
+  --ps-fade-direction: to right;
+  --ps-fade-start-size: var(--scroll-fade-s-size, var(--ps-fade-size));
+  --ps-fade-end-size: var(--scroll-fade-e-size, var(--ps-fade-size));
+  --ps-fade-animation: ps-fade-start 1ms ease-in-out both, ps-fade-end 1ms ease-in-out both;
+  --ps-fade-timeline: scroll(self inline), scroll(self inline);
+  --ps-fade-range: 0 var(--ps-fade-reveal), calc(100% - var(--ps-fade-reveal)) 100%;
+  &:dir(rtl) { --ps-fade-direction: to left; }
+}
+
+@utility scroll-fade-t {
+  @apply ps-scroll-mask;
+  --ps-fade-direction: to bottom;
+  --ps-fade-start-size: var(--scroll-fade-t-size, var(--ps-fade-size));
+  --ps-fade-end-size: 0px;
+  --ps-fade-animation: ps-fade-start 1ms ease-in-out both;
+  --ps-fade-timeline: scroll(self y);
+  --ps-fade-range: 0 var(--ps-fade-reveal);
+}
+
+@utility scroll-fade-b {
+  @apply ps-scroll-mask;
+  --ps-fade-direction: to bottom;
+  --ps-fade-start-size: 0px;
+  --ps-fade-end-size: var(--scroll-fade-b-size, var(--ps-fade-size));
+  --ps-fade-animation: ps-fade-end 1ms ease-in-out both;
+  --ps-fade-timeline: scroll(self y);
+  --ps-fade-range: calc(100% - var(--ps-fade-reveal)) 100%;
+}
+
+@utility scroll-fade-l {
+  @apply ps-scroll-mask;
+  --ps-fade-direction: to right;
+  --ps-fade-start-size: var(--scroll-fade-s-size, var(--ps-fade-size));
+  --ps-fade-end-size: 0px;
+  --ps-fade-animation: ps-fade-start 1ms ease-in-out both;
+  --ps-fade-timeline: scroll(self x);
+  --ps-fade-range: 0 var(--ps-fade-reveal);
+
+  &:dir(rtl) {
+    --ps-fade-direction: to left;
+    --ps-fade-start-size: 0px;
+    --ps-fade-end-size: var(--scroll-fade-s-size, var(--ps-fade-size));
+    --ps-fade-animation: ps-fade-end 1ms ease-in-out both;
+    --ps-fade-range: calc(100% - var(--ps-fade-reveal)) 100%;
+  }
+}
+
+@utility scroll-fade-r {
+  @apply ps-scroll-mask;
+  --ps-fade-direction: to right;
+  --ps-fade-start-size: 0px;
+  --ps-fade-end-size: var(--scroll-fade-e-size, var(--ps-fade-size));
+  --ps-fade-animation: ps-fade-end 1ms ease-in-out both;
+  --ps-fade-timeline: scroll(self x);
+  --ps-fade-range: calc(100% - var(--ps-fade-reveal)) 100%;
+
+  &:dir(rtl) {
+    --ps-fade-direction: to left;
+    --ps-fade-start-size: var(--scroll-fade-e-size, var(--ps-fade-size));
+    --ps-fade-end-size: 0px;
+    --ps-fade-animation: ps-fade-start 1ms ease-in-out both;
+    --ps-fade-range: 0 var(--ps-fade-reveal);
+  }
+}
+
+@utility scroll-fade-s {
+  @apply ps-scroll-mask;
+  --ps-fade-direction: to right;
+  --ps-fade-start-size: var(--scroll-fade-s-size, var(--ps-fade-size));
+  --ps-fade-end-size: 0px;
+  --ps-fade-animation: ps-fade-start 1ms ease-in-out both;
+  --ps-fade-timeline: scroll(self inline);
+  --ps-fade-range: 0 var(--ps-fade-reveal);
+  &:dir(rtl) { --ps-fade-direction: to left; }
+}
+
+@utility scroll-fade-e {
+  @apply ps-scroll-mask;
+  --ps-fade-direction: to right;
+  --ps-fade-start-size: 0px;
+  --ps-fade-end-size: var(--scroll-fade-e-size, var(--ps-fade-size));
+  --ps-fade-animation: ps-fade-end 1ms ease-in-out both;
+  --ps-fade-timeline: scroll(self inline);
+  --ps-fade-range: calc(100% - var(--ps-fade-reveal)) 100%;
+  &:dir(rtl) { --ps-fade-direction: to left; }
+}
+
+@utility scroll-fade-* {
+  --scroll-fade-size: calc(var(--spacing) * --value(integer));
+  --scroll-fade-size: --value([length], [percentage]);
+}
+
+@utility scroll-fade-t-* {
+  --scroll-fade-t-size: calc(var(--spacing) * --value(integer));
+  --scroll-fade-t-size: --value([length], [percentage]);
+}
+
+@utility scroll-fade-b-* {
+  --scroll-fade-b-size: calc(var(--spacing) * --value(integer));
+  --scroll-fade-b-size: --value([length], [percentage]);
+}
+
+@utility scroll-fade-s-* {
+  --scroll-fade-s-size: calc(var(--spacing) * --value(integer));
+  --scroll-fade-s-size: --value([length], [percentage]);
+}
+
+@utility scroll-fade-e-* {
+  --scroll-fade-e-size: calc(var(--spacing) * --value(integer));
+  --scroll-fade-e-size: --value([length], [percentage]);
+}
+
+@utility scroll-fade-none {
+  --ps-fade-override: none;
+}

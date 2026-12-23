@@ -1,0 +1,29 @@
+@import "tailwindcss";
+@import "../styles/globals.css";
+
+:root:not(.dark) {
+  --background: #faf9f5;
+  --foreground: #1b1b18;
+  --border: #deddd5;
+  --muted: #f1f0ea;
+  --muted-foreground: #65645f;
+  --radius: .45rem;
+}
+:root.dark { --background: #171715; --card: #20201e; --border: #393934; --muted: #292925; }
+
+@layer base {
+  h1, h2 { @apply font-semibold tracking-tight text-balance; }
+  h1 { @apply text-4xl sm:text-5xl; }
+  h2 { @apply text-2xl sm:text-3xl; }
+  button:enabled, summary { cursor: pointer; }
+  a:focus-visible { @apply outline-2 outline-offset-4; }
+}
+@layer components {
+  .shell { @apply mx-auto w-full max-w-6xl px-5 sm:px-9; }
+  .section { @apply space-y-6 border-b py-10 last:border-0 sm:py-14; }
+  .eyebrow { @apply font-mono text-xs font-medium tracking-wider text-muted-foreground uppercase; }
+  .actions { @apply flex flex-wrap items-center gap-3; }
+  .split { @apply grid items-start gap-6 lg:grid-cols-2; }
+  .link { @apply font-medium underline decoration-border underline-offset-4 hover:decoration-current; }
+  .muted { @apply text-sm leading-relaxed text-muted-foreground; }
+}
