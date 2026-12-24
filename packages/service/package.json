@@ -3,17 +3,18 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "bun --watch dev.ts",
-    "dev:prod": "bun --watch dev.ts --prod",
+    "dev": "bun --watch tooling/dev.ts",
+    "dev:prod": "bun --watch tooling/dev.ts --prod",
     "dev:worker": "wrangler dev",
-    "build:css": "tailwindcss -i ./src/web/index.css -o ./src/web/ui.css --minify",
-    "build": "bun run build:css && bun build.ts",
-    "preview": "bun dev.ts --preview",
+    "build:css": "tailwindcss -i ./src/ui/styles/index.css -o ./src/ui/styles/ui.css --minify",
+    "build": "bun run build:css && bun tooling/build.ts",
+    "preview": "bun tooling/dev.ts --preview",
     "test": "bun test",
     "check": "tsc --noEmit && bun run build && bun test",
-    "add": "bun scripts/ui.ts add"
+    "add": "bun tooling/ui.ts add --dir src/ui"
   },
   "dependencies": {
+    "@nanofetch/sdk": "workspace:*",
     "preact": "11.3.0",
     "hono": "5.0.4",
     "lucide-preact": "1.94.0",

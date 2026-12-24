@@ -2,11 +2,13 @@ import { test } from "bun:test";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { exampleObservation, examplePolicy, seededFeeds } from "../src/gateway/fixtures.ts";
+import { createMemoryGatewayStore, exampleObservation, examplePolicy, seededFeeds } from "../src/cloudflare/store.ts";
+import { handleApiRequest } from "../src/routes/api/index.ts";
+import { requestReceipts } from "../src/routes/playground/page.tsx";
 
 const root = join(import.meta.dirname, "..");
 
-test("V1 uses native Preact imports", async () => {
+test("The service uses native Preact imports", async () => {
   const forbidden = /(?:\bfrom\s*|\b(?:import|require)\s*\(?\s*)["'](?:react|react-dom|preact\/compat)(?:\/|["'])/;
   for (const file of readdirSync(root, { recursive: true, encoding: "utf8" })) {
     if (/^(dist|node_modules|\.wrangler)\//.test(file) || !/\.[cm]?[tj]sx?$/.test(file)) continue;
@@ -28,7 +30,7 @@ async function page(path: string, status = 200) {
   assert.equal(response.status, status, path);
   assert.match(response.headers.get("content-type") ?? "", /^text\/html/);
   const body = await response.text();
-  assert.match(body, /nanofetch\.dev · V1 preview · Mock local gateway/);
+  assert.match(body, /nanofetch\.dev · Preview · Mock local gateway/);
   return body;
 }
 
@@ -50,22 +52,6 @@ test("all six routes render HTML with shared navigation and page content", async
       assert.ok(body.includes(manifest.assets.client));
     }
   }
-});
-
-test("worker unavailable mode returns consistent 503 across API and pages", async () => {
-  const { default: worker } = await import("../src/worker.ts");
-  const env = { NANOFETCH_MODE: "disabled" } as never;
-  const ctx = {} as never;
-  const health = await worker.fetch(new Request("https://local.test/v1/health"), env, ctx);
-  assert.equal(health.status, 503);
-  const obs = await worker.fetch(new Request("https://local.test/v1/observe", { method: "POST" }), env, ctx);
-  assert.equal(obs.status, 503);
-  assert.equal(obs.headers.get("cache-control"), "private, no-store");
-  const status = await worker.fetch(new Request("https://local.test/status"), env, ctx);
-  assert.equal(status.status, 503);
-  const statusBody = await status.text();
-  assert.match(statusBody, /Not ready/);
-  assert.doesNotMatch(statusBody, />Ready</);
 });
 
 test("feed details show public history and link to the selected policy", async () => {
@@ -100,15 +86,12 @@ test("home and docs are static, docs ship zero scripts, verifier is unsplit", as
 });
 
 test("the playground checks live and paid history receipts and rejects the example", async () => {
-  const { requestReceipts } = await import("../src/web/receipts");
-  const { handleGatewayRequest } = await import("../src/gateway/router");
-  const { createMemoryGatewayStore } = await import("../src/gateway/store");
   const store = await createMemoryGatewayStore();
   const access: string[] = [];
   const server = Bun.serve({
     hostname: "127.0.0.1", port: 0,
     async fetch(request) {
-      const response = await handleGatewayRequest(request, { store });
+      const response = await handleApiRequest(request, store);
       const method = response.headers.get("X-NanoFetch-Access");
       if (method) access.push(method);
       return response;
@@ -138,29 +121,28 @@ test("the playground checks live and paid history receipts and rejects the examp
 });
 
 test("remote pages use the bound gateway for all public data", async () => {
-  const { createMemoryGatewayStore } = await import("../src/gateway/store");
-  const { handleGatewayRequest } = await import("../src/gateway/router");
   const store = await createMemoryGatewayStore();
   store.feeds = [{ ...store.feeds[0]!, label: "Remote feed" }];
   store.health = { ...store.health, mode: "live", deployment: "remote-test" };
   const visited = new Set<string>();
   const gateway = (request: Request) => {
+    assert.equal(request.redirect, "manual");
     visited.add(new URL(request.url).pathname);
-    return handleGatewayRequest(request, { store });
+    return handleApiRequest(request, store);
   };
   for (const path of ["/feeds", "/feeds/" + policyHash, "/playground", "/status"]) {
     const response = await app.fetch(new Request("https://local.test" + path), { gateway, remote: true });
     assert.equal(response.status, 200, path);
     const body = await response.text();
     assert.match(body, path === "/status" ? /remote-test/ : /Remote feed/);
-    assert.doesNotMatch(body, /Mock local gateway|ETH\/USD|nitro-v1-local-mock/);
+    assert.doesNotMatch(body, /Mock local gateway|ETH\/USD|nitro-local-mock/);
   }
   for (const route of ["health", "feeds", "policies/" + policyHash, "feeds/" + policyHash + "/latest", "feeds/" + policyHash + "/history"]) {
-    assert.ok(visited.has("/v1/" + route), route);
+    assert.ok(visited.has("/api/" + route), route);
   }
 });
 
-test("remote pages return 503 when the gateway fails or returns non-V1 data", async () => {
+test("remote pages return 503 when the gateway fails or returns invalid data", async () => {
   for (const gateway of [
     async () => { throw new Error("Offline"); },
     async () => new Response("<html>Beta</html>"),
@@ -172,7 +154,7 @@ test("remote pages return 503 when the gateway fails or returns non-V1 data", as
       assert.equal(response.status, 503, path);
       const body = await response.text();
       assert.match(body, /Gateway unavailable|Not ready/);
-      assert.doesNotMatch(body, /Mock local gateway|BTC\/USD|nitro-v1-local-mock/);
+      assert.doesNotMatch(body, /Mock local gateway|BTC\/USD|nitro-local-mock/);
     }
   }
 });

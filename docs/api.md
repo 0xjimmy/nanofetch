@@ -6,18 +6,21 @@ One API origin selects a deployment. Send JSON in UTF-8. Encode bytes as lower-c
 Use integer Unix milliseconds for all timestamps, including request cutoffs.
 Reject duplicate fields, unknown parameters, unsafe integers and malformed encodings.
 
+The [TypeScript SDK](../packages/sdk/src/index.ts) uses the same origin as the [API handlers](../packages/service/src/routes/api/index.ts).
+The local service simulates payments and receipts. It cannot verify Nitro registration proofs.
+
 ## Routes
 
 | Route | Access | Response |
 | --- | --- | --- |
-| `POST /v1/observe` | Paid per result | One signed observation |
-| `GET /v1/history` | Paid per page | Signed observations in a time range |
-| `GET /v1/sessions/{keyHash}` | Free | One public key, registration proof and session fields |
-| `GET /v1/policies/{policyHash}` | Free | One stored canonical policy |
-| `GET /v1/feeds` | Free | Tracked policy hashes, schemas and collection intervals |
-| `GET /v1/feeds/{policyHash}/latest` | Free | Latest tracked value |
-| `GET /v1/feeds/{policyHash}/history` | Free | Page of tracked values |
-| `GET /v1/health` | Free | Service readiness without operator details |
+| `POST /api/observe` | Paid per result | One signed observation |
+| `GET /api/history` | Paid per page | Signed observations in a time range |
+| `GET /api/sessions/{keyHash}` | Free | One public key, registration proof and session fields |
+| `GET /api/policies/{policyHash}` | Free | One stored canonical policy |
+| `GET /api/feeds` | Free | Tracked policy hashes, schemas and collection intervals |
+| `GET /api/feeds/{policyHash}/latest` | Free | Latest tracked value |
+| `GET /api/feeds/{policyHash}/history` | Free | Page of tracked values |
+| `GET /api/health` | Free | Service readiness without operator details |
 
 The SDK can map a name to a policy. The API accepts no feed name.
 Public value routes show tracked observations immediately after the [archive commit](gateway.md#archive-commit).
@@ -32,8 +35,8 @@ The response cannot change that choice.
 
 | Route | SDK action |
 | --- | --- |
-| `POST /v1/observe` | Call `verifyLive(result, expectedPolicy, limits)` with the original `observedAfterMs`, including on cache hits and retries. |
-| `GET /v1/history` | Call `verifyHistory(result, expectedPolicy)` for each signed row, even if the session is still active. |
+| `POST /api/observe` | Call `verifyLive(result, expectedPolicy, limits)` with the original `observedAfterMs`, including on cache hits and retries. |
+| `GET /api/history` | Call `verifyHistory(result, expectedPolicy)` for each signed row, even if the session is still active. |
 | Public feed values | Use neither method. These rows have no receipt. |
 
 If live verification fails, return the error. Never retry the result as history.
@@ -45,7 +48,7 @@ The two allowed body shapes are `{policy, observedAfterMs}` and `{policyHash, ob
 The full form contains the [policy object](examples/policy.json) directly.
 
 ```http
-POST /v1/observe HTTP/1.1
+POST /api/observe HTTP/1.1
 Content-Type: application/json
 X-API-Key: <credential>
 
@@ -78,7 +81,7 @@ Always use the returned `keyHash`. A cached result can still carry the previous 
 The [example session](examples/registration.json) omits the proof deliberately. It tests rejection of an incomplete lookup.
 
 1. Resolve the expected policy and deployment locally. Derive the policy hash before requesting a result.
-2. Check the SDK's verified session cache. On a miss, fetch `GET /v1/sessions/{keyHash}` for the public key, times and proof.
+2. Check the SDK's verified session cache. On a miss, fetch `GET /api/sessions/{keyHash}` for the public key, times and proof.
    The SDK [verifies registration locally by default](protocol.md#sdk-session-verification).
    If you configure a trusted registry, a confirmed entry with matching times can replace the local Groth16 check.
 3. For every result, check `keccak256(publicKey) == result.keyHash` and verify the [receipt signature](protocol.md#verification).
@@ -91,7 +94,7 @@ The [example session](examples/registration.json) omits the proof deliberately. 
 ## History
 
 ```text
-GET /v1/history?policyHash=<hash>&from=<ms>&to=<ms>&limit=100&cursor=<opaque>
+GET /api/history?policyHash=<hash>&from=<ms>&to=<ms>&limit=100&cursor=<opaque>
 ```
 
 - Require `policyHash`, `from` and `to`. Use `from <= observedAtMs < to` and `from < to`.

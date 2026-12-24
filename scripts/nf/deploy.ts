@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fetchCaBundle } from "../../packages/policies/scripts/ca.ts";
-import { createNanoFetchClient } from "../../packages/service/src/sdk/client.ts";
+import { createNanoFetchClient } from "@nanofetch/sdk";
 import { requireProviderAuth } from "./auth.ts";
 import { isValidStageName, loadConfig, type DeploymentTier, type NanoFetchConfig } from "./config.ts";
 import { applyRemoteD1Migrations } from "./d1.ts";

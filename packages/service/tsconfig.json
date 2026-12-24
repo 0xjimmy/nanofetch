@@ -8,9 +8,8 @@
     "jsxImportSource": "preact",
     "strict": true,
     "noEmit": true,
-    "paths": { "@/*": ["./src/*"] },
-    "typeRoots": ["./types", "./node_modules/@types"],
-    "types": ["bun", "@cloudflare/workers-types"]
+    "paths": { "@/*": ["./src/ui/*"] },
+    "types": ["bun"]
   },
-  "include": ["src", "lib", "scripts", "test", "*.ts"]
+  "include": ["src", "tooling", "test"]
 }

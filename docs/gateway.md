@@ -13,6 +13,14 @@ A session can serve several collections, including different policies.
 | Durable Object per pool | Capacity, wake requests, host health and collection dispatch |
 | Scheduled trigger | Renewal, recovery and optional collections |
 
+## Local gateway
+
+The [Worker](../packages/service/src/cloudflare/worker.ts) sends `/api/*` to the [API handlers](../packages/service/src/routes/api/index.ts).
+In `mock-local` mode, the [in-memory store](../packages/service/src/cloudflare/store.ts) supplies eight tracked feeds.
+The web app reads them through [`@nanofetch/sdk`](../packages/sdk/src/index.ts).
+The [initial D1 migration](../packages/service/migrations/0001_init.sql) defines the archive tables.
+The mock keeps its data in memory. The sections below specify the hosted gateway.
+
 ## Admission
 
 1. Authenticate and rate-limit the caller. Check the price, quota or signed payment before dispatch.
@@ -20,7 +28,7 @@ A session can serve several collections, including different policies.
 2. Validate the full policy or resolve its hash. Recompute the canonical digest on every load.
    Cache stored policies for `policyCacheTtlSeconds`. A cache expiry triggers a durable lookup.
    Keep new inline policies private to the job until the [archive commit](#archive-commit).
-3. Check both forms against the [fixed policy limits](policy.md#policyv1) and current admission rules.
+3. Check both forms against the [fixed policy limits](policy.md#execution-limits) and current admission rules.
    Allow only approved public hosts, paths, query fields, methods, headers and outputs.
    Reject ambiguous encodings, credentials, trust overrides and caller code. Permit only read-only POST rules.
 4. On every connection to a policy origin, check the resolved IPv4 or IPv6 address.
@@ -72,7 +80,7 @@ Keep buyer credentials and payment headers at the Worker.
   Reject missing or invalid credentials before forwarding the request.
 - Use internal `POST /observe` for the [collector commands](implementation.md#interfaces) `boot`, `collect` and `retire`.
   The gateway builds each command from the current lease, replica, boot and session generation.
-  Never accept a command or key selector from a public `POST /v1/observe` request.
+  Never accept a command or key selector from a public `POST /api/observe` request.
 - Select the private parent address and port from deployment configuration. A caller or policy cannot set the proxy target.
   Never follow redirects or retry through the parent's public address.
 - Stream the response back to the Worker within the job deadline. Verify a complete result before delivery.
