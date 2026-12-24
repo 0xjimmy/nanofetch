@@ -1,9 +1,43 @@
-# NanoFetch beta gateway
+# NanoFetch service
 
-See the [V1 gateway specification](../../docs/gateway.md) for the replacement service.
+The Cloudflare Worker serves the [HTTP API](../../docs/api.md) and a Hono and Preact app on one origin.
+The app imports [`@nanofetch/sdk`](../sdk/src/index.ts) from the workspace.
 
-The Worker serves the web app (`/` Home, `/playground` Playground & browser verifier, `/docs` Docs, `/status` Status) and the Admin Panel at `/admin`. Use `/openapi.json` for the HTTP API and `/llms.txt` for discovery. The gateway verifies the proof before it settles a purchase or consumes quota.
+## Run locally
 
-A Durable Object queues new observations and controls the EC2 host through an authenticated AWS endpoint. The verifier Lambda runs independently. D1 stores metadata, API keys, purchases and receipts. R2 stores proof envelopes under `observations/zk-nitro-v3/`. Archive reads can complete while EC2 is stopped.
+Use Node.js 24, Bun 1.5, and the pnpm version in the root package.
+Run these commands from the repository root.
 
-Run `pnpm nf sandbox --smoke-test` from the repository root to exercise a local observation. The sandbox uses simulated proofs. Run `pnpm --dir packages/service check` to test the gateway and build the Worker and web application.
+```sh
+pnpm install --frozen-lockfile
+pnpm dev
+```
+
+Open <http://127.0.0.1:5173>. Check `/api/health` for the collector state.
+The EC2 stub answers at <http://127.0.0.1:8080/health>. Press Ctrl+C to stop both servers.
+
+- `pnpm dev:service` runs the service alone. Set `HOST` and `PORT` to change its address.
+- `pnpm dev:ec2` runs the stub alone. Set `EC2_PORT` to change its port.
+  If you start them separately, set `NANOFETCH_EC2_URL` on the service to enable the probe.
+- `pnpm dev:prod` and `pnpm dev:service:prod` forward `/api/*` requests and credentials to a remote API.
+  Set `NANOFETCH_API_ORIGIN` to a trusted origin. It defaults to `NANOFETCH_PROD_URL` or `https://nanofetch.dev`.
+  If the API fails or returns invalid data, affected pages return HTTP 503.
+
+The mock stores synthetic data in memory. The playground uses test payment headers and checks mock receipts only.
+The Worker returns HTTP 503 for API calls and dynamic data pages outside `mock-local` mode.
+
+## Find the code
+
+| Path | Purpose |
+| --- | --- |
+| `src/app.tsx`, `src/client.ts` | Hono routes and island hydration |
+| `src/cloudflare/` | Worker, scheduled events, pool coordinator, and mock store |
+| `src/routes/` | Pages, API handlers, and playground verifier worker |
+| `src/ui/` | Layout, copied components, helpers, and styles |
+| `tooling/` | Build, dev server, Preact runtime, and UI installer |
+| `migrations/0001_init.sql` | Initial D1 schema |
+
+Run `pnpm build` to write assets and static pages to `dist/public` and the Fetch handler to `dist/server/index.js`.
+Run `pnpm --dir packages/service run preview` to serve the build on port 4173.
+Use `pnpm --dir packages/service run dev:worker` to test it with Wrangler.
+Run `pnpm test` for the SDK, service, and CLI tests. Run `pnpm check` for all workspace checks.

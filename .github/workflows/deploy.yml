@@ -29,8 +29,6 @@ on:
         options:
           - service
           - health
-          - full-zk
-          - fleet
       stop_after_verify:
         description: "Stop Nitro EC2 after verification ($0/hr idle; applies to hosted/prover-only)"
         required: true
@@ -107,6 +105,10 @@ jobs:
 
       - uses: pnpm/action-setup@v4
 
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.5.0"
+
       - uses: actions/setup-go@v5
         with:
           go-version-file: packages/tee/go.mod
@@ -152,11 +154,20 @@ jobs:
           github-token: ${{ github.token }}
           run-id: ${{ github.event.workflow_run.id }}
           name: web-${{ github.event.workflow_run.head_sha }}
-          path: packages/service/web/dist
+          path: packages/service/dist/public
+
+      - name: Load the server module from the same CI run
+        if: env.TIER == 'hosted' && github.event_name == 'workflow_run'
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ github.event.workflow_run.id }}
+          name: server-${{ github.event.workflow_run.head_sha }}
+          path: packages/service/dist/server
 
       - name: Build hosted assets for a manual deployment
         if: env.TIER == 'hosted' && github.event_name == 'workflow_dispatch'
-        run: pnpm --dir packages/service build:web
+        run: pnpm --dir packages/service run build
 
       - name: Preflight doctor check (AWS + Cloudflare auth, config & pins)
         shell: bash
@@ -197,7 +208,6 @@ jobs:
             echo "| --- | --- |"
             echo "| Status | $(jq -r 'if .ok then "✅ Passed" else "❌ Failed" end' deploy-result.json) |"
             echo "| Web App | $(jq -r '.manifest.appUrl // "n/a"' deploy-result.json) |"
-            echo "| Admin Panel | $(jq -r 'if .manifest.appUrl then (.manifest.appUrl + "/admin") else "n/a" end' deploy-result.json) |"
             echo "| Prover Proxy URL | $(jq -r '.manifest.proverProxyUrl // "n/a"' deploy-result.json) |"
             echo "| Verifier URL | $(jq -r '.manifest.verifierUrl // "n/a"' deploy-result.json) |"
             echo "| EC2 Instance | \`$(jq -r '.manifest.instanceId // "n/a"' deploy-result.json)\` (stopped after verify: \`$(jq -r '.ec2StoppedAfterVerify // false' deploy-result.json)\`) |"

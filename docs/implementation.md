@@ -2,9 +2,9 @@
 
 [Architecture](architecture.md) · [Protocol](protocol.md) · [Backend evidence](research/backends.md)
 
-Develop V1 on `v1` under [issue #27](https://github.com/0xjimmy/nanofetch/issues/27). The beta still runs the [Go enclave](../packages/tee/enclave/fetch.go),
-[parent](../packages/tee/parent/proof.go), [gnark circuit](../packages/circuits/README.md) and
-[challenge-based gateway](../packages/service/src/gateway/observation-work.ts).
+Track development in [issue #27](https://github.com/0xjimmy/nanofetch/issues/27).
+The beta on `main` still uses the [Go enclave](../packages/tee/enclave/fetch.go),
+[parent](../packages/tee/parent/proof.go), and [gnark circuit](../packages/circuits/README.md).
 
 ## Implementation sequence
 
@@ -55,17 +55,21 @@ nanofetch/
 │   ├── contracts/
 │   │   ├── evm/                   Solidity verifier, registry and example consumer
 │   │   └── svm/                   Solana verifier, session registry and example consumer in Rust
-│   └── service/                   Unified Cloudflare Worker, web app and SDK package
-│       ├── build.ts               Bun build, prerender and browser entry map
-│       ├── dev.ts                 Local Bun dev and preview server
-│       ├── lib/preact/            Local Hono + Preact server, client and build glue
-│       ├── scripts/ui.ts          Copy-only Tailwind v4 + Signals UI installer
-│       ├── migrations/0001_v1.sql
+│   ├── sdk/                       @nanofetch/sdk with no runtime dependencies
+│   │   └── src/
+│   │       ├── index.ts           Public types and exports
+│   │       ├── client.ts          HTTP client and response checks
+│   │       └── verify.ts          Policy hash, ABI decoder, and receipt checks
+│   └── service/                   Cloudflare Worker and web app
+│       ├── migrations/0001_init.sql
+│       ├── public/                Static images
+│       ├── tooling/               Bun build, dev server, UI installer, and Preact runtime
 │       └── src/
-│           ├── sdk/               Portable HTTP client, offline verification and chain encoding
-│           ├── gateway/           Native /v1/* handlers, access, jobs, store and fleet DO
-│           ├── web/               Hono app, Preact pages, islands, styles and verification worker
-│           └── worker.ts          Single Cloudflare Worker entry (fetch, scheduled, pool DO)
+│           ├── app.tsx            Hono routes and error pages
+│           ├── client.ts          Island hydration
+│           ├── cloudflare/        Worker, PoolCoordinator, and mock store
+│           ├── routes/            API handlers, pages, and playground verifier worker
+│           └── ui/                Shared layout, components, helpers, and styles
 ├── docs/examples/                 Shared review vectors
 ├── scripts/nf.ts                  Operations CLI
 ├── nanofetch.config.json          Variant and infrastructure settings
@@ -152,32 +156,33 @@ Wait for a second verified implementation before extracting more shared provider
 
 ## Gateway and web app
 
-Combine the Cloudflare Worker gateway, Preact + Hono web app and TypeScript SDK in one package (`packages/service`)
-while keeping `packages/tee`, `packages/policies`, `packages/circuit` and `packages/contracts` separate.
-Keep `packages/service/src/sdk/` free of Worker, D1, R2, Preact and Hono imports so it exports a clean, portable browser and Node SDK entrypoint.
+The [SDK](../packages/sdk/src/index.ts) uses Web APIs and Web Crypto.
+The service imports `@nanofetch/sdk` through the workspace. Keep the SDK independent of the web app and Cloudflare.
 
-Use one Cloudflare Worker (`packages/service/src/worker.ts`) with native HTTP handlers for `/v1/*` (`src/gateway/`), D1, private R2 and a scheduler per pool.
-Reuse the [existing VPC Lambda](../packages/tee/proxy/handler.ts) for [collector dispatch](gateway.md#collector-dispatch).
-Relay V1 jobs and signed results. Keep proof generation in the separate prover pool.
+The [Worker](../packages/service/src/cloudflare/worker.ts) handles `/api/*`, scheduled events, and the `PoolCoordinator` Durable Object.
+The [API routes](../packages/service/src/routes/api/index.ts) use an in-memory store for local tests.
+The local verifier checks mock receipts only. It rejects the example session because the registration proof is missing.
+For hosted collection, reuse the [VPC Lambda](../packages/tee/proxy/handler.ts) for [collector dispatch](gateway.md#collector-dispatch).
+Keep proof generation in the separate prover pool.
 
-Build the web app (`packages/service/src/web/`) with the [`0xjimmy/preact`](https://github.com/0xjimmy/preact) setup instead of Vite or Vite+:
-native Preact 11, Hono 5, `@preact/signals`, Bun 1.5 (`lib/preact/`) and copy-only Tailwind CSS v4 UI components (`scripts/ui.ts`).
-Keep React, `preact/compat` and Node or Bun builtins out of browser and Fetch bundles.
+The [Hono app](../packages/service/src/app.tsx) renders Preact pages.
+The [client](../packages/service/src/client.ts) hydrates only the islands on the current page.
 
-- Prerender static HTML for `/` and `/docs` (zero browser JS on `/docs`; selective islands with `<IslandClicks />` where needed).
-- `/feeds` shows tracked policy hashes, schemas and real-time values.
-- `/playground` requests live results or a history page. Show signed observation times separately from any timestamps in the payload.
-- `/status` shows availability, latency and coverage. Exclude private results and fleet credentials.
-- Bundle the SDK verifier (`src/web/verifier.worker.ts`, importing directly from `src/sdk/`) as an unsplit browser entry in `build.ts`
-  (`new Worker(assets.verifier, { type: "module" })`), keeping any static verifier WASM under `public/`.
-- Emit `packages/service/dist/public` (prerendered HTML and fingerprinted `/assets/*`) and `packages/service/dist/server/index.js`
-  (a single portable Fetch Hono module). Mount `dist/public` on the SST Cloudflare Worker with `notFoundHandling: "none"`
-  and `runWorkerFirst: ["/v1/*"]`. In `packages/service/src/worker.ts`, delegate non-`/v1/*` page requests (live SSR and 404s)
-  to the built Hono Fetch handler. Deploy the combined Worker and AWS stack with `sst.config.ts` rather than `cf deploy`.
-- Keep Bun 1.5 scoped to `packages/service`'s web build and dev workflow (`dev.ts` with `intercept()` proxying `/v1/*`,
-  `build.ts`, Tailwind CSS v4 CLI and `scripts/ui.ts`). Keep `pnpm` and Node.js 24 for the root workspace, `pnpm nf` and SST v4.
-- Use the CLI for operations. Omit an admin page, admin HTTP API and login database in v1.
-  Keep the beta admin implementation and security controls intact.
+- Prerender `/` and `/docs`. Send no browser JavaScript on `/docs`.
+- Show policy hashes, schemas, and public values on `/feeds`. Show history and the policy on `/feeds/:policyHash`.
+- On `/playground`, show observation times separately from payload timestamps.
+  Bundle the [verifier worker](../packages/service/src/routes/playground/verifier.worker.ts) as one browser module.
+- Show binding and collector status on `/status`. Exclude private results and fleet credentials.
+
+Run `pnpm build` to compile Tailwind CSS and run [the Bun build](../packages/service/tooling/build.ts).
+The [SST stack](../sst.config.ts) serves `packages/service/dist/public` with `notFoundHandling: "none"` and `runWorkerFirst: ["/api/*"]`.
+The Worker sends dynamic pages and unknown paths to `dist/server/index.js`.
+
+Use Node.js 24 and pnpm for the workspace, CLI, and SST.
+Use Bun 1.5 for tests, the web build, and the [dev server](../packages/service/tooling/dev.ts).
+The [UI installer](../packages/service/tooling/ui.ts) copies [0xjimmy/preact](https://github.com/0xjimmy/preact) files into `src/ui/`.
+Keep React, `preact/compat`, and platform built-ins out of browser and Fetch bundles.
+Use the CLI for operations. Keep the beta admin implementation and its security controls intact.
 
 ## Operator configuration
 
@@ -264,7 +269,7 @@ A compromised HTTPS leaf can remain usable until a trust update or expiry.
 Activate replacements only after testing. Authorize complete sets of pins during overlap.
 Preserve retired manifests, trust cutoffs, policy records, sessions and observations for history.
 Use a separate origin and database during migration. Test rollback before changing traffic.
-Merge `v1` into `main` only after both chains pass the [release tests](#release-tests) with the release artifacts.
+Merge the release branch into `main` only after both chains pass the [release tests](#release-tests) with the release artifacts.
 
 ## Consistency checks
 
@@ -291,7 +296,7 @@ Repeat these checks after each specification change. The examples test bytes. Th
 
 ## Release tests
 
-**V1 requires both the EVM and Solana at launch.** Block release if either chain fails registration or receipt verification,
+**Launch requires both the EVM and Solana.** Block release if either chain fails registration or receipt verification,
 exceeds its transaction or execution limits, or lacks test results with the release artifacts.
 Operators can still choose where to publish sessions with [`autoRegister`](#operator-configuration).
 
@@ -399,7 +404,7 @@ Operators can still choose where to publish sessions with [`autoRegister`](#oper
   With `onDemandFallback` omitted or `true`, expect one On-Demand request even after a scheduler restart.
   With `false`, expect none. Check that a successful Spot renewal never starts an On-Demand prover.
 - **Speed.** Measure p50 and p95 for ready and cold registration, fresh observations and cache hits separately.
-  Report the [five-second p95 target](research/README.md#timing-contract) and the measured result. A miss alone does not block V1.
+  Report the [five-second p95 target](research/README.md#timing-contract) and the measured result. A miss alone does not block release.
   Compare available CPU and GPU runners with identical public inputs. Verify each proof independently.
   Reject damaged proofs, wrong circuit keys and invalid commitment proofs on every runner.
   Test simultaneous buyers during turnover. Count proof attempts, stored sessions, public transactions and missed collections.

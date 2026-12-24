@@ -390,7 +390,7 @@ ${bootstrap}`,
       restApi: proxyApi.id, triggers: { specification: proxyApiBody },
     }, { dependsOn: [proxyPermission] });
     const proxyStage = new aws.apigateway.Stage("NitroProxyStage", {
-      restApi: proxyApi.id, deployment: proxyDeployment.id, stageName: "v1", tags,
+      restApi: proxyApi.id, deployment: proxyDeployment.id, stageName: "api", tags,
     });
 
     // ---- 5. AWS On-Demand Fleet Controller Lambda ----
@@ -479,7 +479,7 @@ ${bootstrap}`,
       return awsOutputs;
     }
 
-    // ---- 7. Cloudflare Hosted Gateway + Same-Origin SPA (Demo UI + Admin Panel + Auth.js) ----
+    // ---- 7. Cloudflare gateway and web app ----
     const db = new sst.cloudflare.D1("ServiceDb");
     const evidenceBucket = new sst.cloudflare.Bucket("EvidenceBucket");
 
@@ -514,11 +514,11 @@ ${bootstrap}`,
       });
     }
 
-    const webDistDir = join(rootDir, "packages/service/web/dist");
+    const webDistDir = join(rootDir, "packages/service/dist/public");
     const hasWebDist = existsSync(join(webDistDir, "index.html"));
 
     const appWorker = new sst.cloudflare.Worker("GatewayApp", {
-      handler: "packages/service/src/worker.ts",
+      handler: "packages/service/src/cloudflare/worker.ts",
       url: true,
       ...(binding ? { domain: binding } : {}),
       compatibility: {
@@ -528,15 +528,14 @@ ${bootstrap}`,
       build: {
         esbuild: {
           mainFields: ["browser", "module", "main"],
-          external: ["@modelcontextprotocol/sdk/types.js"],
         },
       },
       ...(hasWebDist
         ? {
             assets: {
-              directory: "packages/service/web/dist",
-              notFoundHandling: "single-page-application",
-              runWorkerFirst: ["/v1/*", "/api/*", "/openapi.json", "/llms.txt"],
+              directory: "packages/service/dist/public",
+              notFoundHandling: "none",
+              runWorkerFirst: ["/api/*"],
             },
           }
         : {}),
@@ -552,7 +551,7 @@ ${bootstrap}`,
         authResendKey,
         adminApiToken,
       ],
-      migrations: [{ tag: "nitro-fleet-v1", newSqliteClasses: ["NitroFleet"] }],
+      migrations: [{ tag: "pool-coordinator", newSqliteClasses: ["PoolCoordinator"] }],
       transform: {
         worker: (args: WorkersScriptArgs) => {
           args.bindings = $resolve(args.bindings ?? []).apply((bindings) => [
@@ -561,7 +560,7 @@ ${bootstrap}`,
               name: "ADMIN_EMAIL", type: "send_email", allowedSenderAddresses: [sender],
               ...(adminEmails.trim() ? { allowedDestinationAddresses: adminEmails.split(",").map(s => s.trim().toLowerCase()).filter(Boolean) } : {}),
             }] : []),
-            { name: "NITRO_FLEET", type: "durable_object_namespace", className: "NitroFleet" },
+            { name: "POOL_COORDINATOR", type: "durable_object_namespace", className: "PoolCoordinator" },
           ]);
         },
       },

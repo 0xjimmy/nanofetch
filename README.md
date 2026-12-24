@@ -21,7 +21,7 @@ Anyone can submit the same registration proof to each supported chain. Each regi
 
 The [example policy](docs/examples/policy.json) extracts a trade price and timestamp. It converts the exact price `"4.00000100"` to `uint128(400000100)` at eight decimal places.
 
-Send the full policy or its stored hash to `POST /v1/observe`. Set `observedAfterMs` to an exclusive cutoff in Unix milliseconds.
+Send the full policy or its stored hash to `POST /api/observe`. Set `observedAfterMs` to an exclusive cutoff in Unix milliseconds.
 
 ```json
 {
@@ -32,7 +32,7 @@ Send the full policy or its stored hash to `POST /v1/observe`. Set `observedAfte
 
 The [sample observation](docs/examples/observation.json) ends at `1800000000400`, so it passes the cutoff. The trade itself is 400 ms old. The policy checks the trade time with [DSL guards](docs/policy.md#source-freshness). A recent fetch alone cannot establish that a price is current.
 
-The response contains `payload`, `keyHash`, `startedAtMs`, `observedAtMs` and `signature`. Resolve the key and proof with `GET /v1/sessions/{keyHash}`. The SDK verifies registration locally by default. A caller can opt in to a trusted registry.
+The response contains `payload`, `keyHash`, `startedAtMs`, `observedAtMs` and `signature`. Resolve the key and proof with `GET /api/sessions/{keyHash}`. The SDK verifies registration locally by default. A caller can opt in to a trusted registry.
 
 The [sample session](docs/examples/registration.json) deliberately omits a registration proof. Use the example to check encoding and the signature. A verifier must reject the incomplete session.
 

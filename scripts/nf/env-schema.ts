@@ -170,7 +170,7 @@ export const ENV_SCHEMA: readonly EnvVarSpec[] = [
     requiredFor: [],
     sensitive: true,
     example: "",
-    description: "Optional bearer token (Authorization: Bearer <token>) for headless CI/agent access to /v1/admin/* endpoints.",
+    description: "Optional bearer token for the beta admin API.",
     rotationNote: "Update SST secret AdminApiToken and redeploy.",
   },
 
@@ -233,7 +233,7 @@ export const ENV_SCHEMA: readonly EnvVarSpec[] = [
     requiredFor: [],
     sensitive: false,
     example: "*",
-    description: "Comma-separated CORS allowed origins for public /v1/* endpoints.",
+    description: "Comma-separated CORS allowed origins for public /api/* endpoints.",
     rotationNote: "Update in nanofetch.config.json gateway.corsOrigins or env.",
   },
 

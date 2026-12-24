@@ -1,13 +1,15 @@
 {
-  "$schema": "node_modules/wrangler/config-schema.json",
+  "$schema": "../../node_modules/wrangler/config-schema.json",
   "name": "nanofetch-service",
-  "main": "src/worker.ts",
-  "compatibility_date": "2026-12-01",
-  "compatibility_flags": ["nodejs_compat", "fetch_redirect_error"],
-  "durable_objects": {
-    "bindings": [{ "name": "NITRO_FLEET", "class_name": "NitroFleet" }]
+  "main": "src/cloudflare/worker.ts",
+  "compatibility_date": "2026-09-25",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": {
+    "directory": "dist/public",
+    "html_handling": "drop-trailing-slash",
+    "not_found_handling": "none",
+    "run_worker_first": ["/api/*"]
   },
-  "migrations": [{ "tag": "nitro-fleet-v1", "new_sqlite_classes": ["NitroFleet"] }],
   "d1_databases": [
     {
       "binding": "SERVICE_DB",
@@ -16,15 +18,18 @@
       "migrations_dir": "migrations"
     }
   ],
-  "r2_buckets": [
-    {
-      "binding": "EVIDENCE_BUCKET",
-      "bucket_name": "nanofetch-evidence"
-    }
-  ],
+  "r2_buckets": [{ "binding": "EVIDENCE_BUCKET", "bucket_name": "nanofetch-evidence" }],
+  "durable_objects": {
+    "bindings": [{ "name": "POOL_COORDINATOR", "class_name": "PoolCoordinator" }]
+  },
+  "migrations": [{ "tag": "pool-coordinator", "new_sqlite_classes": ["PoolCoordinator"] }],
+  "triggers": { "crons": ["* * * * *"] },
   "vars": {
-    "NANOFETCH_PROVER_URL": "http://127.0.0.1:8080",
-    "X402_FACILITATOR_URL": "https://x402.org/facilitator",
-    "PRICE_ZK_USD": "0.01"
+    "NANOFETCH_MODE": "mock-local",
+    "NANOFETCH_DEPLOYMENT": "nitro-local-mock",
+    "NANOFETCH_AWS_CONNECTED": "false",
+    "NANOFETCH_TEE_CONNECTED": "false",
+    "PRICE_OBSERVATION_USD": "0.002",
+    "PRICE_HISTORY_PAGE_USD": "0.005"
   }
 }

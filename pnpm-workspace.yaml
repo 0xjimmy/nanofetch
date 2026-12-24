@@ -2,8 +2,10 @@ packages:
   - "packages/circuits"
   - "packages/policies"
   - "packages/tee"
+  - "packages/sdk"
   - "packages/service"
 allowBuilds:
+  "@parcel/watcher": false
   workerd: true
   esbuild: true
   msgpackr-extract: false
@@ -13,5 +15,3 @@ overrides:
   miniflare>sharp: 0.35.5
   miniflare>undici: 7.30.1
   miniflare>ws: 8.23.1
-minimumReleaseAgeExclude:
-  - viem@2.58.10

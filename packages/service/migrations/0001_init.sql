@@ -1,73 +1,58 @@
--- NanoFetch Service Gateway schema (Cloudflare D1 / SQLite)
--- Stores lightweight metadata & state timelines; large opaque proof blobs live in R2.
-
-CREATE TABLE IF NOT EXISTS api_keys (
-  key_hash TEXT PRIMARY KEY,
-  label TEXT NOT NULL,
-  quota_limit INTEGER NOT NULL,
-  quota_used INTEGER NOT NULL DEFAULT 0,
-  disabled INTEGER NOT NULL DEFAULT 0,
-  created_at_ms INTEGER NOT NULL
+CREATE TABLE policies (
+  policy_hash BLOB PRIMARY KEY NOT NULL CHECK (length(policy_hash) = 32),
+  policy_object TEXT NOT NULL
 );
+CREATE TABLE sessions (
+  key_hash BLOB PRIMARY KEY NOT NULL CHECK (length(key_hash) = 32),
+  issued_ms INTEGER NOT NULL CHECK (issued_ms > 0),
+  expires_ms INTEGER NOT NULL CHECK (expires_ms > issued_ms),
+  session_object TEXT NOT NULL
+);
+CREATE TABLE observations (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  id BLOB NOT NULL UNIQUE CHECK (length(id) = 32),
+  policy_hash BLOB NOT NULL REFERENCES policies(policy_hash),
+  key_hash BLOB NOT NULL REFERENCES sessions(key_hash),
+  started_ms INTEGER NOT NULL CHECK (started_ms > 0),
+  observed_ms INTEGER NOT NULL CHECK (observed_ms >= started_ms),
+  result_object TEXT NOT NULL
+);
+CREATE INDEX history ON observations(policy_hash, observed_ms DESC, id DESC);
 
-CREATE TABLE IF NOT EXISTS jobs (
-  job_id TEXT PRIMARY KEY,
-  feed_name TEXT,
-  policy_hash TEXT,
-  evidence_kind TEXT NOT NULL,
-  auth_mode TEXT NOT NULL,
+CREATE TABLE purchases (
+  buyer TEXT NOT NULL,
+  request_id TEXT NOT NULL,
+  terms TEXT NOT NULL,
+  retry_key TEXT,
+  payment_id TEXT UNIQUE,
   status TEXT NOT NULL,
-  steps_json TEXT NOT NULL,
-  observation_id TEXT,
-  error_json TEXT,
-  created_at_ms INTEGER NOT NULL,
-  updated_at_ms INTEGER NOT NULL
+  outcome_object TEXT,
+  PRIMARY KEY (buyer, request_id),
+  UNIQUE (buyer, retry_key)
 );
 
-CREATE INDEX IF NOT EXISTS idx_jobs_created ON jobs (created_at_ms DESC);
-
-CREATE TABLE IF NOT EXISTS observations (
-  observation_id TEXT PRIMARY KEY,
-  feed_name TEXT,
-  feed_id TEXT NOT NULL,
-  policy_hash TEXT NOT NULL,
-  request_hash TEXT NOT NULL,
-  ca_bundle_hash TEXT NOT NULL,
-  observed_at_ms INTEGER NOT NULL,
-  source_timestamp_ms INTEGER,
-  evidence_kind TEXT NOT NULL,
-  profile_id TEXT,
-  protocol_version INTEGER NOT NULL,
-  decoded_json TEXT NOT NULL,
-  r2_key TEXT NOT NULL,
-  receipt_json TEXT,
-  created_at_ms INTEGER NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_obs_feed_time ON observations (feed_name, observed_at_ms DESC);
-CREATE INDEX IF NOT EXISTS idx_obs_policy_req_time ON observations (policy_hash, request_hash, observed_at_ms DESC);
-CREATE INDEX IF NOT EXISTS idx_obs_created ON observations (created_at_ms DESC);
-
-CREATE TABLE IF NOT EXISTS purchases (
-  purchase_id TEXT PRIMARY KEY,
-  payer TEXT,
-  protocol TEXT NOT NULL,
-  amount TEXT NOT NULL,
-  asset TEXT,
-  tx_hash TEXT,
-  receipt_json TEXT,
-  observation_id TEXT,
+CREATE TABLE jobs (
+  job_id TEXT PRIMARY KEY NOT NULL,
+  work_key BLOB NOT NULL CHECK (length(work_key) = 32),
   status TEXT NOT NULL,
-  created_at_ms INTEGER NOT NULL
+  waiters TEXT NOT NULL DEFAULT '[]',
+  lease_until_ms INTEGER,
+  attempt_generation INTEGER NOT NULL DEFAULT 0,
+  replica TEXT,
+  boot_generation INTEGER,
+  session_generation INTEGER,
+  key_hash BLOB REFERENCES sessions(key_hash),
+  staged_policy_object TEXT,
+  staged_result_object TEXT
 );
+CREATE INDEX pending_jobs ON jobs(work_key, status, lease_until_ms);
 
-CREATE TABLE IF NOT EXISTS prover_cache (
-  profile_id TEXT NOT NULL,
-  cache_key TEXT NOT NULL,
-  valid_until_ms INTEGER NOT NULL,
-  r2_key TEXT NOT NULL,
-  meta_json TEXT NOT NULL,
-  PRIMARY KEY (profile_id, cache_key)
+CREATE TABLE publications (
+  chain TEXT NOT NULL,
+  registry TEXT NOT NULL,
+  key_hash BLOB NOT NULL REFERENCES sessions(key_hash),
+  status TEXT NOT NULL,
+  transaction_id TEXT,
+  failure TEXT,
+  PRIMARY KEY (chain, registry, key_hash)
 );
-
-CREATE INDEX IF NOT EXISTS idx_cache_expiry ON prover_cache (valid_until_ms);

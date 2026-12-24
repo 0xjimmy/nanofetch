@@ -8,17 +8,22 @@
     "node": ">=24.0.0"
   },
   "scripts": {
-    "check": "pnpm -r check && tsc -p tsconfig.scripts.json --noEmit && node --test scripts/nf/*.test.ts && pnpm nf variant sync --check",
-    "hooks:install": "bash scripts/install-hooks.sh",
-    "check:local": "pnpm check && pnpm sst:install && pnpm check:infra && pnpm nf sandbox --smoke-test",
-    "build:local": "bash scripts/build-local.sh",
-    "proof:bench": "node scripts/bench-local.ts",
-    "proof:qualify": "bash packages/circuits/qualify.sh",
+    "dev": "node scripts/dev.ts",
+    "dev:prod": "node scripts/dev.ts --prod",
+    "dev:service": "bun --cwd packages/service run dev",
+    "dev:service:prod": "bun --cwd packages/service run dev:prod",
+    "dev:ec2": "node scripts/dev.ts --only ec2",
+    "build": "pnpm --dir packages/service run build",
+    "test": "pnpm --dir packages/sdk run test && pnpm --dir packages/service run test && node --test scripts/nf/*.test.ts",
+    "check": "pnpm -r check && tsc -p tsconfig.scripts.json --noEmit && node --test scripts/nf/*.test.ts",
     "check:infra": "tsc -p tsconfig.infra.json --noEmit",
+    "check:local": "pnpm check && pnpm sst:install && pnpm check:infra",
+    "hooks:install": "bash scripts/install-hooks.sh",
     "sst:install": "sst install",
     "nf": "node scripts/nf.ts"
   },
   "devDependencies": {
+    "@nanofetch/sdk": "workspace:*",
     "@types/node": "24.19.4",
     "sst": "4.17.2",
     "typescript": "5.9.3",
