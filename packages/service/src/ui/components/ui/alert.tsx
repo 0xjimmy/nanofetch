@@ -15,7 +15,7 @@ export const alertVariants = variants("group/alert relative grid w-full gap-0.5 
 type AlertDivProps = JSX.IntrinsicElements["div"] & { class?: string; className?: string };
 
 export function Alert({ class: classAttribute, className, variant, ...props }: AlertDivProps & VariantProps<typeof alertVariants>) {
-  return <div data-slot="alert" role="alert" className={cn(alertVariants({ variant }), classAttribute, className)} {...props} />;
+  return <div data-slot="alert" data-variant={variant ?? "default"} role="alert" className={cn(alertVariants({ variant }), classAttribute, className)} {...props} />;
 }
 
 export function AlertTitle({ class: classAttribute, className, ...props }: AlertDivProps) {

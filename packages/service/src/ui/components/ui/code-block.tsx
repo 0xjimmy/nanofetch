@@ -23,6 +23,7 @@ type CodeBlockTextProps = CodeBlockElementProps & {
   children?: never;
   mode?: "code" | "terminal";
   label?: string;
+  language?: string;
   collapsible?: boolean;
   collapsedHeight?: number;
   expandedHeight?: number;
@@ -70,6 +71,7 @@ export function CodeBlock(props: CodeBlockProps) {
     code,
     mode = "code",
     label,
+    language,
     collapsible = false,
     collapsedHeight = 108,
     expandedHeight = 360,
@@ -95,7 +97,7 @@ export function CodeBlock(props: CodeBlockProps) {
         <CodeBlockHeader>
           {label !== undefined && (
             <>
-              <CodeBlockFileTypeIcon fileName={label} />
+              <CodeBlockFileTypeIcon fileName={label} language={language} />
               <CodeBlockTitle>{label}</CodeBlockTitle>
             </>
           )}
@@ -164,15 +166,23 @@ export function CodeBlockTitle({ class: classAttribute, className, ...props }: J
   );
 }
 
-export function CodeBlockFileTypeIcon({ fileName, class: classAttribute, className }: { fileName: string; class?: string; className?: string }) {
-  const extension = fileName.split(".").pop()?.toLowerCase() ?? "";
+export function CodeBlockFileTypeIcon({ fileName, language, class: classAttribute, className }: { fileName?: string | undefined; language?: string | undefined; class?: string; className?: string }) {
+  const key = (language ?? (fileName?.includes(".") ? fileName.split(".").pop() : ""))?.toLowerCase() ?? "";
   const type =
-    extension === "tsx" || extension === "ts" ? "TS" : extension === "jsx" || extension === "js" ? "JS" : extension === "css" ? "CSS" : extension === "json" ? "{}" : "TXT";
+    key === "tsx" || key === "ts" ? "TS"
+    : key === "jsx" || key === "js" ? "JS"
+    : key === "css" ? "CSS"
+    : key === "json" ? "{}"
+    : key === "sh" || key === "bash" || key === "zsh" ? "$"
+    : key === "http" ? "HTTP"
+    : key === "txt" ? "TXT"
+    : null;
+  if (!type) return null;
   return (
     <span
       data-slot="code-block-file-type"
       aria-hidden="true"
-      class={cn("inline-flex size-4 shrink-0 items-center justify-center rounded-[2px] bg-muted text-[9px] leading-none font-bold text-foreground/80", classAttribute, className)}
+      class={cn("inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-[2px] bg-muted px-1 text-[9px] leading-none font-bold text-foreground/80", classAttribute, className)}
     >
       {type}
     </span>
@@ -386,14 +396,14 @@ function ConvenienceContent({
           );
         });
   return (
-    <div class="relative min-w-0">
+    <div class="relative flex min-h-0 min-w-0 flex-1 flex-col">
       <CodeBlockContent
         lineNumbers={numbered}
         startLine={startLine}
         wrap={wrapped.value}
         style={collapsible ? { maxHeight: expanded.value ? `${expandedHeight}px` : `${collapsedHeight}px` } : undefined}
         class={cn(
-          "px-4 py-3",
+          "flex-1 px-4 py-3",
           collapsible && (expanded.value ? "overflow-auto scrollbar-none" : "overflow-hidden"),
           collapsible && "motion-safe:transition-[max-height] motion-safe:duration-[var(--motion-expand-duration,360ms)] motion-safe:ease-in-out",
           collapsible && !expanded.value && "pb-12",

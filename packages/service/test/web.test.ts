@@ -14,11 +14,15 @@ import { requestReceipts } from "../src/routes/playground/page.tsx";
 
 const root = join(import.meta.dirname, "..");
 
-test("The service uses native Preact imports", async () => {
+test("The service uses native Preact imports and Signals instead of useState", async () => {
   const forbidden = /(?:\bfrom\s*|\b(?:import|require)\s*\(?\s*)["'](?:react|react-dom|preact\/compat)(?:\/|["'])/;
   for (const file of readdirSync(root, { recursive: true, encoding: "utf8" })) {
     if (/^(dist|node_modules|\.wrangler)\//.test(file) || !/\.[cm]?[tj]sx?$/.test(file)) continue;
-    assert.doesNotMatch(readFileSync(join(root, file), "utf8"), forbidden, file);
+    const text = readFileSync(join(root, file), "utf8");
+    assert.doesNotMatch(text, forbidden, file);
+    if (/^src\/(?:routes\/|ui\/layout\.tsx$|ui\/components\/feed-picker\.tsx$)/.test(file)) {
+      assert.doesNotMatch(text, /\buseState\b/, file);
+    }
   }
 });
 
@@ -36,13 +40,13 @@ async function page(path: string, status = 200) {
   assert.equal(response.status, status, path);
   assert.match(response.headers.get("content-type") ?? "", /^text\/html/);
   const body = await response.text();
-  assert.match(body, /nanofetch\.dev · Preview · Mock local gateway/);
+  assert.match(body, /nanofetch\.dev · Sample data/);
   return body;
 }
 
 test("all six routes render HTML with shared navigation and page content", async () => {
   for (const [path, heading] of [
-    ["/", "What data does your app need?"], ["/feeds", "Feed collections"],
+    ["/", "What data does your app need?"], ["/feeds", "Curated Feeds"],
     ["/feeds/" + policyHash, "BTC/USD"], ["/playground", "Build and verify an observation"],
     ["/docs", "Quickstart"], ["/status", "Service status"],
   ] as const) {
@@ -68,7 +72,8 @@ test("all six routes render HTML with shared navigation and page content", async
     assert.match(body, /class="section-rail"/);
     assert.doesNotMatch(body, />(?:NF|v1)<\/span>/);
     assert.match(body, /aria-label="NanoFetch home"[^>]*>.*?nanofetch_<\/a>/s);
-    assert.match(body, /<header [^>]*>.*?>Integrate Oracle<\/a>/s);
+    assert.match(body, /<header [^>]*>.*?>Open Builder<\/a>/s);
+    assert.doesNotMatch(body, /feed-examples/);
     if (path === "/" || path === "/feeds") {
       assert.doesNotMatch(body, />Action<\/th>/);
       assert.match(body, /aria-label="Actions"><\/th>/);
@@ -145,10 +150,10 @@ test("range controls are buttons and only price feeds offer candlesticks", async
       assert.match(detail, /<linearGradient/);
     } else {
       assert.match(detail, /aria-pressed="true"[^>]*>Candlestick<\/button>/);
-      assert.match(detail, /type="button" aria-pressed="false">1H<\/button>/);
+      assert.match(detail, /data-slot="toggle-group-item"[^>]*aria-pressed="false"[^>]*>1H<\/button>/);
       assert.doesNotMatch(detail, /href="\?range=|href="#history"/);
       assert.match(detail, /aria-valuetext="[^"]+ O [^"]+ · H [^"]+ · L [^"]+ · C /);
-      assert.match(detail, /-minute candles/);
+      assert.match(detail, /\dm candles/);
     }
   }
 });
@@ -175,7 +180,7 @@ test("feed details show public history and link to the selected policy", async (
   assert.match(detail, /Page 1 of 5/);
   assert.equal(detail.match(/Observation details for /g)?.length, 10);
   assert.doesNotMatch(detail, /chart-placeholder/);
-  assert.match(detail, /Public preview \(unverified\)/);
+  assert.match(detail, /Public values are unsigned/);
   assert.doesNotMatch(detail, /"signature"|registrationProof/);
   const playground = await page("/playground?policyHash=" + feed.policyHash);
   assert.ok(playground.includes(verifier));
@@ -210,6 +215,8 @@ test("each static chapter has matching outline and rail links and one current ch
     assert.equal(nav("Chapters").match(/aria-current="page"/g)?.length, 1);
     assert.ok(nav("Chapters").includes('href="' + path + '" aria-current="page"'));
     assert.deepEqual(links("Page sections"), links("On this page"));
+    const chapterNumber = docsPaths.indexOf(path) + 1;
+    assert.ok(nav("Page sections").includes(">" + chapterNumber + ".1</a>"), path);
     for (const href of links("Page sections")) assert.ok(body.includes('id="' + href.slice(1) + '"'));
     assert.deepEqual(body.match(/data-island="[^"]+"/g), ['data-island="theme"']);
   }
@@ -321,13 +328,14 @@ test("remote pages use the bound gateway for all public data", async () => {
     assert.match(body, path === "/status" ? /remote-test/ : /Remote feed/);
     if (path === "/feeds/" + policyHash) {
       assert.match(body, /No saved observations in this range/);
-      assert.match(body, /Observed <time/);
+      assert.match(body, /Observed<\/dt><dd><time/);
+      assert.doesNotMatch(body, /data-slot="code-block-file-type"[^>]*>TXT</);
     }
     if (path.endsWith("?range=7D")) {
       assert.match(body, /data-slot="layer-plot"/);
-      assert.match(body, /aria-pressed="true">7D<\/button>/);
+      assert.match(body, /aria-pressed="true"[^>]*>7D<\/button>/);
     }
-    assert.doesNotMatch(body, /Mock local gateway|ETH\/USD|nitro-local-mock/);
+    assert.doesNotMatch(body, /Sample data|ETH\/USD|nitro-local-mock/);
   }
   for (const route of ["health", "feeds", "policies/" + policyHash, "feeds/" + policyHash + "/latest", "feeds/" + policyHash + "/history"]) {
     assert.ok(visited.has("/api/" + route), route);
@@ -369,8 +377,8 @@ test("charts handle an empty feed and mark partial history pages", async () => {
   }
   store.history = query => ({ items: history(query)!.items.slice(0, 2), nextCursor: "more" });
   const detail = await render("/feeds/" + policyHash + "?range=bad");
-  assert.match(detail, /Showing only the latest 2 observations/);
-  assert.match(detail, /aria-pressed="true">24H<\/button>/);
+  assert.match(detail, /Latest 2 observations/);
+  assert.match(detail, /aria-pressed="true"[^>]*>24H<\/button>/);
   store.history = () => ({ items: [], nextCursor: null });
   store.latest = () => undefined;
   const grid = await render("/feeds?view=grid");
@@ -393,7 +401,7 @@ test("remote pages return 503 when the gateway fails or returns invalid data", a
       assert.equal(response.status, 503, path);
       const body = await response.text();
       assert.match(body, /Gateway unavailable|Not ready/);
-      assert.doesNotMatch(body, /Mock local gateway|BTC\/USD|nitro-local-mock/);
+      assert.doesNotMatch(body, /Sample data|BTC\/USD|nitro-local-mock/);
     }
   }
 });
@@ -431,7 +439,7 @@ test("page sections have targets and use a transparent inline NF-04 mark", async
   assert.match(home, /data-island="search"/);
   assert.match(home, /data-slot="combobox"/);
   assert.match(home, /1,234\.50 ETH/);
-  assert.match(home, /Explore curated feeds/);
+  assert.match(home, /Curated feeds/);
   const docs = await page("/docs");
   assert.match(docs, /Verify your first feed/);
   assert.match(docs, /aria-label="On this page"/);
@@ -466,6 +474,7 @@ test("the feed catalog applies filters and view selection before hydration", asy
   for (const view of ["list", "grid"]) {
     const body = await page("/feeds?q=eth&category=Crypto&view=" + view);
     assert.match(body, /data-slot="combobox"/);
+    assert.doesNotMatch(body, /feed-examples/);
     const results = body.slice(body.indexOf('id="results"'));
     assert.ok(results.includes("/feeds/" + eth.policyHash));
     assert.ok(results.includes("/playground?policyHash=" + eth.policyHash));
@@ -480,7 +489,7 @@ test("the feed catalog applies filters and view selection before hydration", asy
     assert.match(results, /viewBox="0 0 64 64"/);
     assert.match(results, /fill="url\(#nf-dense\)"/);
     assert.doesNotMatch(results, /chart-placeholder/);
-    assert.match(results, /Public preview \(unverified\)/);
+    assert.match(body, /Preview · Sample data/);
   }
   assert.match(await page("/feeds?q=ETH&category=Weather"), /No feeds match/);
 });
@@ -505,7 +514,7 @@ test("the builder accepts a custom endpoint and keeps the volume sample separate
 test("choose uses the shared feed picker and a separate custom action", async () => {
   const builder = await page("/playground");
   assert.match(builder, /data-slot="combobox"/);
-  assert.match(builder, /Use Custom/);
+  assert.match(builder, /Custom API/);
   assert.doesNotMatch(builder, /Sample catalog|Feed receipt|sm:max-w-lg/);
   assert.equal(builder.match(/data-state="upcoming"/g)?.length, 3);
 });

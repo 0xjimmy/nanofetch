@@ -1,7 +1,7 @@
 # NanoFetch service
 
 The Cloudflare Worker serves the [HTTP API](../../docs/api.md) and a Hono and Preact app on one origin.
-The app imports [`@nanofetch/sdk`](../sdk/src/index.ts) from the workspace.
+The app imports [`@nanofetch/sdk`](../sdk/src/index.ts) from the workspace. See the [frontend guidelines](../../docs/frontend.md) for component, signal, and `0xjimmy/preact` registry conventions.
 
 ## Run locally
 

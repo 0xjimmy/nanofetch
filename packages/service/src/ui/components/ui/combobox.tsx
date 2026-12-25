@@ -34,6 +34,10 @@ export type ComboboxProps<T> = Selection<T> & {
   autoHighlight?: boolean;
   showClear?: boolean;
   showTrigger?: boolean;
+  openOnFocus?: boolean;
+  preserveQueryOnClose?: boolean;
+  startAddon?: ComponentChildren;
+  endAddon?: ComponentChildren;
   popup?: boolean;
   class?: string;
   className?: string;
@@ -57,6 +61,10 @@ export function Combobox<T>(props: ComboboxProps<T>) {
     autoHighlight,
     showClear,
     showTrigger = true,
+    openOnFocus,
+    preserveQueryOnClose,
+    startAddon,
+    endAddon,
     popup,
     class: classAttribute,
     className,
@@ -119,7 +127,7 @@ export function Combobox<T>(props: ComboboxProps<T>) {
 
   const close = (returnFocus = false) => {
     open.value = false;
-    changeQuery("");
+    if (!preserveQueryOnClose) changeQuery("");
     activeKey.value = undefined;
     if (returnFocus) (popup ? findTrigger() : findInput())?.focus();
   };
@@ -214,6 +222,7 @@ export function Combobox<T>(props: ComboboxProps<T>) {
 
   const renderInput = () => (
     <InputGroup class="h-auto! min-h-9 flex-wrap py-0.5">
+      {startAddon && <InputGroupAddon align="inline-start">{startAddon}</InputGroupAddon>}
       {props.multiple &&
         multiple.map((item) => (
           <span key={itemToKey(item)} data-slot="combobox-chip" class="ms-1 inline-flex items-center rounded-sm bg-muted ps-1.5 text-xs">
@@ -256,10 +265,19 @@ export function Combobox<T>(props: ComboboxProps<T>) {
           activeKey.value = undefined;
           show();
         }}
+        onFocus={(event) => {
+          inputProps?.onFocus?.(event);
+          if (openOnFocus && !event.defaultPrevented && !root.current?.contains(event.relatedTarget as Node | null)) show();
+        }}
+        onClick={(event) => {
+          inputProps?.onClick?.(event);
+          if (openOnFocus && !event.defaultPrevented) show();
+        }}
         onKeyDown={onKeyDown}
       />
-      {(showTrigger || showClear) && (
+      {(endAddon || showTrigger || showClear) && (
         <InputGroupAddon align="inline-end">
+          {endAddon}
           {showClear && (single !== undefined || multiple.length > 0) ? (
             <InputGroupButton
               size="icon-xs"

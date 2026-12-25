@@ -1,5 +1,6 @@
+import { batch, useSignal } from "@preact/signals";
 import type { ComponentChildren } from "preact";
-import { useEffect, useState } from "preact/hooks";
+import { useEffect } from "preact/hooks";
 import { createNanoFetchClient, decodePayload, type TrackedFeed, type PublicFeedValue } from "@nanofetch/sdk";
 import { Moon, Sun } from "@/lib/icons";
 import { theme } from "@/components/theme";
@@ -44,14 +45,14 @@ function Mark({ class: size }: { class: string }) {
   </svg>;
 }
 
-function SectionRail({ sections }: { sections: readonly string[] }) {
+function SectionRail({ sections, prefix }: { sections: readonly string[]; prefix?: string | undefined }) {
   if (!sections.length) return <div class="section-rail" aria-hidden="true" />;
   return <nav aria-label="Page sections" data-section-nav class="section-rail">
     <div class="rail-track font-mono text-xs">
       {sections.map((id, index) => <div class="rail-zone" key={id}>
-        <Badge asChild variant="outline" class="h-7 w-7 p-0">
+        <Badge asChild variant="outline" class="h-7 min-w-7 px-1">
           <a href={"#" + id} aria-label={id.replaceAll("-", " ")} aria-current={index === 0 ? "location" : undefined}>
-            {String(index + 1).padStart(2, "0")}
+            {prefix ? prefix + (index + 1) : String(index + 1).padStart(2, "0")}
           </a>
         </Badge>
       </div>)}
@@ -59,14 +60,16 @@ function SectionRail({ sections }: { sections: readonly string[] }) {
   </nav>;
 }
 
-export function Layout({ active, children, label, themeSwitch, sections = [], builderHref = "/playground#builder" }: {
+export function Layout({ active, children, label, themeSwitch, sections = [], sectionPrefix, builderHref = "/playground#builder" }: {
   active: string;
   children: ComponentChildren;
   label: string;
   themeSwitch: ComponentChildren;
   sections?: readonly string[];
+  sectionPrefix?: string;
   builderHref?: string;
 }) {
+  const mode = label === "Mock local" ? "Sample data" : label;
   return <div data-style="nanofetch" class="flex min-h-screen w-full flex-col overflow-x-clip">
     <svg aria-hidden="true" class="absolute size-0">
       <defs>
@@ -84,23 +87,23 @@ export function Layout({ active, children, label, themeSwitch, sections = [], bu
         <div class="order-last w-full lg:order-none lg:w-auto"><Navigation active={active} /></div>
         <div class="contents min-[440px]:flex min-[440px]:items-center min-[440px]:gap-3">
           <Badge variant="secondary" class="hidden px-3 py-1 md:inline-flex lg:hidden xl:inline-flex">
-            V1 preview · {label === "Mock local" ? "Sample data" : label}
+            Preview · {mode}
           </Badge>
           {themeSwitch}
           <Button asChild class="max-[440px]:w-full">
-            <a href={active === "Playground" ? "#builder" : builderHref}>Integrate Oracle</a>
+            <a href={active === "Playground" ? "#builder" : builderHref}>Open Builder</a>
           </Button>
         </div>
       </div>
     </header>
     <div class="page-frame relative flex flex-1 border-x">
       <div aria-hidden="true" class="ruled pointer-events-none absolute inset-x-0 -top-px border-transparent" />
-      <SectionRail sections={sections} />
+      <SectionRail sections={sections} prefix={sectionPrefix} />
       <div class="page-content flex min-w-0 flex-1 flex-col">
         <main class={active === "Home" ? "flex-1" : "frame-inset flex-1"}>{children}</main>
         <footer class="frame-inset flex flex-wrap items-center justify-between gap-x-6 gap-y-2 border-t bg-muted py-6 font-mono">
           <span class="inline-flex items-center gap-2 text-xs text-muted-foreground">
-            <Mark class="size-[22px]" />nanofetch.dev · Preview · {label} gateway
+            <Mark class="size-[22px]" />nanofetch.dev · {mode}
           </span>
           <Navigation active={active} footer />
         </footer>
@@ -132,10 +135,6 @@ export function DataTable({ headings, children }: { headings: string[]; children
   </Table>;
 }
 
-export function PublicBadge() {
-  return <Badge variant="outline">Public preview (unverified)</Badge>;
-}
-
 export function schemaText(schema: TrackedFeed["schema"]) {
   return schema.map(({ name, solType }) => name + " " + (typeof solType === "string" ? solType : JSON.stringify(solType))).join(" · ");
 }
@@ -156,20 +155,17 @@ export function browserClient() {
 
 // Only public reads belong here. Schedule the next read after this one finishes.
 export function usePublicData<T>(initial: T, load: (client: ReturnType<typeof browserClient>) => Promise<T>) {
-  const [data, setData] = useState(initial);
-  const [failed, setFailed] = useState(false);
+  const data = useSignal(initial);
+  const failed = useSignal(false);
   useEffect(() => {
     let active = true;
     let timer: ReturnType<typeof setTimeout>;
     async function refresh() {
       try {
         const next = await load(browserClient());
-        if (active) {
-          setData(next);
-          setFailed(false);
-        }
+        if (active) batch(() => { data.value = next; failed.value = false; });
       } catch {
-        if (active) setFailed(true);
+        if (active) failed.value = true;
       }
       if (active) timer = setTimeout(refresh, 10_000);
     }

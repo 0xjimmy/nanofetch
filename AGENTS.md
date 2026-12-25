@@ -11,6 +11,7 @@ The running beta uses Go for the measured enclave, EC2 parent and gnark circuit.
 - [V1 policy and ABI](docs/policy.md)
 - [V1 registration and receipt verification](docs/protocol.md)
 - [V1 gateway and fleet](docs/gateway.md)
+- [Frontend guidelines (Hono + Preact)](docs/frontend.md)
 - [Beta operator guides at the V1 branch point](https://github.com/0xjimmy/nanofetch/blob/c7159d7d9f6d605b8b3d3918182b4921fcd52884/README.md)
 
 ## Required Verification Commands

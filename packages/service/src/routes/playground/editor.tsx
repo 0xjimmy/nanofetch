@@ -2,7 +2,7 @@ import { parsePolicy, type Policy } from "@nanofetch/sdk";
 import { ArrowLeft, RotateCcw } from "@/lib/icons";
 import { FeedGlyph } from "@/components/feed-glyph";
 import { Button } from "@/components/ui/button";
-import { Field, FieldLabel } from "@/components/ui/field";
+import { Field, FieldError, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -113,6 +113,6 @@ export function Editor({ template, draft, unit, raw, error, onChange, onJson, on
         </Field>
       </TabsContent>
     </Tabs>
-    {error && <p role="alert" class="text-sm text-destructive">{error}</p>}
+    <FieldError>{error}</FieldError>
   </div>;
 }

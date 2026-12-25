@@ -55,9 +55,9 @@ const values = check.values;`,
 export function Integration({ source, age, payment }: { source: Source; age: string; payment: string }) {
   const examples = browserExamples(source, age, payment);
   return <>
-    <p>{source.kind === "sample" || (source.kind === "mock" && payment === "Public preview") ? "Review the local policy and its output schema. This draft has no public feed."
-      : payment === "Public preview" ? "Request the feed and check its age. Select paid access to verify a signed result."
-      : "Request the feed and verify the signed result in your app. Use these credentials only with the local mock. Keep real API keys on your server."}</p>
+    <p class="muted">{source.kind === "sample" || (source.kind === "mock" && payment === "Public preview") ? "Local draft with no public feed. Review the policy and output schema."
+      : payment === "Public preview" ? "Fetch the feed and check its age. Select paid access for signed receipts."
+      : "Fetch and verify signed results. Keep real API keys on your server."}</p>
     <Tabs defaultValue="request">
       <TabsList aria-label="Integration step">
         <TabsTrigger value="request">Request</TabsTrigger>
@@ -71,7 +71,7 @@ export function Integration({ source, age, payment }: { source: Source; age: str
             <TabsTrigger value="solidity">Solidity</TabsTrigger>
           </TabsList>
           <TabsContent value="browser">
-            <CodeBlock label="Browser · Sample data" code={code} size="sm" wrap />
+            <CodeBlock label={step === "request" ? "observe.ts" : "verify.ts"} language="ts" code={code} size="sm" wrap />
           </TabsContent>
           <TabsContent value="rust">The local mock provides a TypeScript verifier. Use the browser example to test this flow.</TabsContent>
           <TabsContent value="solidity">Make HTTP requests off-chain. The local mock cannot produce a registration proof for a contract.</TabsContent>

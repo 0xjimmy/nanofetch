@@ -56,6 +56,6 @@ export const LayoutGrid = icon("M2 2h6v6H2zM12 2h6v6h-6zM2 12h6v6H2zM12 12h6v6h-
 export const Copy = icon("M7 7h11v11H7zM3 13H2V2h11v1", "M7 7h11v11H7z");
 export const Download = icon("M10 2v10M5 8l5 5 5-5M2 14v4h16v-4");
 export const WrapText = icon("M2 4h16M2 10h13a3 3 0 0 1 0 6H9m2-3-3 3 3 3M2 16h2");
-export const Search = icon("M14 8A6 6 0 1 1 2 8a6 6 0 0 1 12 0ZM13 13l5 5", "M8 2a6 6 0 0 1 0 12Z");
+export const Search = icon("M14 8A6 6 0 1 1 2 8a6 6 0 0 1 12 0ZM13 13l5 5");
 export const Moon = icon("M9 2a8 8 0 1 0 9 10A8 8 0 0 1 9 2Z", "M9 2a8 8 0 1 0 9 10A8 8 0 0 1 9 2Z");
 export const Sun = icon("M14 10a4 4 0 1 1-8 0 4 4 0 1 1 8 0ZM10 1v1m0 16v1M1 10h1m16 0h1M4 4l1 1m10 10 1 1M4 16l1-1M15 5l1-1", "M10 6a4 4 0 0 1 0 8Z");

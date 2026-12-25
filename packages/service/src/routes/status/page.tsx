@@ -12,14 +12,14 @@ async function loadHealth(api: ReturnType<typeof browserClient>): Promise<Snapsh
 }
 
 export default function Status(initial: Snapshot) {
-  const { data: { health, count, latency }, failed } = usePublicData(initial, loadHealth);
+  const { data, failed } = usePublicData(initial, loadHealth);
+  const { health, count, latency } = data.value;
   const { bindings } = health;
   return <section class="section" id="status">
-    <p class="eyebrow">Status // Gateway</p>
     <div class="actions"><h1>Service status</h1>
-      <Badge variant="secondary">{failed ? "Unavailable" : health.ready && health.ok ? "Ready" : "Not ready"}</Badge>
+      <Badge variant="secondary">{failed.value ? "Unavailable" : health.ready && health.ok ? "Ready" : "Not ready"}</Badge>
     </div>
-    <p class="muted">Deployment ID · <code>{health.deployment}</code> · {count} tracked feeds · {failed ? "Last known values" : latency === undefined ? "Checking latency…" : latency + " ms round trip"}</p>
+    <p class="muted"><code>{health.deployment}</code> · {count} feeds · {failed.value ? "Last known" : latency === undefined ? "Checking…" : latency + " ms"}</p>
     <div class="split">
       <Panel id="services" title="Cloudflare services">
         <DataTable headings={["Service", "Binding", "State"]}>
@@ -35,7 +35,7 @@ export default function Status(initial: Snapshot) {
         <Badge variant="outline">{health.collector}</Badge>
         <p>AWS: {health.awsConnected ? "connected" : "disconnected"}</p>
         <p>TEE: {health.teeConnected ? "connected" : "disconnected"}</p>
-        <p class="muted">{health.mode === "mock-local" && "The preview uses synthetic observations. "}This page refreshes every 10 seconds.</p>
+        <p class="muted">Refreshes every 10s.</p>
       </Panel>
     </div>
   </section>;

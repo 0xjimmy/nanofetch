@@ -118,7 +118,7 @@ export default function createApp(assets: AssetMap<typeof entries>) {
       </Layout>, options("Status"));
     }
     return html(c, <Layout active="" {...layout(c)}><section class="section">
-      <p class="eyebrow">503 // Unavailable</p><h1>Gateway unavailable</h1>
+      <p class="eyebrow">503 · Unavailable</p><h1>Gateway unavailable</h1>
       <p class="muted">The gateway did not return a valid API response.</p>
       <Button asChild><a href="/status">Inspect service status</a></Button>
     </section></Layout>, options("Gateway unavailable"));
@@ -128,9 +128,9 @@ export default function createApp(assets: AssetMap<typeof entries>) {
     <Layout active="Home" sections={["hero", "catalog", "custom-feeds", "verification", "self-hosting"]} {...layout(c)}>
       <Home items={await loadSummaries(client(c))} />
     </Layout>));
-  for (const chapter of chapters) {
+  for (const [index, chapter] of chapters.entries()) {
     app.get(chapter.path, page<string, Env>({ ...options(chapter.title), prerender: true }, c =>
-      <Layout active="Docs" sections={chapter.sections.map(section => section.id)} {...layout(c)}>
+      <Layout active="Docs" sections={chapter.sections.map(section => section.id)} sectionPrefix={`${index + 1}.`} {...layout(c)}>
         <Docs chapter={chapter} />
       </Layout>));
   }
@@ -141,7 +141,7 @@ export default function createApp(assets: AssetMap<typeof entries>) {
         initial, query: c.req.query("q") ?? "",
         initialGrid: c.req.query("view") === "grid", initialCategory: c.req.query("category") ?? "All",
       }} />
-    </Layout>, options("Feed collections", publicPageCache(c)));
+    </Layout>, options("Curated Feeds", publicPageCache(c)));
   });
   app.get("/feeds/:policyHash", async c => {
     const api = client(c);

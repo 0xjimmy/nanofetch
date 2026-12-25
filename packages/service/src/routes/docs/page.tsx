@@ -41,18 +41,18 @@ export const chapters: Chapter[] = [
       { id: "request", label: "Sample request", body: () => <>
         <p>Run <code>pnpm dev</code> in the repository root. Run this example in the workspace with the local SDK.
           The mock accepts a 60-second age limit and charges no money.</p>
-        <CodeBlock label="POST /api/observe" code={request} copyable={false} size="sm" wrap />
+        <CodeBlock label="observe.ts" language="ts" code={request} copyable={false} size="sm" wrap />
         <a class="link inline-block" href="/playground">Try the guided builder →</a>
       </> },
       { id: "payload", label: "Payload and receipt", body: () => <>
         <p>The result contains an ABI payload, the observation times, the session key hash and a signature.
           The gateway stores the registration proof with the session.</p>
-        <CodeBlock label="Inspect the response" code="console.log(result);" copyable={false} />
+        <CodeBlock code="console.log(result);" copyable={false} />
         <p class="muted">The local verifier checks simulated receipts only. Public feed values have no receipt.</p>
       </> },
       { id: "verification", label: "Verification", body: () => <>
         <p>The SDK checks the receipt before <code>observe</code> returns. To repeat the check, use the same policy hash and cutoff.</p>
-        <CodeBlock code={verification} label="verifyLive" size="sm" wrap copyable={false} />
+        <CodeBlock code={verification} label="verify.ts" language="ts" size="sm" wrap copyable={false} />
       </> },
       { id: "freshness", label: "Stale result warning", body: () =>
         <Alert role="note">
@@ -91,9 +91,9 @@ export const chapters: Chapter[] = [
       { id: "transport", label: "HTTPS call", body: () => <p>Open a <a class="link" href="/feeds">feed</a> and select <strong>View policy</strong>. The Call tab shows the request method, URL, timeout and response limits.</p> },
       { id: "program", label: "Extraction rules", body: () => <>
         <p>The sample policy reads the trade time from the response. It rejects trades over 30 seconds old at collection.</p>
-        <CodeBlock label="Sample time check" code="observedAtMs <= tradeTime + 30000" copyable={false} wrap />
+        <CodeBlock code="observedAtMs <= tradeTime + 30000" copyable={false} wrap />
       </> },
-      { id: "identifier", label: "Policy hash", body: () => <p>Use <strong>Copy feed ID</strong> to get the policy hash. Send the hash or the full policy in the observation request. The SDK checks a stored policy against its hash.</p> },
+      { id: "identifier", label: "Policy hash", body: () => <p>Use <strong>Copy policy hash</strong> on any feed to copy its identifier. Send the hash or the full policy in the observation request. The SDK checks a stored policy against its hash.</p> },
     ],
   },
   {
@@ -111,14 +111,14 @@ export const chapters: Chapter[] = [
     sections: [
       { id: "window", label: "Time range", body: () => <>
         <p>Use milliseconds. The range includes <code>from</code> and excludes <code>to</code>. Request up to 100 results per page.</p>
-        <CodeBlock label="Public history" code="GET /api/feeds/{policyHash}/history?from={startMs}&to={endMs}&limit=100" wrap copyable={false} />
+        <CodeBlock label="HTTP" language="http" code="GET /api/feeds/{policyHash}/history?from={startMs}&to={endMs}&limit=100" wrap copyable={false} />
       </> },
       { id: "cursor", label: "Next page", body: () => <p>Send <code>nextCursor</code> as <code>cursor</code> with the same policy, range and limit. Stop when the gateway returns a null cursor.</p> },
       { id: "receipts", label: "Signed history", body: () => <p>Call <code>GET /api/history</code> with the policy hash and range. Check each receipt with <code>verifyHistory</code>. Historical verification does not establish the current price.</p> },
     ],
   },
   {
-    path: "/docs/deployments", title: "Verifier deployments and trust assumptions", heading: "Choose a verifier",
+    path: "/docs/deployments", title: "Deployments & trust", heading: "Choose a verifier",
     intro: "The preview uses simulated receipts. It does not publish production verifier addresses.",
     sections: [
       { id: "deployment", label: "Deployment", body: () => <p>Pin the expected deployment and policy before requesting live data. Check that the verifier uses the same deployment as the gateway.</p> },
@@ -131,13 +131,13 @@ export const chapters: Chapter[] = [
     intro: "Start with the local simulator. It requires no cloud credentials.",
     sections: [
       { id: "local", label: "Local preview", body: () => <>
-        <CodeBlock label="Repository root" code="pnpm dev:service" copyable={false} />
+        <CodeBlock mode="terminal" label="Shell" language="sh" code="pnpm dev:service" copyable={false} />
         <p>Open <a class="link" href="/status">Service status</a> to check the gateway and collector.</p>
       </> },
       { id: "stack", label: "Hosted stack", body: () => <p>Review the AWS and Cloudflare resources in <code>sst.config.ts</code>. Check the deployment settings in <code>nanofetch.config.json</code>.</p> },
       { id: "access", label: "Access check", body: () => <>
         <p>Run the access check before deployment. Resolve any authentication errors before you continue.</p>
-        <CodeBlock label="Hosted environment" code="pnpm nf doctor --tier hosted --json" copyable={false} wrap />
+        <CodeBlock mode="terminal" label="Shell" language="sh" code="pnpm nf doctor --tier hosted --json" copyable={false} wrap />
       </> },
     ],
   },
@@ -155,7 +155,7 @@ export function Docs({ chapter }: { chapter: Chapter }) {
       </nav>
     </aside>
     <article id={chapter.path.split("/")[2] ?? "quickstart"} class="docs-article min-w-0 space-y-8 px-5 py-10 sm:px-8 lg:col-span-6 lg:border-r">
-      <p class="eyebrow">08 // Docs {chapter.title} · Sample data</p>
+      <p class="eyebrow">{chapter.title}</p>
       <h1>{chapter.heading}</h1>
       <p>{chapter.intro}</p>
       {chapter.sections.map(({ id, label, body }) =>
@@ -168,7 +168,6 @@ export function Docs({ chapter }: { chapter: Chapter }) {
           <ul class="space-y-3 text-sm">{chapter.sections.map(({ id, label }, index) =>
             <li key={id}><a class="block hover:underline" href={"#" + id} aria-current={index === 0 ? "location" : undefined}>{label}</a></li>)}</ul>
         </nav>
-        <p class="muted border-t pt-4">V1 preview · The examples use local sample data.</p>
       </div>
     </aside>
   </div>;
