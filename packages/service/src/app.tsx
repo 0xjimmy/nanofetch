@@ -8,17 +8,43 @@ import { Button } from "@/components/ui/button";
 import { Layout, ThemeSwitch } from "@/layout";
 import { createMemoryGatewayStore, type GatewayStore } from "./cloudflare/store";
 import { handleApiRequest } from "./routes/api";
-import { Docs } from "./routes/docs/page";
-import { FeedDetail } from "./routes/feeds/detail";
-import Feeds, { loadFeeds } from "./routes/feeds/page";
+import { NavigationScript } from "./navigation";
+import { chapters, Docs } from "./routes/docs/page";
+import FeedDetail from "./routes/feeds/detail";
+import { loadFeedDetail, loadFeeds, loadSummaries } from "./routes/feeds/data";
+import Feeds from "./routes/feeds/page";
 import { Home } from "./routes/home/page";
+import { customTemplate, feedTemplate } from "./routes/playground/draft";
 import Playground from "./routes/playground/page";
 import Status from "./routes/status/page";
 
 const Theme = island("theme", ThemeSwitch);
 const Catalog = island("feeds", Feeds);
+const Detail = island("history", FeedDetail);
 const Builder = island("playground", Playground);
 const Health = island("status", Status);
+
+// Both native speculation and the hover fallback use this list of public links.
+const publicLinks = [
+  '[href="/"]', ...chapters.map(({ path }) => `[href="${path}"]`), '[href="/status"]',
+  '[href="/feeds"]', '[href^="/feeds/0x"]:not([href*="?"])',
+  '[href="/playground"]', '[href^="/playground#"]', '[href="/playground?custom=1"]',
+  '[href^="/playground?policyHash=0x"]:not([href*="&"])',
+];
+const where = {
+  selector_matches: `a:is(${publicLinks.join(",")}):not([data-private],[download],[ping],[referrerpolicy],[rel~=external],[rel~=noreferrer],[aria-disabled=true],[target]:not([target="_self"]))`,
+};
+const speculation = JSON.stringify({
+  prefetch: [{ where, eagerness: "moderate" }],
+  prerender: [{ where, eagerness: "conservative" }],
+});
+
+// Allow a prefetched document to survive the click. Never cache search text or custom URLs.
+function publicPageCache(c: Context<Env>) {
+  const { search } = new URL(c.req.url);
+  if (search && !/^\?(?:custom=1|policyHash=0x[\da-fA-F]{64}|range=(?:1H|24H|7D|30D)(?:&chart=candlestick)?)$/.test(search)) return false;
+  return { browser: 5, revalidate: 0 };
+}
 
 export type WebBindings =
   | { gateway: (request: Request) => Promise<Response>; remote: boolean; unavailable?: false }
@@ -28,7 +54,7 @@ type Env = { Bindings: WebBindings };
 function layout(c: Context<Env>) {
   return {
     label: c.env?.unavailable ? "Unavailable" : c.env?.remote ? "Remote" : "Mock local",
-    themeSwitch: c.req.path === "/docs" ? null : <Theme props={{}} />,
+    themeSwitch: <Theme props={{}} />,
   };
 }
 
@@ -45,12 +71,27 @@ function unavailableHealth(mode = "unconfigured") {
   };
 }
 
+function Icons() {
+  return <>
+    <link rel="icon" type="image/svg+xml" href="/nf04-icon-light.svg" />
+    <link rel="icon" type="image/svg+xml" media="(prefers-color-scheme: dark)" href="/nf04-icon-dark.svg" />
+  </>;
+}
+
 export default function createApp(assets: AssetMap<typeof entries>) {
   const app = new Hono<Env>();
-  const options = (title: string) => ({
+  const options = (title: string, cache: ReturnType<typeof publicPageCache> = false) => ({
     title: title + " · NanoFetch", styles: [assets.style],
-    head: <><ThemeScript /><IslandClicks /></>, script: assets.client,
-  });
+    cache,
+    head: <>
+      <Icons /><ThemeScript /><NavigationScript /><IslandClicks />
+      <script type="speculationrules" data-hover dangerouslySetInnerHTML={{ __html: speculation }} />
+      <link rel="preload" href="/fonts/inter-tight-latin.woff2" as="font" type="font/woff2" crossOrigin="anonymous" />
+      <link rel="preload" href="/fonts/jetbrains-mono-latin.woff2" as="font" type="font/woff2" crossOrigin="anonymous" />
+      <script type="module" src={assets.rail} {...{ blocking: "render" }} />
+    </>,
+    script: assets.client,
+  } as const);
   // Only the build and standalone Fetch tests omit the gateway binding.
   let fixtures: Promise<GatewayStore> | undefined;
   function client(c: Context<Env>) {
@@ -84,43 +125,55 @@ export default function createApp(assets: AssetMap<typeof entries>) {
   });
 
   app.get("/", page<"/", Env>({ ...options("Home"), prerender: true }, async c =>
-    <Layout active="Home" {...layout(c)}><Home feeds={await client(c).getFeeds()} /></Layout>));
-  app.get("/docs", page<"/docs", Env>({ title: "Quickstart · NanoFetch", styles: [assets.style], prerender: true }, c =>
-    <Layout active="Docs" {...layout(c)}><Docs /></Layout>));
+    <Layout active="Home" sections={["hero", "catalog", "custom-feeds", "verification", "self-hosting"]} {...layout(c)}>
+      <Home items={await loadSummaries(client(c))} />
+    </Layout>));
+  for (const chapter of chapters) {
+    app.get(chapter.path, page<string, Env>({ ...options(chapter.title), prerender: true }, c =>
+      <Layout active="Docs" sections={chapter.sections.map(section => section.id)} {...layout(c)}>
+        <Docs chapter={chapter} />
+      </Layout>));
+  }
   app.get("/feeds", async c => {
     const initial = await loadFeeds(client(c));
-    return html(c, <Layout active="Feeds" {...layout(c)}>
-      <Catalog props={{ initial, query: c.req.query("q") ?? "" }} />
-    </Layout>, options("Feed collections"));
+    return html(c, <Layout active="Feeds" sections={["collections", "results"]} {...layout(c)}>
+      <Catalog props={{
+        initial, query: c.req.query("q") ?? "",
+        initialGrid: c.req.query("view") === "grid", initialCategory: c.req.query("category") ?? "All",
+      }} />
+    </Layout>, options("Feed collections", publicPageCache(c)));
   });
   app.get("/feeds/:policyHash", async c => {
     const api = client(c);
     const hash = c.req.param("policyHash");
     const feed = (await api.getFeeds()).find(item => item.policyHash === hash);
     if (!feed) return c.notFound();
-    const [policy, history] = await Promise.all([
-      api.getPolicy(feed.policyHash), api.getFeedHistory(feed.policyHash, { from: 1, to: Date.now() + 1, limit: 24 }),
-    ]);
-    return html(c, <Layout active="Feeds" {...layout(c)}>
-      <FeedDetail feed={feed} policy={policy} rows={history.items} />
-    </Layout>, options("Feed details"));
+    const detail = await loadFeedDetail(api, feed, c.req.query("range"));
+    return html(c, <Layout active="Feeds" sections={["feed", "receipt", "observations"]}
+      builderHref={"/playground?policyHash=" + feed.policyHash + "#builder"} {...layout(c)}>
+      <Detail props={{ ...detail, initialCandles: c.req.query("chart") === "candlestick", mock: !c.env?.remote }} />
+    </Layout>, options("Feed details", publicPageCache(c)));
   });
   app.get("/playground", async c => {
-    const feeds = await client(c).getFeeds();
+    const api = client(c);
+    const feeds = await api.getFeeds();
     const selected = c.req.query("policyHash");
-    const chosen = feeds.find(feed => feed.policyHash === selected) ?? feeds[0];
-    if (!chosen) return c.notFound();
+    const chosen = feeds.find(feed => feed.policyHash === selected);
+    if (selected && !chosen) return c.notFound();
+    const url = c.req.query("url");
+    const initial = url || c.req.query("custom") === "1" ? customTemplate(url ?? "")
+      : chosen ? await feedTemplate(api, chosen) : null;
     return html(c, <Layout active="Playground" {...layout(c)}><Builder props={{
-      feeds, initialHash: chosen.policyHash, customUrl: c.req.query("url") ?? "",
+      feeds, initial,
       verifierUrl: assets.verifier, cutoff: Date.now() - 30_000,
-    }} /></Layout>, options("Playground"));
+    }} /></Layout>, options("Builder", publicPageCache(c)));
   });
   app.get("/status", async c => {
     const api = client(c);
     const [health, feeds] = await Promise.all([api.getHealth(), api.getFeeds()]);
     return html(c, <Layout active="Status" {...layout(c)}>
       <Health props={{ health, count: feeds.length }} />
-    </Layout>, options("Status"));
+    </Layout>, options("Status", publicPageCache(c)));
   });
   return app.notFound(c => {
     c.status(404);

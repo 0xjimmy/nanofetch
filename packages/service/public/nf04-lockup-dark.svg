@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 380 88" width="380" height="88">
+  <rect width="380" height="88" fill="#090A0C"/>
+  <!-- Bare NF-04 11x11 Enclave Mask (matching nf04-icon-dark.svg) -->
+  <g transform="translate(16,22) scale(4)" fill="#F6F5F0" shape-rendering="crispEdges">
+    <rect x="0" y="0" width="2" height="1"/><rect x="3" y="0" width="1" height="1"/><rect x="5" y="0" width="1" height="1"/><rect x="7" y="0" width="1" height="1"/><rect x="9" y="0" width="2" height="1"/>
+    <rect x="0" y="1" width="11" height="1"/>
+    <rect x="1" y="2" width="1" height="7"/><rect x="9" y="2" width="1" height="7"/>
+    <rect x="0" y="3" width="1" height="1"/><rect x="0" y="5" width="1" height="1"/><rect x="0" y="7" width="1" height="1"/>
+    <rect x="10" y="3" width="1" height="1"/><rect x="10" y="5" width="1" height="1"/><rect x="10" y="7" width="1" height="1"/>
+    <rect x="3" y="3" width="1" height="1"/><rect x="5" y="3" width="1" height="1"/><rect x="4" y="4" width="1" height="1"/><rect x="7" y="4" width="1" height="1"/>
+    <rect x="7" y="6" width="1" height="1"/><rect x="3" y="7" width="1" height="1"/><rect x="6" y="7" width="1" height="1"/>
+    <rect x="0" y="9" width="11" height="1"/>
+    <rect x="0" y="10" width="2" height="1"/><rect x="3" y="10" width="1" height="1"/><rect x="5" y="10" width="1" height="1"/><rect x="7" y="10" width="1" height="1"/><rect x="9" y="10" width="2" height="1"/>
+  </g>
+  <!-- nanofetch_ Wordmark -->
+  <text x="80" y="55" fill="#EDEDED" font-family="'JetBrains Mono', ui-monospace, monospace" font-size="36" font-weight="600" letter-spacing="-1">nanofetch_</text>
+</svg>

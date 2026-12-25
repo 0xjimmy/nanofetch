@@ -1,81 +1,123 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { createNanoFetchClient, decodePayload, type TrackedFeed, type PublicFeedValue } from "@nanofetch/sdk";
-import { Moon, Search, Sun } from "lucide-preact";
+import { Moon, Sun } from "@/lib/icons";
 import { theme } from "@/components/theme";
 import { Button } from "@/components/ui/button";
-import { CopyButton } from "@/components/ui/copy-button";
-import { Input } from "@/components/ui/input";
+import { NavigationBar, NavigationBarLink } from "@/components/ui/navigation-bar";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TableBody, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 
-const links = ["Feeds", "Playground", "Docs", "Status"];
+const dotPatterns = [
+  ["nf-light", 3, 1, .48], ["nf-dense", 3, 1.5, 1],
+  ["nf-small", 6, 2, 1], ["nf-medium", 4.8, 1.6, 1],
+] as const;
 
-function Navigation({ active }: { active: string }) {
-  return <nav class="flex gap-4 text-sm sm:gap-6">{links.map(label =>
-    <a key={label} href={"/" + label.toLowerCase()} aria-current={active === label ? "page" : undefined}
-      class="text-muted-foreground hover:text-foreground aria-current:font-semibold aria-current:text-foreground">{label}</a>)}</nav>;
+const links = [
+  { label: "Feeds", href: "/feeds" },
+  { label: "Builder", href: "/playground" },
+  { label: "Docs", href: "/docs" },
+  { label: "GitHub", href: "https://github.com/0xjimmy/nanofetch" },
+  { label: "Status", href: "/status" },
+];
+
+function Navigation({ active, footer = false }: { active: string; footer?: boolean }) {
+  const current = active === "Playground" ? "Builder" : active;
+  return <NavigationBar aria-label={footer ? "Footer" : "Primary"} class="flex-wrap justify-between font-mono sm:gap-4">
+    {links.filter(link => footer || link.label !== "Status").map(({ label, href }) =>
+      <NavigationBarLink key={href} href={href} aria-current={current === label ? "page" : undefined}
+        class="px-1 text-muted-foreground hover:text-foreground aria-current:font-semibold aria-current:text-foreground sm:px-2">
+        {label}{label === "GitHub" && <span aria-hidden="true">↗</span>}
+      </NavigationBarLink>)}
+  </NavigationBar>;
 }
 
-export function Layout({ active, children, label, themeSwitch }: {
+function Mark({ class: size }: { class: string }) {
+  return <svg viewBox="0 0 11 11" aria-hidden="true" shape-rendering="crispEdges"
+    class={size + " text-secondary-foreground"} fill="currentColor">
+    <path d="M0 0h2v1H0zM3 0h1v1H3zM5 0h1v1H5zM7 0h1v1H7zM9 0h2v1H9z
+      M0 1h11v1H0zM1 2h1v7H1zM9 2h1v7H9zM0 9h11v1H0z
+      M0 3h1v1H0zM0 5h1v1H0zM0 7h1v1H0zM10 3h1v1h-1zM10 5h1v1h-1zM10 7h1v1h-1z
+      M3 3h1v1H3zM5 3h1v1H5zM4 4h1v1H4zM7 4h1v1H7zM7 6h1v1H7zM3 7h1v1H3zM6 7h1v1H6z
+      M0 10h2v1H0zM3 10h1v1H3zM5 10h1v1H5zM7 10h1v1H7zM9 10h2v1H9z" />
+  </svg>;
+}
+
+function SectionRail({ sections }: { sections: readonly string[] }) {
+  if (!sections.length) return <div class="section-rail" aria-hidden="true" />;
+  return <nav aria-label="Page sections" data-section-nav class="section-rail">
+    <div class="rail-track font-mono text-xs">
+      {sections.map((id, index) => <div class="rail-zone" key={id}>
+        <Badge asChild variant="outline" class="h-7 w-7 p-0">
+          <a href={"#" + id} aria-label={id.replaceAll("-", " ")} aria-current={index === 0 ? "location" : undefined}>
+            {String(index + 1).padStart(2, "0")}
+          </a>
+        </Badge>
+      </div>)}
+    </div>
+  </nav>;
+}
+
+export function Layout({ active, children, label, themeSwitch, sections = [], builderHref = "/playground#builder" }: {
   active: string;
   children: ComponentChildren;
   label: string;
-  themeSwitch?: ComponentChildren;
+  themeSwitch: ComponentChildren;
+  sections?: readonly string[];
+  builderHref?: string;
 }) {
-  return <div class="flex min-h-screen flex-col">
-    <header class="border-b">
-      <div class="shell flex flex-wrap items-center gap-x-5 gap-y-3 py-4">
-        <a href="/" class="font-mono text-xl font-bold tracking-tight">nanofetch<span class="text-amber-600">_</span></a>
-        <div class="order-last w-full md:order-none md:w-auto"><Navigation active={active} /></div>
-        <div class="ml-auto flex items-center gap-2">
-          <Badge variant="secondary" class="hidden lg:inline-flex">Preview · {label}</Badge>
+  return <div data-style="nanofetch" class="flex min-h-screen w-full flex-col overflow-x-clip">
+    <svg aria-hidden="true" class="absolute size-0">
+      <defs>
+        {dotPatterns.map(([id, pitch, dot, opacity]) =>
+          <pattern key={id} id={id} patternUnits="userSpaceOnUse" width={pitch} height={pitch}>
+            <rect width={dot} height={dot} fill="currentColor" opacity={opacity} />
+          </pattern>)}
+      </defs>
+    </svg>
+    <header class="site-header sticky top-0 z-30 w-full border-b bg-background font-mono">
+      <div class="nav-frame frame-inset flex flex-wrap items-center justify-between gap-x-4 gap-y-2 py-3 lg:py-6">
+        <a href="/" aria-label="NanoFetch home" class="inline-flex items-center gap-3 text-xl font-semibold tracking-tight sm:text-2xl">
+          <Mark class="size-[33px] sm:size-[44px]" />nanofetch_
+        </a>
+        <div class="order-last w-full lg:order-none lg:w-auto"><Navigation active={active} /></div>
+        <div class="contents min-[440px]:flex min-[440px]:items-center min-[440px]:gap-3">
+          <Badge variant="secondary" class="hidden px-3 py-1 md:inline-flex lg:hidden xl:inline-flex">
+            V1 preview · {label === "Mock local" ? "Sample data" : label}
+          </Badge>
           {themeSwitch}
-          <Button size="sm" asChild><a href="/feeds">Try a feed</a></Button>
+          <Button asChild class="max-[440px]:w-full">
+            <a href={active === "Playground" ? "#builder" : builderHref}>Integrate Oracle</a>
+          </Button>
         </div>
       </div>
     </header>
-    <main class="shell flex-1">{children}</main>
-    <footer class="border-t"><div class="shell flex flex-wrap justify-between gap-5 py-7">
-      <span class="muted">nanofetch.dev · Preview · {label} gateway</span><Navigation active={active} />
-    </div></footer>
+    <div class="page-frame relative flex flex-1 border-x">
+      <div aria-hidden="true" class="ruled pointer-events-none absolute inset-x-0 -top-px border-transparent" />
+      <SectionRail sections={sections} />
+      <div class="page-content flex min-w-0 flex-1 flex-col">
+        <main class={active === "Home" ? "flex-1" : "frame-inset flex-1"}>{children}</main>
+        <footer class="frame-inset flex flex-wrap items-center justify-between gap-x-6 gap-y-2 border-t bg-muted py-6 font-mono">
+          <span class="inline-flex items-center gap-2 text-xs text-muted-foreground">
+            <Mark class="size-[22px]" />nanofetch.dev · Preview · {label} gateway
+          </span>
+          <Navigation active={active} footer />
+        </footer>
+      </div>
+    </div>
   </div>;
 }
 
 export function ThemeSwitch() {
-  return <Button type="button" size="icon-sm" variant="ghost" aria-label="Switch light or dark theme"
+  return <Button type="button" variant="ghost" size="icon" class="size-10" aria-label="Switch light or dark theme"
     onClick={() => { theme.value = document.documentElement.classList.contains("dark") ? "light" : "dark"; }}>
-    <Sun class="hidden dark:block" /><Moon class="dark:hidden" />
+    <Sun aria-hidden="true" class="hidden dark:block" /><Moon aria-hidden="true" class="dark:hidden" />
   </Button>;
 }
 
-export function CopyHash({ hash }: { hash: string }) {
-  return <CopyButton value={hash} label="Copy" variant="outline" />;
-}
-
-export function FeedSearch() {
-  return <form action="/feeds" class="space-y-4" onSubmit={event => {
-    const input = new FormData(event.currentTarget).get("q");
-    if (typeof input === "string" && input.trim().startsWith("https://")) {
-      event.preventDefault();
-      location.assign("/playground?url=" + encodeURIComponent(input.trim()));
-    }
-  }}>
-    <div class="relative">
-      <Input type="search" name="q" aria-label="Search feeds or enter a public HTTPS URL"
-        placeholder="Search feeds or paste a public HTTPS URL" class="h-12 bg-card pr-12" />
-      <Button type="submit" variant="ghost" size="icon" class="absolute top-1.5 right-2" aria-label="Search"><Search /></Button>
-    </div>
-    <div class="actions">
-      <Button asChild><a href="/feeds">Try a feed</a></Button>
-      <Button asChild variant="outline"><a href="/playground">Use my API</a></Button>
-    </div>
-  </form>;
-}
-
-export function Panel({ title, children }: { title: string; children: ComponentChildren }) {
-  return <Card class="min-w-0 gap-4">
+export function Panel({ title, children, id }: { title: string; children: ComponentChildren; id?: string }) {
+  return <Card id={id} class="min-w-0 gap-4">
     <CardHeader><CardTitle as="h2" class="text-lg">{title}</CardTitle></CardHeader>
     <CardContent class="space-y-4">{children}</CardContent>
   </Card>;
@@ -83,7 +125,9 @@ export function Panel({ title, children }: { title: string; children: ComponentC
 
 export function DataTable({ headings, children }: { headings: string[]; children: ComponentChildren }) {
   return <Table>
-    <TableHeader><TableRow>{headings.map(name => <TableHead key={name} scope="col">{name}</TableHead>)}</TableRow></TableHeader>
+    <TableHeader><TableRow>{headings.map(name =>
+      <TableHead key={name} scope="col" aria-label={name ? undefined : "Actions"}>{name}</TableHead>
+    )}</TableRow></TableHeader>
     <TableBody>{children}</TableBody>
   </Table>;
 }

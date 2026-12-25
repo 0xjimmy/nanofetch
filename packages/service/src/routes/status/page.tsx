@@ -14,14 +14,14 @@ async function loadHealth(api: ReturnType<typeof browserClient>): Promise<Snapsh
 export default function Status(initial: Snapshot) {
   const { data: { health, count, latency }, failed } = usePublicData(initial, loadHealth);
   const { bindings } = health;
-  return <section class="section">
+  return <section class="section" id="status">
     <p class="eyebrow">Status // Gateway</p>
     <div class="actions"><h1>Service status</h1>
       <Badge variant="secondary">{failed ? "Unavailable" : health.ready && health.ok ? "Ready" : "Not ready"}</Badge>
     </div>
     <p class="muted">Deployment ID · <code>{health.deployment}</code> · {count} tracked feeds · {failed ? "Last known values" : latency === undefined ? "Checking latency…" : latency + " ms round trip"}</p>
     <div class="split">
-      <Panel title="Cloudflare services">
+      <Panel id="services" title="Cloudflare services">
         <DataTable headings={["Service", "Binding", "State"]}>
           {[
             ["D1", "SERVICE_DB", bindings.d1], ["R2", "EVIDENCE_BUCKET", bindings.r2],
@@ -31,7 +31,7 @@ export default function Status(initial: Snapshot) {
           </TableRow>)}
         </DataTable>
       </Panel>
-      <Panel title="Collector">
+      <Panel id="collector" title="Collector">
         <Badge variant="outline">{health.collector}</Badge>
         <p>AWS: {health.awsConnected ? "connected" : "disconnected"}</p>
         <p>TEE: {health.teeConnected ? "connected" : "disconnected"}</p>

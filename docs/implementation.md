@@ -167,14 +167,26 @@ Keep proof generation in the separate prover pool.
 
 The [Hono app](../packages/service/src/app.tsx) renders Preact pages.
 The [client](../packages/service/src/client.ts) hydrates only the islands on the current page.
+All pages preload the two local fonts and use native browser navigation.
+The browser can prefetch public links on hover and prerender them on press.
+The [Preact hover fallback](https://github.com/0xjimmy/preact/blob/3c888ea2328bb995e10578ba35da4b3161b11f07/packages/starter/lib/preact/client/links.ts) uses the same link selector.
+Public dynamic pages allow five seconds of browser reuse. Keep searches, custom URLs and authenticated requests out of the cache.
+Start polling only after the browser activates a prerendered page.
 
-- Prerender `/` and `/docs`. Send no browser JavaScript on `/docs`.
-- Show policy hashes, schemas, and public values on `/feeds`. Show history and the policy on `/feeds/:policyHash`.
+- Prerender `/`, `/docs` and each [docs chapter](../packages/service/src/routes/docs/page.tsx). On docs pages, hydrate only the theme switch.
+  Keep the header in place during native page transitions. Between docs chapters, move the article and the dither rail together. Keep the chapter list and page outline in place.
+  Align each numbered tag with its section and keep it visible until the next tag takes its place.
+  Use the same section IDs for the rail and page outline. Respect the browser's reduced motion setting.
+- Show policy hashes, schemas, and public values on `/feeds`. On `/feeds/:policyHash`, change the chart and time range in place.
+  Switch between the feed list and feed details without animation.
+  Show ten public observations per page. Reuse the original time range and limit with each history cursor.
+  Show the configured call and public result when a row opens. Only request a mock receipt when the user selects that action in the local simulator.
 - On `/playground`, show observation times separately from payload timestamps.
   Bundle the [verifier worker](../packages/service/src/routes/playground/verifier.worker.ts) as one browser module.
 - Show binding and collector status on `/status`. Exclude private results and fleet credentials.
 
 Run `pnpm build` to compile Tailwind CSS and run [the Bun build](../packages/service/tooling/build.ts).
+Run `bun packages/service/tooling/dither.ts` after changing the rail or spacer pattern to regenerate both pixel masks.
 The [SST stack](../sst.config.ts) serves `packages/service/dist/public` with `notFoundHandling: "none"` and `runWorkerFirst: ["/api/*"]`.
 The Worker sends dynamic pages and unknown paths to `dist/server/index.js`.
 

@@ -1,27 +1,143 @@
 @import "tailwindcss";
 @import "./globals.css";
+@import "./components.css";
+@import "./landing.css";
+@import "./navigation.css";
 
-:root:not(.dark) {
-  --background: #faf9f5;
-  --foreground: #1b1b18;
-  --border: #deddd5;
-  --muted: #f1f0ea;
-  --muted-foreground: #65645f;
-  --radius: .45rem;
+@font-face {
+  font-family: "Inter Tight";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("/fonts/inter-tight-latin.woff2") format("woff2");
 }
-:root.dark { --background: #171715; --card: #20201e; --border: #393934; --muted: #292925; }
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 100 800;
+  font-display: swap;
+  src: url("/fonts/jetbrains-mono-latin.woff2") format("woff2");
+}
+
+@theme inline {
+  --font-sans: "Inter Tight", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+  --color-signal: #e59a38;
+  --color-verified: #16a34a;
+  --radius-xs: 2px;
+  --radius-sm: 4px;
+  --radius-md: 4px;
+  --radius-lg: 4px;
+  --radius-xl: 4px;
+  --text-display: 4rem;
+  --text-display--line-height: 4.25rem;
+  --text-display--letter-spacing: -.03em;
+  --text-display-mobile: 2rem;
+  --text-display-mobile--line-height: 2.25rem;
+  --text-headline: 3rem;
+  --text-headline--line-height: 3.25rem;
+  --text-headline-mobile: 1.75rem;
+  --text-headline-mobile--line-height: 2rem;
+  --text-title: 1.125rem;
+  --text-title--line-height: 1.5rem;
+  --text-title--letter-spacing: -.02em;
+  --text-body: .9375rem;
+  --text-body--line-height: 1.375rem;
+  --text-body--letter-spacing: -.01em;
+  --text-label: .8125rem;
+  --text-label--line-height: 1.125rem;
+}
+
+:root {
+  --background: #f6f5f0;
+  --foreground: #111214;
+  --muted: #efece5;
+  --muted-foreground: #5a5852;
+  --border: #d8d6ce;
+  --radius: 2px;
+}
+:root.dark {
+  --background: #090a0c;
+  --foreground: #ededed;
+  --muted: #111318;
+  --muted-foreground: #8a8a8e;
+  --border: #1e2025;
+}
+
+/* Resolve the registry tokens against the active NanoFetch palette. */
+:root, :root.dark {
+  --card: var(--background);
+  --card-foreground: var(--foreground);
+  --popover: var(--background);
+  --popover-foreground: var(--foreground);
+  --primary: var(--foreground);
+  --primary-foreground: var(--background);
+  --secondary: var(--muted);
+  --secondary-foreground: var(--foreground);
+  --accent: var(--muted);
+  --accent-foreground: var(--foreground);
+  --input: var(--border);
+  --ring: var(--foreground);
+  --chart-1: var(--foreground);
+  --chart-2: var(--muted-foreground);
+  --chart-3: var(--muted-foreground);
+  --plot-fill: .14;
+  --plot-stroke: 1.6;
+}
 
 @layer base {
-  h1, h2 { @apply font-semibold tracking-tight text-balance; }
-  h1 { @apply text-4xl sm:text-5xl; }
-  h2 { @apply text-2xl sm:text-3xl; }
+  body { @apply bg-background font-sans text-body text-foreground; }
+  h1, h2, h3 { @apply text-balance font-semibold; }
+  h1 { @apply text-headline-mobile tracking-[-.03em] md:text-headline; }
+  h2 { @apply text-2xl leading-[1.875rem] tracking-[-.02em]; }
+  h3 { @apply text-title; }
   button:enabled, summary { cursor: pointer; }
   a:focus-visible { @apply outline-2 outline-offset-4; }
+  pre, code, .font-mono { letter-spacing: normal; }
 }
 @layer components {
-  .shell { @apply mx-auto w-full max-w-6xl px-5 sm:px-9; }
+  .page-title { @apply text-display-mobile font-bold tracking-[-.03em] md:text-display; }
+  .section-title { @apply text-headline-mobile font-semibold tracking-[-.03em] md:text-headline; }
+  .nav-frame, .page-frame { @apply mx-auto w-full; }
+  .nav-frame { max-width: 1536px; }
+  .page-frame { max-width: 1280px; }
+  .frame-inset { @apply px-5 sm:px-8 lg:px-16; }
+  .ruled { @apply relative border-b; }
+  .ruled::before, .ruled::after {
+    content: "";
+    position: absolute;
+    z-index: 1;
+    bottom: -5px;
+    width: 9px;
+    height: 9px;
+    background: linear-gradient(currentColor 0 0) center/100% 1px no-repeat,
+                linear-gradient(currentColor 0 0) center/1px 100% no-repeat;
+    color: var(--muted-foreground);
+    pointer-events: none;
+  }
+  .ruled::before { left: -5px; }
+  .ruled::after { right: -5px; }
+  /* Keep the masks at their native pixel size and crop them to the frame. */
+  .section-rail::before, .horizon-texture, .dither-rule::before {
+    @apply pointer-events-none absolute inset-0 -z-10 bg-foreground;
+    image-rendering: pixelated;
+  }
+  .section-rail {
+    @apply relative isolate hidden w-14 shrink-0 border-r bg-muted md:block;
+  }
+  .section-rail::before {
+    content: "";
+    mask: url("./rail.png") left top repeat-y;
+    opacity: .14;
+  }
+  .dark .section-rail::before { opacity: .12; }
+  .section-rail a:is(:hover, :focus-visible) { @apply border-foreground text-foreground; }
+  #collections [data-slot="sparkline"] polygon {
+    fill: url(#feed-trend-fill);
+    fill-opacity: 1;
+  }
   .section { @apply space-y-6 border-b py-10 last:border-0 sm:py-14; }
-  .eyebrow { @apply font-mono text-xs font-medium tracking-wider text-muted-foreground uppercase; }
+  .eyebrow { @apply font-mono text-xs font-medium tracking-[.04em] text-muted-foreground uppercase; }
   .actions { @apply flex flex-wrap items-center gap-3; }
   .split { @apply grid items-start gap-6 lg:grid-cols-2; }
   .link { @apply font-medium underline decoration-border underline-offset-4 hover:decoration-current; }

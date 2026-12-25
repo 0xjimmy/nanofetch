@@ -1,0 +1,132 @@
+:root {
+  --header-height: 93px;
+  --edge: clamp(32px, 5svh, 48px);
+  --pin: calc(var(--header-height) + var(--edge));
+  scroll-padding-block-start: var(--pin);
+  scrollbar-gutter: stable;
+}
+@media (width < 64rem) { :root { --header-height: 117px; } }
+@media (width < 440px) { :root { --header-height: 161px; } }
+
+/* Each zone ends at the next heading. The browser handles the handoff in both directions. */
+.rail-track {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding-block: 12px;
+}
+@media (scripting: enabled) {
+  .section-rail:not([data-aligned]) .rail-track { visibility: hidden; }
+}
+.section-rail[data-aligned] .rail-track { position: absolute; inset: 0; }
+.section-rail[data-aligned] .rail-zone { position: absolute; }
+.rail-zone a {
+  position: sticky;
+  top: calc(var(--pin) + var(--stack, 0px));
+  color: var(--muted-foreground);
+}
+.section-rail a[aria-current] {
+  background: var(--foreground);
+  border-color: var(--foreground);
+  color: var(--background);
+  font-weight: 700;
+}
+
+/* Keep both fades in the content column and leave controls clickable underneath. */
+.page-content::before, .page-content::after {
+  content: "";
+  position: sticky;
+  z-index: 10;
+  pointer-events: none;
+  flex: 0 0 var(--edge);
+  opacity: 0;
+}
+.page-content::before {
+  top: var(--header-height);
+  margin-bottom: calc(-1 * var(--edge));
+  background: linear-gradient(to bottom, var(--background), transparent);
+}
+.page-content::after {
+  bottom: 0;
+  margin-top: calc(-1 * var(--edge));
+  background: linear-gradient(to top, var(--background), transparent);
+}
+:root[data-above] .page-content::before, :root[data-below] .page-content::after { opacity: 1; }
+
+.docs-index {
+  position: sticky;
+  top: calc(var(--header-height) + 2rem);
+  max-height: calc(100svh - var(--header-height) - 4rem);
+  overflow: auto;
+}
+.docs-index a[aria-current] { font-weight: 700; color: var(--foreground); }
+.docs-index a[aria-current] span { color: inherit; }
+@media (width < 64rem) {
+  .docs-index { position: static; max-height: none; }
+}
+@media (width >= 64rem) {
+  .page-content:has(.docs-article)::before, .page-content:has(.docs-article)::after { margin-inline: 25%; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html { scroll-behavior: smooth; }
+  .section-rail a { transition: color 160ms, background-color 160ms, border-color 160ms; }
+  .page-content::before, .page-content::after { transition: opacity 150ms; }
+  @view-transition { navigation: auto; }
+
+  .site-header { view-transition-name: site-header; }
+  /* Separate snapshots keep the old scroll offset when the next page starts at the top. */
+  .section-rail { view-transition-name: previous-rail; }
+  :root[data-slide] .section-rail { view-transition-name: section-rail; }
+  :root[data-chapter] .docs-article { view-transition-name: previous-article; }
+  :root[data-chapter][data-slide] .docs-article { view-transition-name: docs-article; }
+  ::view-transition { background-color: var(--background); }
+  ::view-transition-group(site-header) { z-index: 3; animation: none; }
+  ::view-transition-old(site-header), :root[data-chapter]::view-transition-old(root) { display: none; }
+  ::view-transition-new(site-header), :root[data-chapter]::view-transition-new(root) {
+    animation: none;
+    mix-blend-mode: normal;
+  }
+  :root[data-slide]::view-transition-group(*) { animation: none; }
+  ::view-transition-group(previous-article), ::view-transition-group(docs-article) { z-index: 1; }
+  ::view-transition-group(previous-rail), ::view-transition-group(section-rail) { z-index: 2; }
+
+  /* A quick pass through the viewport, followed by a short deceleration. */
+  :root[data-slide="forward"], :root[data-enter="forward"] { --direction: 1; }
+  :root[data-slide="backward"], :root[data-enter="backward"] { --direction: -1; }
+  :root {
+    --travel: calc(var(--direction) * clamp(180px, 35svh, 420px));
+    --depart: 120ms cubic-bezier(.34,0,.66,.6) both;
+    --arrive: 220ms cubic-bezier(.12,.72,.22,1) 80ms both;
+  }
+  :root[data-slide]:not([data-chapter])::view-transition-old(root),
+  ::view-transition-old(previous-article), ::view-transition-old(previous-rail) {
+    animation: leave-page var(--depart);
+    mix-blend-mode: normal;
+  }
+  :root[data-slide]:not([data-chapter])::view-transition-new(root),
+  ::view-transition-new(docs-article), ::view-transition-new(section-rail),
+  :root[data-enter]:not([data-chapter]) .page-content,
+  :root[data-enter][data-chapter] .docs-article,
+  :root[data-enter] .section-rail {
+    animation: enter-page var(--arrive);
+    mix-blend-mode: normal;
+  }
+
+  /* Keep the motion blur on the narrow dither strip, away from text and charts. */
+  ::view-transition-old(previous-rail) { animation-name: leave-page, soften-rail; }
+  ::view-transition-new(section-rail) { animation-name: enter-page, sharpen-rail; }
+}
+
+@keyframes enter-page {
+  from { transform: translateY(var(--travel)); opacity: 0; }
+  50% { opacity: 1; }
+  to { transform: none; opacity: 1; }
+}
+@keyframes leave-page {
+  70% { opacity: .15; }
+  to { transform: translateY(calc(-1 * var(--travel))); opacity: 0; }
+}
+@keyframes soften-rail { to { filter: blur(2px); } }
+@keyframes sharpen-rail { from { filter: blur(2px); } }
