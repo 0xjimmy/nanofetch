@@ -7,15 +7,16 @@ function read(path: string) {
   return readFileSync(path, "utf8").trim();
 }
 
-function exact(label: string, value: string) {
+function exact(label: string, value: unknown) {
   assert.ok(typeof value === "string" && valid(value) === value, `${label}: expected an exact version, got ${value}`);
 }
 
-export function checkDependencies(label: string, dependencies: Record<string, string>, workspace: Map<string, string | undefined>) {
+export function checkDependencies(label: string, dependencies: Record<string, unknown>, workspace: Map<string, string | undefined>) {
   for (const [name, version] of Object.entries(dependencies)) {
-    if (version.startsWith("workspace:")) {
+    if (typeof version === "string" && version.startsWith("workspace:")) {
       assert.ok(workspace.has(name), `${label}: unknown workspace package ${name}`);
-      assert.ok(version === "workspace:*" || (workspace.get(name) && version === `workspace:${workspace.get(name)}`),
+      const pinned = workspace.get(name);
+      assert.ok(version === "workspace:*" || (pinned && version === `workspace:${pinned}`),
         `${label}: invalid workspace version for ${name}: ${version}`);
     } else {
       assert.ok(!workspace.has(name), `${label}: use workspace:* for ${name}`);
@@ -35,14 +36,14 @@ function checkPins() {
       checkDependencies(`${paths[index]} ${field}`, pkg[field] ?? {}, workspace);
     }
   }
-  checkDependencies("overrides", overrides, workspace);
+  checkDependencies("overrides", overrides ?? {}, workspace);
   const manager = manifests[0].packageManager;
   assert.match(manager, /^pnpm@/);
   exact("pnpm", manager.slice(5));
   const node = read(".node-version");
   exact("Node.js", node);
   assert.match(node, /^24\./);
-  const bun = JSON.parse(read("packages/service/package.json")).devDependencies["@types/bun"];
+  const bun = manifests[paths.indexOf("packages/service")]?.devDependencies?.["@types/bun"];
   exact("Bun", bun);
   for (const file of readdirSync(".github/workflows").filter(name => /\.ya?ml$/.test(name))) {
     const workflow = parse(read(`.github/workflows/${file}`));
@@ -50,14 +51,15 @@ function checkPins() {
       for (const step of workflow.jobs[job].steps ?? []) {
         const action = step.uses?.split("@")[0];
         if (action === "actions/setup-node") {
-          assert.equal(step.with["node-version-file"], ".node-version", file);
-          assert.equal(step.with["node-version"], undefined, file);
+          assert.equal(step.with?.["node-version-file"], ".node-version", file);
+          assert.equal(step.with?.["node-version"], undefined, file);
         }
         if (action === "pnpm/action-setup") assert.equal(step.with?.version, undefined, file);
-        if (action === "oven-sh/setup-bun") assert.equal(step.with["bun-version"], bun, file);
+        if (action === "oven-sh/setup-bun") assert.equal(step.with?.["bun-version"], bun, file);
         if (action === "actions/setup-go") {
-          assert.equal(step.with["go-version"], undefined, file);
-          const mod = step.with["go-version-file"];
+          assert.equal(step.with?.["go-version"], undefined, file);
+          const mod = step.with?.["go-version-file"];
+          assert.ok(typeof mod === "string", `${file}: missing go-version-file`);
           assert.match(read(mod), /^go \d+\.\d+\.\d+$/m, mod);
         }
       }

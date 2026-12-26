@@ -13,6 +13,8 @@ test("allow exact pins and explicit workspace links", () => {
 
 test("reject a dependency range", () => {
   assert.throws(() => checkDependencies("fixture", { hono: "^5.0.4" }, workspace), /hono: expected an exact version/);
+  assert.throws(() => checkDependencies("fixture", { "@nanofetch/sdk": "workspace:^" }, workspace), /invalid workspace version/);
+  assert.throws(() => checkDependencies("fixture", { foo: 1 }, workspace), /foo: expected an exact version/);
 });
 
 test("reject a stale workspace reference", () => {
@@ -26,6 +28,7 @@ const deploy = parse(readFileSync(".github/workflows/deploy.yml", "utf8"));
 test("check v1 pushes and PRs, reserve deployment artifacts for main pushes", () => {
   assert.deepEqual(ci.on.push.branches, ["main", "v1"]);
   assert.equal(ci.on.pull_request, null);
+  assert.match(ci.jobs.proof.if, /github\.event_name == 'workflow_dispatch'/);
   let uploads = 0;
   for (const step of ci.jobs.verify.steps) {
     if (step.uses?.startsWith("actions/upload-artifact@")) {
