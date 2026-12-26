@@ -13,6 +13,7 @@ The local service simulates payments and receipts. It cannot verify Nitro regist
 
 | Route | Access | Response |
 | --- | --- | --- |
+| `GET /api/access` | Free | [Enabled methods, quotas and prices](#public-access-terms) |
 | `POST /api/observe` | Paid per result | One signed observation |
 | `GET /api/history` | Paid per page | Signed observations in a time range |
 | `GET /api/sessions/{keyHash}` | Free | One public key, registration proof and session fields |
@@ -133,6 +134,58 @@ GET /api/history?policyHash=<hash>&from=<ms>&to=<ms>&limit=100&cursor=<opaque>
   Paid history charges once per successful page, including an empty page.
 - Read stored records only. Reuse the session lookup for all matching receipts.
   A [verified historical result](#sdk-verification-by-route) can outlive its session. It makes no claim about current freshness.
+
+## Public access terms
+
+Call `GET /api/access` without credentials or query parameters. The Worker returns JSON with
+`Cache-Control: no-store`. It returns `503` if the terms are missing or invalid.
+The following example enables API keys and x402. An absent method is disabled.
+
+```json
+{
+  "version": 1,
+  "methods": {
+    "api": { "units": 100, "windowSeconds": 3600 },
+    "x402": {
+      "observation": {
+        "asset": "USDC", "network": "eip155:84532", "amount": "10000",
+        "recipient": "0x1111111111111111111111111111111111111111", "expiresInSeconds": 120
+      },
+      "historyPage": {
+        "asset": "USDC", "network": "eip155:84532", "amount": "25000",
+        "recipient": "0x1111111111111111111111111111111111111111", "expiresInSeconds": 120
+      }
+    }
+  }
+}
+```
+
+- `api` gives the quota per key per window. Each successful observation or history page costs one unit.
+  The response excludes key IDs, credentials and remaining balances.
+- Each enabled payment method (`x402` or `mpp`) sets both prices independently.
+  Use USDC on Base (`eip155:8453`) or Base Sepolia (`eip155:84532`).
+  Encode the amount in millionths of a USDC as a positive uint256 decimal string without leading zeros.
+- `expiresInSeconds` limits the challenge lifetime from issuance. Use the actual expiry in the authorization.
+  If the response omits the public recipient, obtain it from the challenge. Check the recipient before signing.
+
+In Builder or the SDK, call `parseAccess(await response.json())` from `@nanofetch/sdk` after checking the HTTP status.
+Save `authorizationTerms(access, "x402", "observation")` with the purchase.
+Compare it with the same selection in fresh terms before authorization. A disabled method throws.
+Get new authorization if the method, product, selected quota or any selected price field changes.
+A history price change alone leaves observation terms unchanged. Bind the origin, normalized request,
+actual recipient and expiry separately. Never reuse an expired authorization.
+
+### Operator configuration
+
+Use the [V1 example](examples/config.v1.json) with [parseV1Config](../scripts/nf/v1-config.ts).
+The beta loader still reads `schemaVersion`. V1 uses `version` and requires at least one method.
+Set the Worker JSON binding `NANOFETCH_ACCESS` to the result of `publicAccess(config)`.
+Keep the full configuration and all credentials out of that binding. This route only reports terms.
+
+Use SHA-256 digests for the collector image and verifier manifest. The example uses placeholder digests.
+Check artifact bytes before deployment. List the hashes of reviewed public policies in `gateway.approvedSources`.
+Each hash fixes the request and outputs. List each tracked hash once. Omit `intervalSeconds` for on-demand collection.
+Gateway limits can lower the [policy ceilings](policy.md#execution-limits).
 
 ## Access and payment
 

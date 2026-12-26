@@ -1,5 +1,5 @@
 import { preview } from "./preview";
-import { hashPolicy, type ErrorResponse, type PublicFeedValue } from "@nanofetch/sdk";
+import { parseAccess, hashPolicy, type ErrorResponse, type PublicFeedValue } from "@nanofetch/sdk";
 import type { GatewayStore, PageRequest } from "../../cloudflare/store.ts";
 import { hash, integer, InvalidRequest, PayloadTooLarge, readObservation } from "./validation.ts";
 
@@ -121,8 +121,25 @@ async function route(request: Request, { pathname, searchParams }: URL, store: G
   return Response.json(item, { headers });
 }
 
-export async function handleApiRequest(request: Request, store: GatewayStore | Promise<GatewayStore> | undefined): Promise<Response> {
+function accessResponse(request: Request, url: URL, access: unknown) {
+  if (request.method !== "GET") {
+    const response = error(405, "METHOD_NOT_ALLOWED", "Use GET.");
+    response.headers.set("Allow", "GET");
+    return response;
+  }
+  if (url.search) return error(400, "INVALID_REQUEST", "Access takes no parameters.");
+  try {
+    return Response.json(parseAccess(access), { headers: { "Cache-Control": "no-store" } });
+  } catch {
+    return error(503, "UNAVAILABLE", "Access terms are unavailable.");
+  }
+}
+
+export async function handleApiRequest(
+  request: Request, store: GatewayStore | Promise<GatewayStore> | undefined, access?: unknown,
+): Promise<Response> {
   const url = new URL(request.url);
+  if (url.pathname === "/api/access") return accessResponse(request, url, access);
   if (url.pathname === "/api/preview") {
     const caches = globalThis.caches as (CacheStorage & { default?: Cache }) | undefined;
     return preview(request, caches?.default);

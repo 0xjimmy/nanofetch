@@ -503,3 +503,5 @@ export function loadConfig(explicitPath?: string): { path: string; config: NanoF
 export function isValidStageName(stage: string): boolean {
   return /^[a-z][a-z0-9-]{0,31}$/.test(stage);
 }
+
+export { parseV1Config, publicAccess, type V1Config } from "./v1-config.ts";
