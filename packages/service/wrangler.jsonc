@@ -28,8 +28,6 @@
     "NANOFETCH_MODE": "mock-local",
     "NANOFETCH_DEPLOYMENT": "nitro-local-mock",
     "NANOFETCH_AWS_CONNECTED": "false",
-    "NANOFETCH_TEE_CONNECTED": "false",
-    "PRICE_OBSERVATION_USD": "0.002",
-    "PRICE_HISTORY_PAGE_USD": "0.005"
+    "NANOFETCH_TEE_CONNECTED": "false"
   }
 }

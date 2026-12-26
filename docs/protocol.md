@@ -13,7 +13,7 @@ The byte layouts below define the review vectors. Freeze the backend proof encod
 Use unsigned big-endian integers, checked arithmetic and raw bytes. `u64` occupies eight bytes.
 Times ending in `Ms` use Unix milliseconds in `1..2^53-1`. Durations use the stated unit.
 `||` joins bytes without padding. `K` means Keccak-256. Each digest has 32 bytes.
-Use ASCII tags without a terminator. Use [canonical JSON](policy.md#policyv1) for the policy.
+Use ASCII tags without a terminator. Use [canonical JSON](policy.md#policy) for the policy.
 
 ```text
 H(tag, fields...) = SHA256(ASCII("nanofetch:" + tag + ":v1") || concat(fields))
@@ -94,7 +94,7 @@ The private witness contains the evidence and bound fields. It excludes the sign
 The proof certifies a key hash. A verifier that uses a public key must check its encoding and hash.
 The measured program enforces key generation and custody. The circuit has no policy, schema, buyer, chain or observation input.
 
-The v1 prover uses gnark Groth16 over BLS12-381. It checks the complete certificate path in each session proof.
+The prover uses gnark Groth16 over BLS12-381. It checks the complete certificate path in each session proof.
 An empty cache must suffice to verify the session with the pinned manifest.
 The verifier checks the declared proof length, point encodings, public limbs and every required commitment and proof of knowledge.
 The manifest fixes the transcript and codec. Reject any mismatch. See the [interoperability tests](research/backends.md#a-why-start-with-gnark).
@@ -172,7 +172,7 @@ Abort on any failure. Never expose a method that signs a caller-supplied digest 
 Use the BLS basic scheme, G1 signatures and G2 public keys. Hash the raw 32-byte message to G1.
 Use [RFC 9380](https://www.rfc-editor.org/rfc/rfc9380.html#section-8.8.1) with the exact BLS domain
 `BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_NUL_`. Verify each observation with one signature and one registered session key.
-V1 does not support aggregate signatures or aggregate public keys.
+The protocol does not support aggregate signatures or aggregate public keys.
 
 | Field | Bytes | Encoding |
 | --- | ---: | --- |
@@ -255,7 +255,7 @@ The gateway always verifies the proof before it stores the session.
 
 ## On-chain use
 
-V1 requires a registry and a receipt verifier on both the EVM and Solana.
+NanoFetch requires a registry and a receipt verifier on both the EVM and Solana.
 Use one registry per deployment on each chain. Both chains verify the same session proof, receipt and ABI payload.
 Preserve those bytes across all transport methods. Each application must meet its chain's transaction and execution limits.
 
@@ -309,7 +309,7 @@ Use the same verifier for all three sources.
   The application manages account creation, uploads and cleanup. Keep payload storage separate from the session registry.
 - **On-chain values.** Reconstruct the exact [canonical ABI bytes](policy.md#output-and-time) from values available to the program.
 
-Enforce the [payload limit](policy.md#policyv1) on the slice. Decode and hash the same bytes.
+Enforce the [payload limit](policy.md#policy) on the slice. Decode and hash the same bytes.
 Use only the values returned by verification. Never accept a caller-supplied payload hash in place of the bytes.
 Changing the transport requires no new receipt, signature or session proof.
 

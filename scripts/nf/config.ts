@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { parseAccess, type AccessMethods, type PublicAccess } from "@nanofetch/sdk";
 import { findRepoRoot } from "./exec.ts";
 
 export type DeploymentTier = "sandbox" | "prover-only" | "hosted";
@@ -18,6 +19,12 @@ export interface CustomPaymentAssetConfig {
 export interface NanoFetchConfig {
   $schema?: string;
   schemaVersion: 1;
+  deployment?: {
+    name: string;
+    collector: { provider: "nitro"; image: string; sessionTtlSeconds: number };
+    verifier: { manifest: string };
+  };
+  tracked: { policyHash: string; intervalSeconds?: number }[];
   variant: {
     id: string;
     name: string;
@@ -74,11 +81,13 @@ export interface NanoFetchConfig {
       enabled: boolean;
       quotaLimit: number;
     };
-    auth: {
-      apiKey: { enabled: boolean };
-      x402: { enabled: boolean; priceUsd: string };
-      mpp: { enabled: boolean; priceUsd: string };
-    };
+    policyCacheTtlSeconds: number;
+    maxLiveAgeSeconds: number;
+    maxFutureSkewMs: number;
+    deadlineSeconds: number;
+    limits: Partial<Record<keyof typeof ceilings, number>>;
+    approvedSources: string[];
+    access: AccessMethods;
     payments: {
       preset: PaymentPresetId;
       custom?: CustomPaymentAssetConfig;
@@ -99,18 +108,22 @@ export interface NanoFetchConfig {
   };
 }
 
-export interface ConfigValidationResult {
-  valid: boolean;
-  errors: string[];
-  config?: NanoFetchConfig;
-}
+export type ConfigValidationResult =
+  | { valid: true; errors: []; config: NanoFetchConfig }
+  | { valid: false; errors: string[] };
 
 const HEX64_RE = /^[0-9a-f]{64}$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const VARIANT_ID_RE = /^[a-z][a-z0-9-]{1,28}$/;
 const COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 const AWS_REGION_RE = /^[a-z]{2}(-[a-z]+)+-\d+$/;
-const USD_PRICE_RE = /^\d+(?:\.\d{1,6})?$/;
+const DIGEST_RE = /^0x[0-9a-f]{64}$/;
+const ceilings = {
+  maxPolicyBytes: 65536, maxPostBytes: 65536, maxPayloadBytes: 65536,
+  maxHeaderBytes: 16384, maxBodyBytes: 1048576, timeoutMs: 30000,
+  maxRequestDurationMs: 30000, maxJsonDepth: 32, maxExpressionDepth: 32,
+  maxSteps: 16384, maxArrayBytes: 1048576,
+};
 const EVM_ADDR_RE = /^0x[0-9a-fA-F]{40}$/;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -153,7 +166,7 @@ function requireString(
     errors.push(`${path}.${key}: must have length <= ${opts.maxLength}`);
   }
   if (opts.pattern && !opts.pattern.test(val)) {
-    errors.push(`${path}.${key}: value '${val}' does not match ${opts.pattern}`);
+    errors.push(`${path}.${key}: does not match ${opts.pattern}`);
   }
   return val;
 }
@@ -175,7 +188,7 @@ function optionalString(
     errors.push(`${path}.${key}: must have length <= ${opts.maxLength}`);
   }
   if (opts.pattern && !opts.pattern.test(val)) {
-    errors.push(`${path}.${key}: value '${val}' does not match ${opts.pattern}`);
+    errors.push(`${path}.${key}: does not match ${opts.pattern}`);
   }
   return val;
 }
@@ -188,7 +201,7 @@ function requireInt(
   opts: { min?: number; max?: number } = {},
 ): number {
   const val = obj[key];
-  if (typeof val !== "number" || !Number.isInteger(val)) {
+  if (typeof val !== "number" || !Number.isSafeInteger(val)) {
     errors.push(`${path}.${key}: must be an integer`);
     return 0;
   }
@@ -210,6 +223,31 @@ function requireBool(obj: Record<string, unknown>, key: string, path: string, er
   return val;
 }
 
+function validateSchedule(sources: unknown, tracked: unknown, errors: string[]) {
+  if (!Array.isArray(sources) || !sources.every(hash => typeof hash === "string" && DIGEST_RE.test(hash))) {
+    errors.push("gateway.approvedSources: expected an array of policy hashes");
+    return;
+  }
+  const approved = new Set(sources);
+  if (approved.size !== sources.length) errors.push("gateway.approvedSources: duplicate policy hash");
+  if (!Array.isArray(tracked)) {
+    errors.push("tracked: expected an array of policies");
+    return;
+  }
+  for (const entry of tracked) {
+    if (!isRecord(entry) || !approved.delete(entry.policyHash)) {
+      errors.push("tracked: unapproved or duplicate policy");
+      continue;
+    }
+    checkAllowedKeys(entry, ["policyHash", "intervalSeconds"], "tracked", errors);
+    if (Object.hasOwn(entry, "intervalSeconds")) requireInt(entry, "intervalSeconds", "tracked", errors, { min: 1 });
+  }
+}
+
+export function publicAccess(config: NanoFetchConfig): PublicAccess {
+  return parseAccess({ version: 1, methods: config.gateway.access });
+}
+
 export function validateConfig(raw: unknown): ConfigValidationResult {
   const errors: string[] = [];
   if (!isRecord(raw)) {
@@ -218,7 +256,7 @@ export function validateConfig(raw: unknown): ConfigValidationResult {
 
   checkAllowedKeys(
     raw,
-    ["$schema", "schemaVersion", "variant", "tier", "feeds", "trust", "aws", "cloudflare", "gateway"],
+    ["$schema", "schemaVersion", "variant", "tier", "feeds", "trust", "aws", "cloudflare", "gateway", "deployment", "tracked"],
     "root",
     errors,
   );
@@ -226,8 +264,24 @@ export function validateConfig(raw: unknown): ConfigValidationResult {
   if (raw.schemaVersion !== 1) {
     errors.push("root.schemaVersion: must be 1");
   }
-  if (raw.$schema !== undefined && typeof raw.$schema !== "string") {
+  if (Object.hasOwn(raw, "$schema") && typeof raw.$schema !== "string") {
     errors.push("root.$schema: must be a string");
+  }
+
+  if (Object.hasOwn(raw, "deployment")) {
+    const d = raw.deployment;
+    if (!isRecord(d) || !isRecord(d.collector) || !isRecord(d.verifier)) {
+      errors.push("deployment: specify a name, collector and verifier");
+    } else {
+      checkAllowedKeys(d, ["name", "collector", "verifier"], "deployment", errors);
+      requireString(d, "name", "deployment", errors, { pattern: /^[a-z][a-z0-9-]{0,63}$/ });
+      checkAllowedKeys(d.collector, ["provider", "image", "sessionTtlSeconds"], "deployment.collector", errors);
+      if (d.collector.provider !== "nitro") errors.push("deployment.collector.provider: expected nitro");
+      requireString(d.collector, "image", "deployment.collector", errors, { pattern: DIGEST_RE });
+      requireInt(d.collector, "sessionTtlSeconds", "deployment.collector", errors, { min: 1, max: 86400 });
+      checkAllowedKeys(d.verifier, ["manifest"], "deployment.verifier", errors);
+      requireString(d.verifier, "manifest", "deployment.verifier", errors, { pattern: DIGEST_RE });
+    }
   }
 
   // variant
@@ -371,7 +425,8 @@ export function validateConfig(raw: unknown): ConfigValidationResult {
     const gw = raw.gateway;
     checkAllowedKeys(
       gw,
-      ["corsOrigins", "allowInlinePolicies", "demoKey", "auth", "payments", "admin", "contracts"],
+      ["corsOrigins", "allowInlinePolicies", "demoKey", "payments", "admin", "contracts", "access",
+       "policyCacheTtlSeconds", "maxLiveAgeSeconds", "maxFutureSkewMs", "deadlineSeconds", "limits", "approvedSources"],
       "gateway",
       errors,
     );
@@ -388,26 +443,28 @@ export function validateConfig(raw: unknown): ConfigValidationResult {
       requireInt(gw.demoKey, "quotaLimit", "gateway.demoKey", errors, { min: 1 });
     }
 
-    if (!isRecord(gw.auth)) {
-      errors.push("gateway.auth: must be an object");
+    for (const key of ["policyCacheTtlSeconds", "maxLiveAgeSeconds", "deadlineSeconds"]) {
+      requireInt(gw, key, "gateway", errors, { min: 1 });
+    }
+    requireInt(gw, "maxFutureSkewMs", "gateway", errors, { min: 0 });
+    if (!isRecord(gw.limits)) {
+      errors.push("gateway.limits: must be an object");
     } else {
-      checkAllowedKeys(gw.auth, ["apiKey", "x402", "mpp"], "gateway.auth", errors);
-      if (!isRecord(gw.auth.apiKey)) {
-        errors.push("gateway.auth.apiKey: must be an object");
-      } else {
-        checkAllowedKeys(gw.auth.apiKey, ["enabled"], "gateway.auth.apiKey", errors);
-        requireBool(gw.auth.apiKey, "enabled", "gateway.auth.apiKey", errors);
+      checkAllowedKeys(gw.limits, Object.keys(ceilings), "gateway.limits", errors);
+      for (const [key, max] of Object.entries(ceilings)) {
+        if (Object.hasOwn(gw.limits, key)) requireInt(gw.limits, key, "gateway.limits", errors, { min: 1, max });
       }
-      for (const proto of ["x402", "mpp"] as const) {
-        const sub = gw.auth[proto];
-        if (!isRecord(sub)) {
-          errors.push(`gateway.auth.${proto}: must be an object`);
-        } else {
-          checkAllowedKeys(sub, ["enabled", "priceUsd"], `gateway.auth.${proto}`, errors);
-          requireBool(sub, "enabled", `gateway.auth.${proto}`, errors);
-          requireString(sub, "priceUsd", `gateway.auth.${proto}`, errors, { pattern: USD_PRICE_RE });
-        }
+      const { timeoutMs, maxRequestDurationMs } = gw.limits;
+      if (typeof timeoutMs === "number" && typeof maxRequestDurationMs === "number" && timeoutMs > maxRequestDurationMs) {
+        errors.push("gateway.limits.timeoutMs exceeds maxRequestDurationMs");
       }
+    }
+
+    validateSchedule(gw.approvedSources, raw.tracked, errors);
+    try {
+      parseAccess({ version: 1, methods: gw.access });
+    } catch {
+      errors.push("gateway.access: invalid quota, method or price");
     }
 
     if (!isRecord(gw.payments)) {
@@ -480,7 +537,7 @@ export function validateConfig(raw: unknown): ConfigValidationResult {
   }
 
   return errors.length === 0
-    ? { valid: true, errors: [], config: raw as unknown as NanoFetchConfig }
+    ? { valid: true, errors: [], config: structuredClone(raw) as unknown as NanoFetchConfig }
     : { valid: false, errors };
 }
 
@@ -494,7 +551,7 @@ export function loadConfig(explicitPath?: string): { path: string; config: NanoF
   const configPath = resolveConfigPath(explicitPath);
   const parsed = JSON.parse(readFileSync(configPath, "utf8")) as unknown;
   const result = validateConfig(parsed);
-  if (!result.valid || !result.config) {
+  if (!result.valid) {
     throw new Error(`Invalid ${configPath}:\n- ${result.errors.join("\n- ")}`);
   }
   return { path: configPath, config: result.config };
@@ -503,5 +560,3 @@ export function loadConfig(explicitPath?: string): { path: string; config: NanoF
 export function isValidStageName(stage: string): boolean {
   return /^[a-z][a-z0-9-]{0,31}$/.test(stage);
 }
-
-export { parseV1Config, publicAccess, type V1Config } from "./v1-config.ts";

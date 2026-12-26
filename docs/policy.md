@@ -26,10 +26,10 @@ The [sample response](examples/observation.json) contains one record.
 
 The origin reports the trade time. The [receipt](protocol.md#receipt-encoding) records when the enclave finished encoding the response.
 
-## PolicyV1
+## Policy
 
 ```text
-PolicyV1 = {
+Policy = {
 	version: 1,
 	transport: {
 		method: "GET" | "POST", url: string,
@@ -145,7 +145,7 @@ The root `$` is the parsed JSON response. Validate the entire response, includin
 Reject duplicate keys, invalid Unicode, malformed numbers and trailing input.
 Preserve the original text of each [JSON number](https://www.rfc-editor.org/rfc/rfc8259.html#section-6), including fractions and scientific notation.
 Apply numeric range and precision checks only when the program uses a value as a number.
-The [policy document](#policyv1) and POST body retain their integer restrictions.
+The [policy document](#policy) and POST body retain their integer restrictions.
 
 The program cannot issue requests, mutate data, recurse, run regexes or loop without a bound.
 
@@ -266,7 +266,7 @@ The filter removes the second row before the map reads prices. The two values ar
 The fold returns `3.70`. The ABI output is one word with value `370`.
 If no row qualifies, the fold returns zero and the guard rejects the observation.
 
-**Execution limits.** All calls, including nested calls, share the [program limits](#policyv1).
+**Execution limits.** All calls, including nested calls, share the [program limits](#policy).
 
 - Count the call node once. Count the array and initial value expressions as usual. Add one step per element visited.
   Count every evaluated body node on every visit. Parameter declarations and `=>` cost no steps.
@@ -294,7 +294,7 @@ This sample places BTC second.
 [{"universe":[{"name":"ETH"},{"name":"BTC"}]},[{"markPx":"2500"},{"markPx":"64250.125"}]]
 ```
 
-| Step | V1 expression | Result |
+| Step | Expression | Result |
 | --- | --- | --- |
 | Bind `idx` | `find_index($[0].universe, asset => asset.name == "BTC")` | `1` |
 | Bind `ctx` | `$[1][idx]` | `{"markPx":"64250.125"}` |

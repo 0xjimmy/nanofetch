@@ -177,15 +177,14 @@ actual recipient and expiry separately. Never reuse an expired authorization.
 
 ### Operator configuration
 
-Use the [V1 example](examples/config.v1.json) with [parseV1Config](../scripts/nf/v1-config.ts).
-The beta loader still reads `schemaVersion`. V1 uses `version` and requires at least one method.
-Set the Worker JSON binding `NANOFETCH_ACCESS` to the result of `publicAccess(config)`.
-Keep the full configuration and all credentials out of that binding. This route only reports terms.
+Set `gateway.access` in [nanofetch.config.json](../nanofetch.config.json). Include at least one method.
+Omit a method to disable it. Use both `observation` and `historyPage` for each payment method.
+The CLI and SST use [loadConfig](../scripts/nf/config.ts) to validate the same file.
+SST sets the Worker JSON binding `NANOFETCH_ACCESS` to `publicAccess(config)`.
+This binding contains only the access format version and public terms.
+The route reports terms. It does not collect payment or enforce quotas.
 
-Use SHA-256 digests for the collector image and verifier manifest. The example uses placeholder digests.
-Check artifact bytes before deployment. List the hashes of reviewed public policies in `gateway.approvedSources`.
-Each hash fixes the request and outputs. List each tracked hash once. Omit `intervalSeconds` for on-demand collection.
-Gateway limits can lower the [policy ceilings](policy.md#execution-limits).
+See [operator configuration](implementation.md#operator-configuration) for approval, schedule, and deployment settings.
 
 ## Access and payment
 

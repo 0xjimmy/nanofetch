@@ -2,60 +2,6 @@
 
 import type { WorkersScriptArgs } from "./.sst/platform/node_modules/@pulumi/cloudflare/index.js";
 
-interface NanoFetchConfig {
-  variant: { id: string; name: string };
-  tier: "sandbox" | "prover-only" | "hosted";
-  trust: {
-    ca: { date: string; sha256: string; windows:Record<string,unknown>; additionalTrustedHashes?: string[] };
-    measurementsPath: string;
-    proofRelease: {
-      localDir?: string;
-      vkSha256: string;
-      manifestSha256: string;
-    };
-  };
-  aws: {
-    region: string;
-    instanceType: string;
-    enclaveCpus: number;
-    enclaveMemoryMib: number;
-    parentPort: number;
-    proofMaxAgeMs: number;
-    fleet: { enabled: boolean; idleSeconds: number; market?: "spot" | "on-demand" };
-    verifier: { mode: "aws-lambda" | "external"; externalUrl?: string };
-  };
-  cloudflare: {
-    productionDomain?: string;
-    compatibilityDate: string;
-  };
-  gateway: {
-    corsOrigins: string[];
-    allowInlinePolicies: boolean;
-    demoKey: { enabled: boolean; quotaLimit: number };
-    auth: {
-      apiKey: { enabled: boolean };
-      x402: { enabled: boolean; priceUsd: string };
-      mpp: { enabled: boolean; priceUsd: string };
-    };
-    payments: {
-      preset: string;
-      recipient?: string;
-      realm?: string;
-      facilitatorUrl: string;
-      rpcUrl?: string;
-    };
-    admin: {
-      emails: string[];
-      emailFrom: string;
-      emailDelivery?: "cloudflare" | "resend";
-    };
-    contracts?: {
-      chainId?: number;
-      consumerAddress?: string;
-    };
-  };
-}
-
 function positiveInt(name: string, fallback: number, max = Number.MAX_SAFE_INTEGER): number {
   const text = process.env[name]?.trim();
   if (!text) return fallback;
@@ -104,18 +50,18 @@ export default $config({
     const configPath = process.env["NANOFETCH_CONFIG"]
       ? resolve(rootDir, process.env["NANOFETCH_CONFIG"])
       : join(rootDir, "nanofetch.config.json");
-    const cfg = JSON.parse(readFileSync(configPath, "utf8")) as NanoFetchConfig;
+    const { loadConfig, publicAccess } = await import("./scripts/nf/config.ts");
+    const { config: cfg } = loadConfig(configPath);
     const serviceOnly = process.env["NANOFETCH_SERVICE_ONLY"] === "1";
     if ($cli.command === "deploy" && !serviceOnly) {
-      const { loadConfig } = await import("./scripts/nf/config.ts");
       const { fetchOrLocateProofRelease } = await import("./scripts/nf/proof.ts");
-      const release=await fetchOrLocateProofRelease(loadConfig(configPath).config,{localOnly:true});
+      const release = await fetchOrLocateProofRelease(cfg, { localOnly: true });
       if (!release.ok) throw new Error(release.errors.join(" "));
     }
     const stage = $app.stage;
     const hostPolicy = nitroHostPolicy(stage, cfg.aws.fleet.idleSeconds, ((m) => m === "spot" || m === "on-demand" ? m : cfg.aws.fleet.market)(process.env["NANOFETCH_HOST_MARKET"]?.trim()));
     const variantId = cfg.variant.id;
-    const tier = (process.env["NANOFETCH_TIER"]?.trim() || cfg.tier) as NanoFetchConfig["tier"];
+    const tier = (process.env["NANOFETCH_TIER"]?.trim() || cfg.tier) as typeof cfg.tier;
     const tags = { Project: variantId, Stage: stage, ManagedBy: "sst" };
     const boundary = process.env["AWS_RUNTIME_PERMISSIONS_BOUNDARY"]?.trim();
     const roleScope = boundary ? { path: "/" + variantId + "-" + stage + "/", permissionsBoundary: boundary } : {};
@@ -560,6 +506,7 @@ ${bootstrap}`,
               name: "ADMIN_EMAIL", type: "send_email", allowedSenderAddresses: [sender],
               ...(adminEmails.trim() ? { allowedDestinationAddresses: adminEmails.split(",").map(s => s.trim().toLowerCase()).filter(Boolean) } : {}),
             }] : []),
+            { name: "NANOFETCH_ACCESS", type: "json", json: JSON.stringify(publicAccess(cfg)) },
             { name: "POOL_COORDINATOR", type: "durable_object_namespace", className: "PoolCoordinator" },
           ]);
         },
@@ -583,7 +530,6 @@ ${bootstrap}`,
         MPP_RECIPIENT: process.env["MPP_RECIPIENT"] ?? cfg.gateway.payments.recipient ?? "",
         MPP_REALM: process.env["MPP_REALM"] ?? cfg.gateway.payments.realm ?? variantId,
         X402_FACILITATOR_URL: process.env["X402_FACILITATOR_URL"] ?? cfg.gateway.payments.facilitatorUrl,
-        PRICE_ZK_USD: process.env["PRICE_ZK_USD"] ?? cfg.gateway.auth.x402.priceUsd,
         PAYMENT_RPC_URL: process.env["PAYMENT_RPC_URL"] ?? cfg.gateway.payments.rpcUrl ?? "",
         CONSUMER_CONTRACT_ADDRESS: process.env["CONSUMER_CONTRACT_ADDRESS"] ?? cfg.gateway.contracts?.consumerAddress ?? "",
         CONSUMER_CHAIN_ID: process.env["CONSUMER_CHAIN_ID"] ?? String(cfg.gateway.contracts?.chainId ?? 84532),

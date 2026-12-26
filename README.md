@@ -1,4 +1,4 @@
-# NanoFetch V1
+# NanoFetch
 
 [![ETHGlobal Finalist](https://img.shields.io/badge/ETHGlobal-Finalist-7C3AED?style=flat-square)](https://ethglobal.com/showcase/nanofetch-oex9o)
 
@@ -6,7 +6,7 @@ NanoFetch turns a public HTTPS response into a signed Solidity ABI value. A poli
 
 [Specification](docs/README.md) · [HTTP API](docs/api.md) · [Example policy](docs/examples/policy.json) · [Implementation tracker](https://github.com/0xjimmy/nanofetch/issues/27) · [Website](https://nanofetch.dev)
 
-**Branch status.** The `v1` branch contains the V1 specification and implementation plan. The running service still uses the beta on `main`. Target implementation pull requests at `v1` until the [release tests](docs/implementation.md#release-tests) pass.
+**Branch status.** The `v1` branch contains the specification and implementation plan. The running service still uses the beta on `main`. Target implementation pull requests at `v1` until the [release tests](docs/implementation.md#release-tests) pass.
 
 ## One proof per session
 
@@ -42,7 +42,7 @@ The [sample session](docs/examples/registration.json) deliberately omits a regis
 - Pin the expected deployment and policy independently. The proof binds a key to measured enclave code. The origin can still supply inaccurate data.
 - Paid requests return signed observations. Public feeds expose tracked values and observation times only.
 
-## Build V1
+## Build NanoFetch
 
 | Task | Reference |
 | --- | --- |
@@ -79,9 +79,9 @@ The Worker uses temporary ports and local mock state. It cannot establish produc
 
 ## Package ownership
 
-The [workspace](pnpm-workspace.yaml) lists current packages. The [V1 tree](docs/implementation.md#proposed-file-tree) shows the planned layout.
+The [workspace](pnpm-workspace.yaml) lists current packages. The [proposed file tree](docs/implementation.md#proposed-file-tree) shows the planned layout.
 
-| Current package | V1 plan |
+| Current package | Planned changes |
 | --- | --- |
 | `packages/tee` | Keep the beta Go enclave and parent until the Rust replacements pass their tests. |
 | `packages/policies` | Keep the beta feed files and roots. Check the feeds with `pnpm --dir packages/policies verify`. |

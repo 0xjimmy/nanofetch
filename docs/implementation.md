@@ -198,55 +198,37 @@ Use the CLI for operations. Keep the beta admin implementation and its security 
 
 ## Operator configuration
 
-Declare the desired state in versioned configuration. Use `pnpm nf` to validate, plan, apply and inspect it.
-Manage API keys, quotas, usage, prices, schedules, registry publication and fleet changes through the CLI.
-Use the existing secret store for credentials. Keep secrets out of configuration and output.
+Use [nanofetch.config.json](../nanofetch.config.json) for the CLI and SST.
+The [schema](../nanofetch.config.schema.json) describes the file.
+The [loader](../scripts/nf/config.ts) also checks references, schedules, and limits across fields.
+Run `pnpm check` after edits. Keep credentials in the secret store.
 
-This example uses symbolic artifact references. It leaves the [beta configuration](../nanofetch.config.json) unchanged.
+- In `gateway.access`, set API key quotas and separate observation and history prices for each payment method.
+  Use [public access terms](api.md#operator-configuration) in Builder.
+  When you migrate an older file, replace `gateway.auth` and `PRICE_ZK_USD` with these settings.
+- Set the cache lifetime, maximum age, clock tolerance, and request deadline in `gateway`.
+  Use `gateway.limits` to lower the [policy limits](policy.md#policy).
+- Add reviewed policy hashes to `gateway.approvedSources`. The default list approves no policies.
+  Each `tracked` entry must refer to a different approved hash in `policyHash`.
+  Set `intervalSeconds` for scheduled collection. Omit it for on-demand collection.
+- When you have release artifacts, set `deployment.name`, `deployment.collector`, and `deployment.verifier` together.
+  Use `nitro` for the collector provider. Set `sessionTtlSeconds` to at most 86,400.
+  Pin the SHA-256 digests of the image and manifest in `deployment.collector.image` and `deployment.verifier.manifest`.
+  Use `0x` and 64 lowercase hex digits. Check the artifact bytes before deployment.
 
-```json
-{
-  "version": 1,
-  "deployment": "nitro-release-a",
-  "collector": {
-    "provider": "nitro", "image": "image-a", "sessionTtlSeconds": 86400,
-    "instanceType": "c6g.large", "market": "spot", "enclaveCpus": 1,
-    "enclaveMemoryMib": 512, "publicIpv4": true, "keepRunning": true
-  },
-  "prover": {
-    "location": "ec2-pool", "manifest": "manifest-a",
-    "market": "spot", "onDemandFallback": true,
-    "runner": "gnark-cpu", "instanceType": "c8a.8xlarge"
-  },
-  "autoRegister": ["ethereum", "solana"],
-  "gateway": {
-    "policyCacheTtlSeconds": 3600,
-    "maxLiveAgeSeconds": 60,
-    "maxFutureSkewMs": 1000,
-    "deadlineSeconds": 90,
-    "access": ["api", "x402", "mpp"],
-    "prices": {"observation": "price-a", "historyPage": "price-b"},
-    "limits": {"maxBodyBytes": 524288, "maxSteps": 8192}
-  },
-  "tracked": [
-    {"policy": "policies/price.json", "intervalSeconds": 10},
-    {"policy": "policies/weather.json"}
-  ]
-}
-```
+### Planned fleet controls
 
-- Resolve each artifact to its pinned bytes. Reject unknown references, excess TTL or limits and duplicate policy hashes.
-- Keep `collector.publicIpv4: true` for [outbound access](research/hosting.md#ipv4-and-ipv6) to the current feeds.
-  Leave `NANOFETCH_ALLOWED_CIDR` unset. Reject parent API access from any source outside the proxy security group.
-- For Spot provers, `prover.onDemandFallback` defaults to `true` when omitted.
-  Allow [one automatic On-Demand attempt per renewal](gateway.md#capacity-loss). Set `false` to use Spot only.
-  This setting leaves `collector.market` unchanged.
-- These instance types are trial inputs. The Arm collector requires a matching AMI, binaries, enclave image and measurements.
-  Check [host compatibility](research/hosting.md#collector) before accepting a CPU reservation.
-  Set `prover.runner` and `prover.instanceType` to the winning combination. The collector can use a different architecture.
-- Load tracked policies by content. The price schedule runs every ten seconds. Weather updates only on demand.
-  Other admitted policies run on demand and have no public value route.
-- Use `autoRegister: []` to turn off automatic publication. The public session record still supports permissionless registration.
+These are design requirements for the deployment tools. The current loader rejects unimplemented options.
+
+- Keep public IPv4 for [outbound access](research/hosting.md#ipv4-and-ipv6) to the current feeds.
+  Leave `NANOFETCH_ALLOWED_CIDR` unset. Reject parent API access from outside the proxy security group.
+- For Spot provers, allow [one automatic On-Demand attempt per renewal](gateway.md#capacity-loss) by default.
+  A Spot-only setting must leave the collector market unchanged.
+- Check [host compatibility](research/hosting.md#collector) before accepting a CPU reservation.
+  The Arm collector requires a matching AMI, binaries, enclave image and measurements.
+  Select the prover runner and instance type independently of the collector architecture.
+- Use `autoRegister` to select chains for automatic publication. An empty list disables publication.
+  The public session record still supports permissionless registration.
 - A private deployment can run the enclave, parent, prover and verifier without the hosted gateway.
 
 ## Verifier manifest

@@ -1,6 +1,6 @@
 # Beta price policies
 
-See [V1 policies and guards](../../docs/policy.md) for the new format.
+See [Policies and guards](../../docs/policy.md) for the new format.
 
 Each file in [feeds](feeds/) identifies one exchange, market, pair, and price type. It contains the complete HTTPS request and the rules for reading the price. The Go enclave can use the file directly.
 
