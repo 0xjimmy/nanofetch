@@ -25,7 +25,10 @@ export interface PublicAccess {
   methods: AccessMethods;
 }
 
-function fields(value: unknown, allowed: string[]): Record<string, unknown> {
+const ZERO_ADDRESS = "0x" + "0".repeat(40);
+const MAX_UINT256 = (1n << 256n) - 1n;
+
+function fields(value: unknown, allowed: readonly string[]): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value) ||
       Object.keys(value).some(key => !allowed.includes(key))) {
     throw new Error("Invalid access fields.");
@@ -41,15 +44,15 @@ function positive(value: unknown): number {
 }
 
 function price(value: unknown): PaymentPrice {
-  const { asset, network, amount, recipient, expiresInSeconds } =
-    fields(value, ["asset", "network", "amount", "recipient", "expiresInSeconds"]);
+  const raw = fields(value, ["asset", "network", "amount", "recipient", "expiresInSeconds"]);
+  const { asset, network, amount, recipient, expiresInSeconds } = raw;
   if (asset !== "USDC" || (network !== "eip155:8453" && network !== "eip155:84532") ||
-      typeof amount !== "string" || !/^[1-9][0-9]{0,77}$/.test(amount) || BigInt(amount) >= 2n ** 256n) {
+      typeof amount !== "string" || !/^[1-9][0-9]{0,77}$/.test(amount) || BigInt(amount) > MAX_UINT256) {
     throw new Error("Unsupported payment price.");
   }
   const result: PaymentPrice = { asset, network, amount, expiresInSeconds: positive(expiresInSeconds) };
-  if (recipient !== undefined) {
-    if (typeof recipient !== "string" || !/^0x(?!0{40}$)[a-fA-F0-9]{40}$/.test(recipient)) {
+  if (Object.hasOwn(raw, "recipient")) {
+    if (typeof recipient !== "string" || !/^0x[a-fA-F0-9]{40}$/.test(recipient) || recipient === ZERO_ADDRESS) {
       throw new Error("Invalid payment recipient.");
     }
     result.recipient = recipient;
@@ -63,12 +66,12 @@ export function parseAccess(value: unknown): PublicAccess {
   if (input.version !== 1) throw new Error("Unsupported access version.");
   const raw = fields(input.methods, ["api", "x402", "mpp"]);
   const methods: AccessMethods = {};
-  if ("api" in raw) {
+  if (Object.hasOwn(raw, "api")) {
     const quota = fields(raw.api, ["units", "windowSeconds"]);
     methods.api = { units: positive(quota.units), windowSeconds: positive(quota.windowSeconds) };
   }
   for (const method of ["x402", "mpp"] as const) {
-    if (!(method in raw)) continue;
+    if (!Object.hasOwn(raw, method)) continue;
     const prices = fields(raw[method], ["observation", "historyPage"]);
     methods[method] = { observation: price(prices.observation), historyPage: price(prices.historyPage) };
   }
@@ -78,7 +81,17 @@ export function parseAccess(value: unknown): PublicAccess {
 
 /** Compare parsed terms for one purchase. Bind the request and challenge separately. */
 export function authorizationTerms(access: PublicAccess, method: keyof AccessMethods, product: Product): string {
-  const terms = method === "api" ? access.methods.api : access.methods[method]?.[product];
-  if (!terms) throw new Error("Access method disabled.");
-  return JSON.stringify([access.version, method, product, terms]);
+  if (product !== "observation" && product !== "historyPage") throw new Error("Unsupported access product.");
+  if (method === "api") {
+    const quota = access.methods.api;
+    if (!quota) throw new Error("Access method disabled.");
+    return JSON.stringify([access.version, method, product, { units: quota.units, windowSeconds: quota.windowSeconds }]);
+  }
+  if (method !== "x402" && method !== "mpp") throw new Error("Access method disabled.");
+  const selected = access.methods[method]?.[product];
+  if (!selected) throw new Error("Access method disabled.");
+  const { asset, network, amount, recipient, expiresInSeconds } = selected;
+  return JSON.stringify([access.version, method, product, {
+    asset, network, amount, expiresInSeconds, ...(recipient !== undefined ? { recipient } : {}),
+  }]);
 }

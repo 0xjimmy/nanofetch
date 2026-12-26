@@ -25,7 +25,7 @@ export interface V1Config {
   tracked: { policyHash: string; intervalSeconds?: number }[];
 }
 
-function object(value: unknown, path: string, keys: string[]): Record<string, unknown> {
+function object(value: unknown, path: string, keys: readonly string[]): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value) ||
       Object.keys(value).some(key => !keys.includes(key))) {
     throw new Error(`Invalid fields in ${path}.`);
@@ -47,17 +47,23 @@ function digest(value: unknown): string {
 
 export function parseV1Config(value: unknown): V1Config {
   const root = object(value, "config", ["$schema", "version", "deployment", "collector", "verifier", "gateway", "tracked"]);
+  const hasSchema = Object.hasOwn(root, "$schema");
   if (root.version !== 1 || typeof root.deployment !== "string" || !/^[a-z][a-z0-9-]{0,63}$/.test(root.deployment) ||
-      (root.$schema !== undefined && typeof root.$schema !== "string")) throw new Error("Invalid V1 configuration header.");
+      (hasSchema && typeof root.$schema !== "string")) throw new Error("Invalid V1 configuration header.");
   const collector = object(root.collector, "collector", ["provider", "image", "sessionTtlSeconds"]);
   if (collector.provider !== "nitro") throw new Error("Unsupported collector.");
   const verifier = object(root.verifier, "verifier", ["manifest"]);
   const gateway = object(root.gateway, "gateway", [
     "policyCacheTtlSeconds", "maxLiveAgeSeconds", "maxFutureSkewMs", "deadlineSeconds", "limits", "approvedSources", "access",
   ]);
-  const limits = object(gateway.limits, "limits", Object.keys(ceilings));
-  for (const [key, limit] of Object.entries(ceilings)) {
-    if (key in limits) integer(limits[key], key, limit);
+  const rawLimits = object(gateway.limits, "limits", Object.keys(ceilings));
+  const limits: V1Config["gateway"]["limits"] = {};
+  for (const [key, ceiling] of Object.entries(ceilings) as [keyof typeof ceilings, number][]) {
+    if (Object.hasOwn(rawLimits, key)) limits[key] = integer(rawLimits[key], `limits.${key}`, ceiling);
+  }
+  if (limits.timeoutMs !== undefined && limits.maxRequestDurationMs !== undefined &&
+      limits.timeoutMs > limits.maxRequestDurationMs) {
+    throw new Error("limits.timeoutMs cannot exceed limits.maxRequestDurationMs.");
   }
   if (!Array.isArray(gateway.approvedSources) || !gateway.approvedSources.length || !Array.isArray(root.tracked)) {
     throw new Error("Expected approved sources and a tracked policy list.");
@@ -69,11 +75,12 @@ export function parseV1Config(value: unknown): V1Config {
     const item = object(entry, "tracked policy", ["policyHash", "intervalSeconds"]);
     const policyHash = digest(item.policyHash);
     if (!approved.delete(policyHash)) throw new Error("Unapproved or duplicate tracked policy.");
-    return item.intervalSeconds === undefined ? { policyHash } :
-      { policyHash, intervalSeconds: integer(item.intervalSeconds, "intervalSeconds") };
+    return Object.hasOwn(item, "intervalSeconds")
+      ? { policyHash, intervalSeconds: integer(item.intervalSeconds, "intervalSeconds") }
+      : { policyHash };
   });
   return {
-    ...(typeof root.$schema === "string" ? { $schema: root.$schema } : {}),
+    ...(hasSchema ? { $schema: root.$schema as string } : {}),
     version: 1, deployment: root.deployment,
     collector: {
       provider: "nitro", image: digest(collector.image),

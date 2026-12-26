@@ -14,7 +14,10 @@ test("beta and V1 configs use separate loaders", () => {
 });
 
 test("publish only the enabled access methods, without operator settings", () => {
-  const config = parseV1Config(example);
+  const raw = structuredClone(example);
+  const config = parseV1Config(raw);
+  raw.gateway.limits.maxSteps = 1;
+  assert.equal(config.gateway.limits.maxSteps, gateway.limits.maxSteps);
   const terms = publicAccess(config);
   assert.deepEqual(terms, { version: 1, methods: gateway.access });
   config.gateway.access.api!.units++;
@@ -26,17 +29,19 @@ test("publish only the enabled access methods, without operator settings", () =>
   assert.deepEqual(publicAccess(onDemand), { version: 1, methods: access });
 });
 
-test("reject bad references, schedules, excessive limits and private settings", () => {
+test("reject bad references, schedules, excessive or contradictory limits and private settings", () => {
   for (const patch of [
-    { version: 2 }, { schemaVersion: 1 }, { verifier: { manifest: "latest" } },
+    { version: 2 }, { schemaVersion: 1 }, { $schema: undefined }, { verifier: { manifest: "latest" } },
     { collector: { ...collector, sessionTtlSeconds: 86401 } },
     { collector: { ...collector, image: "latest" } },
     { tracked: [...tracked, { ...tracked[0], intervalSeconds: 15 }] },
     { tracked: [{ ...tracked[0], intervalSeconds: 0 }] },
+    { tracked: [{ ...tracked[0], intervalSeconds: undefined }] },
     { tracked: [{ policyHash: collector.image }] },
   ]) assert.throws(() => parseV1Config({ ...example, ...patch }));
   for (const patch of [
     { limits: { maxSteps: 16385 } }, { limits: { maxBodyBytes: 1048577 } }, { limits: { extra: true } },
+    { limits: { timeoutMs: 20000, maxRequestDurationMs: 10000 } },
     { deadlineSeconds: 0 }, { maxFutureSkewMs: -1 }, { maxLiveAgeSeconds: 1.2 },
     { approvedSources: [] }, { approvedSources: [...gateway.approvedSources, ...gateway.approvedSources] },
     { approvedSources: ["https://localhost"] }, { access: {} }, { admin: "private" },
