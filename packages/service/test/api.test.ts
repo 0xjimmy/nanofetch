@@ -18,7 +18,7 @@ const feed = "/feeds/" + policyHash;
 function verificationStore(clock = Date.now) {
   const feed: TrackedFeed = {
     policyHash, category: "Crypto", label: "BTC/USD", source: "oracle.example", intervalSeconds: 10,
-    schema: examplePolicy.program.outputs.map(({ name, solType }) => ({ name, solType })),
+    schema: examplePolicy.program.outputs.map(({ name, type }) => ({ name, type })),
   };
   return createMemoryGatewayStore(clock, Promise.resolve([{ feed, policy: examplePolicy, price: 4.000001 }]));
 }

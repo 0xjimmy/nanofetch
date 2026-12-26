@@ -90,7 +90,7 @@ export function Editor({ draft, raw, error, invalidJson, fields, responseError, 
             <Button variant="outline" size="sm" onClick={() => {
               let n = program.outputs.length + 1;
               while (program.outputs.some(output => output.name === "value" + n)) n++;
-              changeOutputs([...program.outputs, { name: "value" + n, solType: "string", expr: "" }]);
+              changeOutputs([...program.outputs, { name: "value" + n, type: "string", expr: "" }]);
             }}>Add output</Button>
           </div>
           {program.outputs.map((output, index) => {
@@ -110,14 +110,14 @@ export function Editor({ draft, raw, error, invalidJson, fields, responseError, 
   </>;
 }
 
-const types = ["string", "bool", "uint32", "uint64", "uint128", "uint256", "int32", "int256", "bytes", "bytes32", "address"] as const satisfies readonly Output["solType"][];
+const types = ["string", "bool", "uint32", "uint64", "uint128", "uint256", "int32", "int256", "bytes", "bytes32", "address"] as const satisfies readonly Output["type"][];
 
 function OutputRow({ output, index, fields, update, remove }: {
   output: Output; index: number; fields: ResponseField[]; update: (output: Output) => void; remove: () => void;
 }) {
   const source = sourcePath(output);
   const empty = !output.expr.trim();
-  const type = typeof output.solType === "string" ? output.solType : JSON.stringify(output.solType);
+  const type = typeof output.type === "string" ? output.type : JSON.stringify(output.type);
   const value = previewOutput(output, fields);
   const editing = useSignal(empty);
   return <div class="space-y-2 p-3">

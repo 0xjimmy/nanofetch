@@ -47,7 +47,7 @@ export default function Playground({ feeds, initial }: Props) {
     } catch { return { fields: [], error: "Enter valid response JSON with unique keys." }; }
   }, [responseText]);
   const ageMs = maximumAge(age.value, unit.value);
-  const error = invalidJson.value ? "Enter valid V1 policy JSON." : validateDraft(current);
+  const error = invalidJson.value ? "Enter valid policy JSON." : validateDraft(current);
   const approved = approvedRequest(current.transport);
   const title = approved?.label ?? "Custom API";
   const blocked = !!error || !ageMs || !!response.error || loading.value;

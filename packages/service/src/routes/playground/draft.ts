@@ -97,12 +97,12 @@ export function responseFields(data: unknown) {
         if (/^[A-Za-z_][A-Za-z_0-9]{0,63}$/.test(key)) visit(child, path + "." + key, key, depth + 1);
       }
     } else if (typeof value === "number" && Number.isSafeInteger(value)) {
-      const solType = value < 0 ? "int256" : "uint256";
-      fields.push({ path, value, output: { name, solType, expr: solType + "(" + path + ")" } });
+      const type = value < 0 ? "int256" : "uint256";
+      fields.push({ path, value, output: { name, type, expr: type + "(" + path + ")" } });
     } else if (typeof value === "number" && Number.isFinite(value) && Math.abs(value) < Number.MAX_SAFE_INTEGER) {
-      fields.push({ path, value, output: { name, solType: "int256", expr: "int256(decimal(" + path + ") * 10**8)" } });
+      fields.push({ path, value, output: { name, type: "int256", expr: "int256(decimal(" + path + ") * 10**8)" } });
     } else if (typeof value === "string" || typeof value === "boolean") {
-      fields.push({ path, value, output: { name, solType: typeof value === "string" ? "string" : "bool", expr: path } });
+      fields.push({ path, value, output: { name, type: typeof value === "string" ? "string" : "bool", expr: path } });
     }
   }
   visit(data, "$", "value", 0);
@@ -121,12 +121,12 @@ const integerCast = /^(u?int\d+)\((?:decimal\(([^)]+)\)\s*\*\s*10\*\*(\d+)|([^()
 export function previewOutput(output: Output, fields: ResponseField[]) {
   const direct = fields.find(field => field.path === output.expr);
   if (direct) {
-    if (output.solType === "string" && typeof direct.value === "string") return JSON.stringify(direct.value);
-    if (output.solType === "bool" && typeof direct.value === "boolean") return String(direct.value);
+    if (output.type === "string" && typeof direct.value === "string") return JSON.stringify(direct.value);
+    if (output.type === "bool" && typeof direct.value === "boolean") return String(direct.value);
     return;
   }
   const cast = integerCast.exec(output.expr);
-  if (!cast || cast[1] !== output.solType) return;
+  if (!cast || cast[1] !== output.type) return;
   const value = fields.find(field => field.path === (cast[2] ?? cast[4]))?.value;
   if (value === undefined || typeof value === "boolean" || (!cast[2] && !Number.isSafeInteger(value))) return;
   const match = /^(-?)(\d+)(?:\.(\d+))?$/.exec(String(value));
@@ -163,15 +163,15 @@ export function sourcePath(output: Output) {
 }
 
 export function changeSource(output: Output, path: string): Output {
-  if (!output.expr.trim()) return changeType({ ...output, expr: path }, output.solType);
+  if (!output.expr.trim()) return changeType({ ...output, expr: path }, output.type);
   const source = sourcePath(output);
   return source ? { ...output, expr: output.expr.replace(source, () => path) } : output;
 }
 
-export function changeType(output: Output, solType: Output["solType"]): Output {
+export function changeType(output: Output, type: Output["type"]): Output {
   const path = sourcePath(output);
-  const expr = path && typeof solType === "string" && /^u?int\d+$/.test(solType)
-    ? output.expr === path ? solType + "(" + path + ")" : output.expr.replace(/^u?int\d+/, solType)
+  const expr = path && typeof type === "string" && /^u?int\d+$/.test(type)
+    ? output.expr === path ? type + "(" + path + ")" : output.expr.replace(/^u?int\d+/, type)
     : output.expr;
-  return { ...output, solType, expr };
+  return { ...output, type, expr };
 }

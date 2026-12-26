@@ -27,7 +27,7 @@ function policy(url: string, output: Output, requires: string[] = [], headers?: 
 }
 
 function price(name: string, path: string): Output {
-  return { name, solType: "uint128", expr: `uint128(decimal(${path}) * 10**8)` };
+  return { name, type: "uint128", expr: `uint128(decimal(${path}) * 10**8)` };
 }
 
 interface Market {
@@ -66,7 +66,7 @@ function weather(symbol: string, city: string, latitude: string, longitude: stri
     unit: "°C", keywords: ["Open-Meteo", city, "air temperature", "Celsius"],
     policy: policy(
       `https://api.open-meteo.com/v1/forecast?latitude=${latitude}&longitude=${longitude}&current=temperature_2m`,
-      { name: "temperature", solType: "int32", expr: "int32(decimal($.current.temperature_2m) * 10**1)" },
+      { name: "temperature", type: "int32", expr: "int32(decimal($.current.temperature_2m) * 10**1)" },
       ['$.current_units.temperature_2m == "°C"'],
     ),
     example: { current_units: { temperature_2m: "°C" }, current: { temperature_2m: temperature } },
@@ -79,7 +79,7 @@ function block(chain: "ETH" | "BTC", name: string, height: number): CatalogEntry
     unit: "blocks", keywords: ["BlockCypher", chain, "mainnet"],
     policy: policy(
       `https://api.blockcypher.com/v1/${chain.toLowerCase()}/main`,
-      { name: "height", solType: "uint64", expr: "uint64($.height)" },
+      { name: "height", type: "uint64", expr: "uint64($.height)" },
       [`$.name == "${chain}.main"`],
     ),
     example: { name: chain + ".main", height },
@@ -126,7 +126,7 @@ export const catalog: CatalogEntry[] = [
     symbol: "GITHUB", label: "Bitcoin Core GitHub stars", category: "Other", intervalSeconds: 600,
     unit: "stars", keywords: ["bitcoin/bitcoin", "stargazers"],
     policy: policy("https://api.github.com/repos/bitcoin/bitcoin",
-      { name: "stars", solType: "uint64", expr: "uint64($.stargazers_count)" }, [], [{ k: "user-agent", v: "NanoFetch" }]),
+      { name: "stars", type: "uint64", expr: "uint64($.stargazers_count)" }, [], [{ k: "user-agent", v: "NanoFetch" }]),
     example: { stargazers_count: 92_541 },
   },
   block("ETH", "Ethereum", 26_710_551),
@@ -134,7 +134,7 @@ export const catalog: CatalogEntry[] = [
     symbol: "USGS", label: "Earthquakes in the past hour", category: "Other", intervalSeconds: 300,
     unit: "earthquakes", keywords: ["USGS", "seismic", "worldwide"],
     policy: policy("https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/all_hour.geojson",
-      { name: "count", solType: "uint32", expr: "uint32($.metadata.count)" }),
+      { name: "count", type: "uint32", expr: "uint32($.metadata.count)" }),
     example: { type: "FeatureCollection", metadata: { count: 8 } },
   },
   block("BTC", "Bitcoin", 981_607),
@@ -167,13 +167,13 @@ export const volumeURL = "https://api.exchange.coinbase.com/products/ETH-USD/sta
 export const previewSources: CatalogEntry[] = [...catalog, {
   symbol: "ETH", label: "Coinbase ETH/USD volume", category: "Crypto", intervalSeconds: 60,
   unit: "ETH", keywords: ["Coinbase", "volume"],
-  policy: policy(volumeURL, { name: "volume", solType: "string", expr: "$.volume" }),
+  policy: policy(volumeURL, { name: "volume", type: "string", expr: "$.volume" }),
   example: { volume: "1234.50" },
 }];
 
 export function catalogFeeds(): Promise<TrackedFeed[]> {
   return Promise.all(catalog.map(async ({ label, category, intervalSeconds, policy }) => ({
     policyHash: await hashPolicy(policy), label, category, source: new URL(policy.transport.url).hostname,
-    schema: policy.program.outputs.map(({ name, solType }) => ({ name, solType })), intervalSeconds,
+    schema: policy.program.outputs.map(({ name, type }) => ({ name, type })), intervalSeconds,
   })));
 }

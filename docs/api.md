@@ -13,6 +13,7 @@ The local service simulates payments and receipts. It cannot verify Nitro regist
 
 | Route | Access | Response |
 | --- | --- | --- |
+| `GET /api/access` | Free | [Enabled methods, quotas and prices](#public-access-terms) |
 | `POST /api/observe` | Paid per result | One signed observation |
 | `GET /api/history` | Paid per page | Signed observations in a time range |
 | `GET /api/sessions/{keyHash}` | Free | One public key, registration proof and session fields |
@@ -24,6 +25,9 @@ The local service simulates payments and receipts. It cannot verify Nitro regist
 | `GET /api/feeds/{policyHash}/latest` | Free | Latest tracked value |
 | `GET /api/feeds/{policyHash}/history` | Free | Page of tracked values |
 | `GET /api/health` | Free | Service readiness without operator details |
+
+Each feed lists its output fields in Solidity ABI order. For example, `{"name":"price","type":"uint128"}` declares one field.
+The [policy](policy.md#output-and-time) adds an `expr` to each field. The EVM and Solana use the same encoded struct.
 
 The SDK can map a name to a policy. The API accepts no feed name.
 Public value routes show tracked observations immediately after the [archive commit](gateway.md#archive-commit).
@@ -77,7 +81,7 @@ POST /api/observe HTTP/1.1
 Content-Type: application/json
 X-API-Key: <credential>
 
-{"policyHash":"0xbfb605d5a51f2aec56e095cd9e8e00a65c55d19d4b97f8a8c7c13ccd3e9ae01b","observedAfterMs":1800000000250}
+{"policyHash":"0x6e2f214bc019d2d1bb1685631dba3beccefa12254b96323c6bc7ff048e1d5c44","observedAfterMs":1800000000250}
 ```
 
 - Resolve a hash from the policy cache and then permanent storage. An unknown hash returns `404 POLICY_NOT_FOUND`.
@@ -133,6 +137,57 @@ GET /api/history?policyHash=<hash>&from=<ms>&to=<ms>&limit=100&cursor=<opaque>
   Paid history charges once per successful page, including an empty page.
 - Read stored records only. Reuse the session lookup for all matching receipts.
   A [verified historical result](#sdk-verification-by-route) can outlive its session. It makes no claim about current freshness.
+
+## Public access terms
+
+Call `GET /api/access` without credentials or query parameters. The Worker returns JSON with
+`Cache-Control: no-store`. It returns `503` if the terms are missing or invalid.
+The following example enables API keys and x402. An absent method is disabled.
+
+```json
+{
+  "version": 1,
+  "methods": {
+    "api": { "units": 100, "windowSeconds": 3600 },
+    "x402": {
+      "observation": {
+        "asset": "USDC", "network": "eip155:84532", "amount": "10000",
+        "recipient": "0x1111111111111111111111111111111111111111", "expiresInSeconds": 120
+      },
+      "historyPage": {
+        "asset": "USDC", "network": "eip155:84532", "amount": "25000",
+        "recipient": "0x1111111111111111111111111111111111111111", "expiresInSeconds": 120
+      }
+    }
+  }
+}
+```
+
+- `api` gives the quota per key per window. Each successful observation or history page costs one unit.
+  The response excludes key IDs, credentials and remaining balances.
+- Each enabled payment method (`x402` or `mpp`) sets both prices independently.
+  Use USDC on Base (`eip155:8453`) or Base Sepolia (`eip155:84532`).
+  Encode the amount in millionths of a USDC as a positive uint256 decimal string without leading zeros.
+- `expiresInSeconds` limits the challenge lifetime from issuance. Use the actual expiry in the authorization.
+  If the response omits the public recipient, obtain it from the challenge. Check the recipient before signing.
+
+In Builder or the SDK, call `parseAccess(await response.json())` from `@nanofetch/sdk` after checking the HTTP status.
+Save `authorizationTerms(access, "x402", "observation")` with the purchase.
+Compare it with the same selection in fresh terms before authorization. A disabled method throws.
+Get new authorization if the method, product, selected quota or any selected price field changes.
+A history price change alone leaves observation terms unchanged. Bind the origin, normalized request,
+actual recipient and expiry separately. Never reuse an expired authorization.
+
+### Operator configuration
+
+Set `gateway.access` in [nanofetch.config.json](../nanofetch.config.json). Include at least one method.
+Omit a method to disable it. Use both `observation` and `historyPage` for each payment method.
+The CLI and SST use [loadConfig](../scripts/nf/config.ts) to validate the same file.
+SST sets the Worker JSON binding `NANOFETCH_ACCESS` to `publicAccess(config)`.
+This binding contains only the access format version and public terms.
+The route reports terms. It does not collect payment or enforce quotas.
+
+See [operator configuration](implementation.md#operator-configuration) for approval, schedule, and deployment settings.
 
 ## Access and payment
 

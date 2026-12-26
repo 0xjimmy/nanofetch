@@ -1,6 +1,6 @@
-import { hashPolicy, verifyHistory, verifyLive } from "./verify.ts";
+import { createPolicyVerifier } from "./verify.ts";
 import type {
-  SolType, HealthResponse, HistoryPage, HistoryQuery, ObservationResult,
+  AbiType, HealthResponse, HistoryPage, HistoryQuery, ObservationResult,
   ObserveRequest, Policy, PublicFeedValue, SessionRecord, TrackedFeed,
 } from "./index.ts";
 
@@ -98,22 +98,22 @@ function namedFields<T>(value: unknown, parse: (field: Record<string, unknown>) 
   });
 }
 
-function solType(value: unknown, depth = 0): SolType {
+function parseAbiType(value: unknown, depth = 0): AbiType {
   if (depth > 32) throw new Error("Invalid schema depth.");
   if (typeof value === "string") {
     if (value === "bool" || value === "address" || value === "bytes32" || value === "bytes" || value === "string") return value;
     const match = /^(u?int)([1-9][0-9]{0,2})$/.exec(value);
     const width = Number(match?.[2]);
     if (width <= 256 && width % 8 === 0) return match?.[1] === "uint" ? `uint${width}` : `int${width}`;
-    throw new Error("Invalid Solidity type.");
+    throw new Error("Invalid Solidity ABI type.");
   }
-  const type = asRecord(value, "Solidity type", ["array", "length", "tuple"]);
+  const type = asRecord(value, "Solidity ABI type", ["array", "length", "tuple"]);
   if ("array" in type && !("tuple" in type)) {
-    const array = solType(type.array, depth + 1);
+    const array = parseAbiType(type.array, depth + 1);
     return "length" in type ? { array, length: asPositiveInt(type.length, "array length") } : { array };
   }
-  if (Object.keys(type).length !== 1 || !("tuple" in type)) throw new Error("Invalid Solidity type.");
-  return { tuple: namedFields(type.tuple, field => ({ type: solType(field.type, depth + 1) }), ["type"]) };
+  if (Object.keys(type).length !== 1 || !("tuple" in type)) throw new Error("Invalid Solidity ABI type.");
+  return { tuple: namedFields(type.tuple, field => ({ type: parseAbiType(field.type, depth + 1) }), ["type"]) };
 }
 
 const categories = ["Crypto", "FX", "Stocks", "Commodities", "Weather", "Other"] as const;
@@ -127,7 +127,7 @@ function parseTrackedFeed(value: unknown): TrackedFeed {
     label: asString(obj.label, "feed.label"),
     category,
     source: asString(obj.source, "feed.source"),
-    schema: namedFields(obj.schema, field => ({ solType: solType(field.solType) }), ["solType"]),
+    schema: namedFields(obj.schema, field => ({ type: parseAbiType(field.type) }), ["type"]),
     intervalSeconds: asPositiveInt(obj.intervalSeconds, "feed.intervalSeconds"),
   };
 }
@@ -209,8 +209,8 @@ export function parsePolicy(value: unknown): Policy {
       bindings: Object.fromEntries(bindings.map(([name, expr]) => [identifier(name), asString(expr, "binding")])),
       requires: program.requires.map(item => asString(item, "guard")),
       outputs: namedFields(program.outputs, field => ({
-        solType: solType(field.solType), expr: asString(field.expr, "output.expr"),
-      }), ["solType", "expr"]),
+        type: parseAbiType(field.type), expr: asString(field.expr, "output.expr"),
+      }), ["type", "expr"]),
     },
     time: { maxRequestDurationMs },
   };
@@ -254,6 +254,14 @@ export function createNanoFetchClient({ baseUrl, apiKey, requestFetch = fetch }:
     if (session.keyHash !== keyHash) throw new Error("Session key hash mismatch.");
     return session;
   }
+
+  async function resolvePolicy(hash: string) {
+    const policy = await request("policies/" + hashPath(hash), parsePolicy);
+    const verifier = await createPolicyVerifier(policy);
+    if (verifier.policyHash !== hash) throw new Error("Policy hash mismatch.");
+    return { policy, verifier };
+  }
+
   return {
     getHealth: () => request("health", parseHealth),
     getFeeds: () => request("feeds", parseFeeds),
@@ -268,27 +276,34 @@ export function createNanoFetchClient({ baseUrl, apiKey, requestFetch = fetch }:
     getFeedLatest: (hash: string) => request(`feeds/${hashPath(hash)}/latest`, parsePublicValue),
     getFeedHistory: (hash: string, range: HistoryQuery) =>
       request(`feeds/${hashPath(hash)}/history?${query(range)}`, value => parseHistoryPage(value, parsePublicValue)),
-    async getPolicy(hash: string) {
-      const policy = await request("policies/" + hashPath(hash), parsePolicy);
-      if (await hashPolicy(policy) !== hash) throw new Error("Policy hash mismatch.");
-      return policy;
-    },
+    getPolicy: async (hash: string) => (await resolvePolicy(hash)).policy,
     getSession,
     async observe(input: ObserveRequest) {
-      const { observedAfterMs } = input;
-      const policyHash = input.policyHash ?? await hashPolicy(input.policy);
-      const result = await request("observe", parseObservation, true, input);
-      const verification = verifyLive(result, await getSession(result.keyHash), policyHash, { observedAfterMs });
+      const observedAfterMs = asPositiveInt(input.observedAfterMs, "observedAfterMs");
+      const { policyHash } = input;
+      if ((input.policy !== undefined) === (policyHash !== undefined)) {
+        throw new Error("Provide exactly one of policy or policyHash.");
+      }
+      const body: ObserveRequest = policyHash === undefined
+        ? { policy: parsePolicy(input.policy), observedAfterMs }
+        : { policyHash, observedAfterMs };
+      const verifier = body.policyHash === undefined
+        ? await createPolicyVerifier(body.policy)
+        : (await resolvePolicy(body.policyHash)).verifier;
+      const result = await request("observe", parseObservation, true, body);
+      const verification = verifier.verifyLive(result, await getSession(result.keyHash), { observedAfterMs });
       if (!verification.ok) throw new Error(verification.error);
       return result;
     },
     async getHistory(params: HistoryQuery & { policyHash: string }) {
-      const { policyHash } = params;
+      const policyHash = hashPath(params.policyHash);
       const page = await request("history?" + query(params), value => parseHistoryPage(value, parseObservation), true);
+      if (!page.items.length) return page;
+      const { verifier } = await resolvePolicy(policyHash);
       const sessions = new Map<string, SessionRecord>();
       for (const result of page.items) {
         const session = sessions.get(result.keyHash) ?? await getSession(result.keyHash);
-        const verification = verifyHistory(result, session, policyHash);
+        const verification = verifier.verifyHistory(result, session);
         if (!verification.ok) throw new Error(verification.error);
         sessions.set(result.keyHash, session);
       }

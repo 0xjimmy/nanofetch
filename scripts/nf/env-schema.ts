@@ -217,16 +217,6 @@ export const ENV_SCHEMA: readonly EnvVarSpec[] = [
     rotationNote: "Editable live in /admin without redeploying.",
   },
   {
-    name: "PRICE_ZK_USD",
-    kind: "env",
-    scopes: ["hosted", "sandbox"],
-    requiredFor: [],
-    sensitive: false,
-    example: "0.01",
-    description: "Default USD price for paid ZK observations (x402 & MPP can also be priced independently in /admin).",
-    rotationNote: "Editable live in /admin without redeploying.",
-  },
-  {
     name: "CORS_ORIGINS",
     kind: "env",
     scopes: ["hosted", "sandbox"],

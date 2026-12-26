@@ -1,6 +1,6 @@
 # NanoFetch website concepts
 
-These concepts describe the V1 draft. Label the examples **V1 preview** and **Sample data**. Keep the [ETHGlobal prototype](https://ethglobal.com/showcase/nanofetch-oex9o) separate.
+Label the examples **Preview** and **Sample data**. Keep the [ETHGlobal prototype](https://ethglobal.com/showcase/nanofetch-oex9o) separate.
 
 ## Who needs this?
 
@@ -49,4 +49,4 @@ Offer **Test your endpoint** after the example. Ask for a public URL, field, uni
 - [Notion pilot offer](https://app.notion.com/p/4399cc1ada9d8026b64bfb474d74cdcd) and [Stables plan](https://app.notion.com/p/4389cc1ada9d809e9512d864466e427f)
 - [Gemini funding discussion](https://gemini.google.com/app/888e4ad089a67c42), [distribution plan](https://docs.google.com/document/d/1UyZVR9nEvW9mzwkm2kfJu8ZSKgeP1b1z5qnnlLD7mWQ/edit) and [pitch options](https://docs.google.com/document/d/1SGCchD8BMR8K3P31tKoZvFbwsHlwjlFhvY7dv4boa9E/edit)
 - [Stitch design system and screens](https://stitch.google.com/projects/7398709230423548743)
-- [V1 draft](../v1/README.md), [request policy](../v1/dsl-and-abi-spec.md) and [gateway](../v1/gateway-and-fleet-spec.md)
+- [Specification](../README.md), [request policy](../policy.md) and [gateway](../gateway.md)

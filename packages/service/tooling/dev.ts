@@ -1,3 +1,4 @@
+import { loadConfig, publicAccess } from "../../../scripts/nf/config.ts";
 import { config } from "./build";
 import { dev, preview } from "./preact/build";
 import { handleApiRequest } from "../src/routes/api/index.ts";
@@ -49,6 +50,7 @@ function remoteGateway() {
 }
 
 async function localGateway() {
+  const access = publicAccess(loadConfig().config);
   const store = await createMemoryGatewayStore();
   setInterval(() => store.tick(), 1000).unref();
   const ec2 = Bun.env.NANOFETCH_EC2_URL && new URL("/health", Bun.env.NANOFETCH_EC2_URL);
@@ -62,7 +64,7 @@ async function localGateway() {
       }).catch(() => false);
       store.health.collector = reachable ? "mock-ec2" : "unreachable";
     }
-    return handleApiRequest(request, store);
+    return handleApiRequest(request, store, access);
   };
 }
 

@@ -131,7 +131,7 @@ export function DataTable({ headings, children }: { headings: string[]; children
 }
 
 export function schemaText(schema: TrackedFeed["schema"]) {
-  return schema.map(({ name, solType }) => name + " " + (typeof solType === "string" ? solType : JSON.stringify(solType))).join(" · ");
+  return schema.map(({ name, type }) => name + " " + (typeof type === "string" ? type : JSON.stringify(type))).join(" · ");
 }
 
 export function browserClient() {
