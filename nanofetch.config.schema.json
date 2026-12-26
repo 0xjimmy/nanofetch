@@ -2,12 +2,104 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://nanofetch.dev/schemas/nanofetch.config.schema.json",
   "title": "NanoFetch Variant & Self-Hosting Configuration",
+  "$defs": {
+    "hash": {"type": "string", "pattern": "^0x[0-9a-f]{64}$"},
+    "positive": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+    "price": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["asset", "network", "amount", "expiresInSeconds"],
+      "properties": {
+        "asset": {"const": "USDC"},
+        "network": {"enum": ["eip155:8453", "eip155:84532"]},
+        "amount": {"type": "string", "pattern": "^[1-9][0-9]{0,77}$"},
+        "recipient": {
+          "type": "string",
+          "pattern": "^0x[a-fA-F0-9]{40}$",
+          "not": {"const": "0x0000000000000000000000000000000000000000"}
+        },
+        "expiresInSeconds": {"$ref": "#/$defs/positive"}
+      }
+    },
+    "prices": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["observation", "historyPage"],
+      "properties": {"observation": {"$ref": "#/$defs/price"}, "historyPage": {"$ref": "#/$defs/price"}}
+    },
+    "access": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "api": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["units", "windowSeconds"],
+          "properties": {"units": {"$ref": "#/$defs/positive"}, "windowSeconds": {"$ref": "#/$defs/positive"}}
+        },
+        "x402": {"$ref": "#/$defs/prices"},
+        "mpp": {"$ref": "#/$defs/prices"}
+      },
+      "minProperties": 1
+    },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "maxPolicyBytes": {"type": "integer", "minimum": 1, "maximum": 65536},
+        "maxPostBytes": {"type": "integer", "minimum": 1, "maximum": 65536},
+        "maxPayloadBytes": {"type": "integer", "minimum": 1, "maximum": 65536},
+        "maxHeaderBytes": {"type": "integer", "minimum": 1, "maximum": 16384},
+        "maxBodyBytes": {"type": "integer", "minimum": 1, "maximum": 1048576},
+        "timeoutMs": {"type": "integer", "minimum": 1, "maximum": 30000},
+        "maxRequestDurationMs": {"type": "integer", "minimum": 1, "maximum": 30000},
+        "maxJsonDepth": {"type": "integer", "minimum": 1, "maximum": 32},
+        "maxExpressionDepth": {"type": "integer", "minimum": 1, "maximum": 32},
+        "maxSteps": {"type": "integer", "minimum": 1, "maximum": 16384},
+        "maxArrayBytes": {"type": "integer", "minimum": 1, "maximum": 1048576}
+      }
+    }
+  },
   "type": "object",
   "additionalProperties": false,
-  "required": ["schemaVersion", "variant", "tier", "feeds", "trust", "aws", "cloudflare", "gateway"],
+  "required": ["schemaVersion", "variant", "tier", "feeds", "trust", "aws", "cloudflare", "gateway", "tracked"],
   "properties": {
     "$schema": { "type": "string" },
     "schemaVersion": { "const": 1 },
+    "deployment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "collector", "verifier"],
+      "properties": {
+        "name": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,63}$"},
+        "collector": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["provider", "image", "sessionTtlSeconds"],
+          "properties": {
+            "provider": {"const": "nitro"},
+            "image": {"$ref": "#/$defs/hash"},
+            "sessionTtlSeconds": {"type": "integer", "minimum": 1, "maximum": 86400}
+          }
+        },
+        "verifier": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["manifest"],
+          "properties": {"manifest": {"$ref": "#/$defs/hash"}}
+        }
+      }
+    },
+    "tracked": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["policyHash"],
+        "properties": {"policyHash": {"$ref": "#/$defs/hash"}, "intervalSeconds": {"$ref": "#/$defs/positive"}}
+      }
+    },
     "variant": {
       "type": "object",
       "additionalProperties": false,
@@ -119,7 +211,7 @@
     "gateway": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["corsOrigins", "allowInlinePolicies", "demoKey", "auth", "payments", "admin"],
+      "required": ["corsOrigins", "allowInlinePolicies", "demoKey", "policyCacheTtlSeconds", "maxLiveAgeSeconds", "maxFutureSkewMs", "deadlineSeconds", "limits", "approvedSources", "access", "payments", "admin"],
       "properties": {
         "corsOrigins": { "type": "array", "items": { "type": "string" } },
         "allowInlinePolicies": { "type": "boolean" },
@@ -132,37 +224,13 @@
             "quotaLimit": { "type": "integer", "minimum": 1 }
           }
         },
-        "auth": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["apiKey", "x402", "mpp"],
-          "properties": {
-            "apiKey": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["enabled"],
-              "properties": { "enabled": { "type": "boolean" } }
-            },
-            "x402": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["enabled", "priceUsd"],
-              "properties": {
-                "enabled": { "type": "boolean" },
-                "priceUsd": { "type": "string", "pattern": "^\\d+(?:\\.\\d{1,6})?$" }
-              }
-            },
-            "mpp": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["enabled", "priceUsd"],
-              "properties": {
-                "enabled": { "type": "boolean" },
-                "priceUsd": { "type": "string", "pattern": "^\\d+(?:\\.\\d{1,6})?$" }
-              }
-            }
-          }
-        },
+        "policyCacheTtlSeconds": {"$ref": "#/$defs/positive"},
+        "maxLiveAgeSeconds": {"$ref": "#/$defs/positive"},
+        "maxFutureSkewMs": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "deadlineSeconds": {"$ref": "#/$defs/positive"},
+        "limits": {"$ref": "#/$defs/limits"},
+        "approvedSources": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/hash"}},
+        "access": {"$ref": "#/$defs/access"},
         "payments": {
           "type": "object",
           "additionalProperties": false,

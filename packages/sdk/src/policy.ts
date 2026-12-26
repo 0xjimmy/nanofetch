@@ -1,8 +1,7 @@
-import type { Policy, SolType } from "./index.ts";
+import type { AbiField, AbiType, Policy } from "./index.ts";
 import { canonicalJson, checkSize, parseDocument, PolicyError, text, utf8 } from "./policy-json.ts";
 
 export { canonicalJson, PolicyError };
-export type PolicyV1 = Policy;
 
 function record(value: unknown, path: string, required?: string[], optional: string[] = []) {
   if (!value || typeof value !== "object" || Array.isArray(value) ||
@@ -56,31 +55,31 @@ function namedFields<T>(value: unknown, path: string, keys: string[], parse: (fi
   });
 }
 
-function solType(value: unknown, path: string, depth: number): SolType {
+function parseAbiType(value: unknown, path: string, depth: number): AbiType {
   if (typeof value === "string") {
     if (value === "bool" || value === "address" || value === "bytes32" || value === "bytes" || value === "string") return value;
     const match = /^(u?int)([1-9][0-9]{0,2})$/.exec(value);
     const width = Number(match?.[2]);
     if (width <= 256 && width % 8 === 0) return match?.[1] === "uint" ? `uint${width}` : `int${width}`;
-    throw new PolicyError(path, "Expected a Solidity type with an explicit valid width.");
+    throw new PolicyError(path, "Expected a Solidity ABI type with an explicit valid width.");
   }
   const type = record(value, path);
   if (Object.hasOwn(type, "array")) {
     if (depth + 1 > 32) throw new PolicyError(path, "Array type exceeds JSON depth 32.");
     record(type, path, ["array"], ["length"]);
-    const array = solType(type.array, path + ".array", depth + 1);
+    const array = parseAbiType(type.array, path + ".array", depth + 1);
     return Object.hasOwn(type, "length") ? { array, length: positive(type.length, path + ".length") } : { array };
   }
   if (depth + 3 > 32) throw new PolicyError(path, "Tuple type exceeds JSON depth 32.");
   record(type, path, ["tuple"]);
   return { tuple: namedFields(type.tuple, path + ".tuple", ["type"], (field, at) => ({
-    type: solType(field.type, at + ".type", depth + 3),
+    type: parseAbiType(field.type, at + ".type", depth + 3),
   })) };
 }
 
-export function parseFeedSchema(value: unknown) {
-  return namedFields(value, "feed.schema", ["solType"], (field, at) => ({
-    solType: solType(field.solType, at + ".solType", 2),
+export function parseFeedSchema(value: unknown): AbiField[] {
+  return namedFields(value, "feed.schema", ["type"], (field, at) => ({
+    type: parseAbiType(field.type, at + ".type", 2),
   }));
 }
 
@@ -126,8 +125,8 @@ function program(value: unknown): Policy["program"] {
     dslVersion: 1,
     bindings: Object.fromEntries(bindings),
     requires: list(obj.requires, path + ".requires", true).map((expr, i) => expression(expr, `${path}.requires[${i}]`, true)),
-    outputs: namedFields(obj.outputs, path + ".outputs", ["solType", "expr"], (field, at) => ({
-      solType: solType(field.solType, at + ".solType", 4),
+    outputs: namedFields(obj.outputs, path + ".outputs", ["type", "expr"], (field, at) => ({
+      type: parseAbiType(field.type, at + ".type", 4),
       expr: expression(field.expr, at + ".expr"),
     })),
   };

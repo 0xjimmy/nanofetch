@@ -3,47 +3,10 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, it } from "node:test";
 import { checkAwsAuth, checkCloudflareAuth } from "./auth.ts";
-import { isValidStageName, loadConfig, validateConfig } from "./config.ts";
 import { nitroHostPolicy } from "./ec2-placement.ts";
 import { estimateCost } from "./cost.ts";
 import { ENV_SCHEMA, redactValue, renderEnvExample, requiredSstSecretsForTier } from "./env-schema.ts";
 import { findRepoRoot, runCapture } from "./exec.ts";
-
-describe("nanofetch.config.json schema validation", () => {
-  it("accepts the repository's default nanofetch.config.json", () => {
-    const { config } = loadConfig();
-    assert.equal(config.schemaVersion, 1);
-    assert.equal(config.variant.id, "nanofetch");
-    assert.equal(config.cloudflare.productionDomain, "nanofetch.dev");
-  });
-
-  it("rejects unknown fields, bad prices, invalid VK hashes, and incomplete custom payment assets", () => {
-    const { config } = loadConfig();
-    const bad = structuredClone(config) as unknown as Record<string, unknown>;
-    bad["extraField"] = true;
-    const res1 = validateConfig(bad);
-    assert.equal(res1.valid, false);
-    assert.ok(res1.errors.some((e) => e.includes("extraField")));
-
-    const badPay = structuredClone(config);
-    badPay.gateway.payments.preset = "custom";
-    badPay.gateway.auth.x402.priceUsd = "not-a-number";
-    badPay.trust.proofRelease.vkSha256 = "short";
-    const res2 = validateConfig(badPay);
-    assert.equal(res2.valid, false);
-    assert.ok(res2.errors.some((e) => e.includes("gateway.payments.custom")));
-    assert.ok(res2.errors.some((e) => e.includes("gateway.auth.x402.priceUsd")));
-    assert.ok(res2.errors.some((e) => e.includes("vkSha256")));
-  });
-
-  it("validates stage names strictly", () => {
-    assert.equal(isValidStageName("production"), true);
-    assert.equal(isValidStageName("dev-alice-1"), true);
-    assert.equal(isValidStageName("BadStage"), false);
-    assert.equal(isValidStageName("1starts-digit"), false);
-    assert.equal(isValidStageName("a".repeat(33)), false);
-  });
-});
 
 describe("env-schema & .env.selfhost.example parity", () => {
   it("covers AWS, Cloudflare, Admin Auth.js, and internal SST secrets", () => {

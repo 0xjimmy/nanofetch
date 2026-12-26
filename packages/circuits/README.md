@@ -1,6 +1,6 @@
 # Beta observation circuit
 
-V1 uses a separate [session registration circuit](../../docs/protocol.md#registration-proof).
+NanoFetch uses a separate [session registration circuit](../../docs/protocol.md#registration-proof).
 
 The Go circuit checks the Nitro document, certificate chain, enclave payload and public statement. The witness builder reads raw Nitro evidence. The verifier reads a proof envelope, independent pins and an expected challenge.
 

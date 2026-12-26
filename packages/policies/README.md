@@ -1,6 +1,6 @@
 # Beta price policies
 
-See [V1 policies and guards](../../docs/policy.md) for the new format.
+See [Policies and guards](../../docs/policy.md) for the new format.
 
 Each file in [feeds](feeds/) identifies one exchange, market, pair, and price type. It contains the complete HTTPS request and the rules for reading the price. The Go enclave can use the file directly.
 
@@ -22,7 +22,7 @@ pnpm --dir packages/policies verify
 pnpm --dir packages/policies verify - < my-policy.json
 pnpm --silent --dir packages/policies generate < draft.json > my-policy.json
 pnpm --silent --dir packages/policies ca latest > roots.pem
-pnpm nf variant sync --fix
+pnpm check
 ```
 
 To manage feeds live on a hosted deployment without editing Git or rebuilding EC2, use the `/admin` panel.

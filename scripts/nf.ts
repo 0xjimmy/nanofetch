@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { execFileSync } from "node:child_process";
 import { handleCostCommand } from "./nf/cost.ts";
 import { handleD1Command, handleKeysCommand } from "./nf/d1.ts";
 import { handleDeployCommand } from "./nf/deploy.ts";
@@ -13,6 +14,7 @@ function printHelp(): void {
 Usage: pnpm nf <command> [subcommand] [options]
 
 Commands:
+  sandbox --smoke-test  Build and check the local Worker
   doctor         Preflight checks (tools, config, AWS CLI & Wrangler auth, quotas, proof release)
   cost           Deterministic monthly/hourly cost estimator across deployment tiers
   proof          Create a manifest or fetch and verify the pinned release
@@ -42,6 +44,15 @@ async function main(): Promise<void> {
 
   let code = 0;
   switch (cmd) {
+    case "sandbox":
+      if (rest.length !== 1 || rest[0] !== "--smoke-test") {
+        console.error("Usage: pnpm nf sandbox --smoke-test");
+        code = rest[0] === "--help" ? 0 : 1;
+        break;
+      }
+      execFileSync("pnpm", ["build"], { stdio: "inherit" });
+      await import("./smoke.ts");
+      break;
     case "doctor":
       code = await handleDoctorCommand(rest);
       break;

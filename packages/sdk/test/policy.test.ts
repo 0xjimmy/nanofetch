@@ -41,6 +41,7 @@ test("raw policies retain escaped keys, integer syntax and Unicode until validat
   for (const raw of [bad[0]!, invalid, source.padEnd(65_537)]) {
     const client = createNanoFetchClient({ baseUrl: "https://local.test", requestFetch: async () => new Response(raw) });
     await assert.rejects(client.getPolicy(observation.expected.policyHash), PolicyError);
+    await assert.rejects(client.observe(observation.request), PolicyError);
   }
   const missing = createNanoFetchClient({
     baseUrl: "https://local.test",
@@ -99,11 +100,14 @@ test("schema diagnostics identify invalid fields and preserve tuple order", () =
   const output = program.outputs[0]!;
   const tuple = [{ name: "z", type: "int8" }, { name: "a", type: { array: "uint256", length: 2 } }];
   const parse = (changes: object) => parsePolicy({ ...policy, program: { ...program, ...changes } });
-  const outputs = [{ ...output, solType: { tuple } }];
+  const outputs = [{ ...output, type: { tuple } }];
   assert.deepEqual(parse({ outputs }).program.outputs, outputs);
-  for (const solType of ["int", "uint0", "int7", "uint264", "bytes12", { tuple: [] }, { tuple: [tuple[0], tuple[0]] },
+  assert.throws(() => parse({ outputs: [{ ...output, type: "uint7" }] }), {
+    path: "policy.program.outputs[0].type",
+  });
+  for (const type of ["int", "uint0", "int7", "uint264", "bytes12", { tuple: [] }, { tuple: [tuple[0], tuple[0]] },
     { array: "bool", length: 0 }, { array: "bool", tuple }, { array: "bool", length: 1.5 }]) {
-    assert.throws(() => parse({ outputs: [{ ...output, solType }] }), PolicyError);
+    assert.throws(() => parse({ outputs: [{ ...output, type }] }), PolicyError);
   }
   for (const name of ["true", "false", "observedAtMs", "0abc", "x".repeat(65)]) {
     assert.throws(() => parse({ bindings: { [name]: "1" } }), PolicyError);
@@ -134,7 +138,7 @@ test("policy, body, framing and depth limits accept the boundary and reject one 
   assert.throws(() => serializeRequest({ ...post, body: nested(33) }), PolicyError);
   const wrapArray = (n: number): unknown => n === 0 ? "uint256" : { array: wrapArray(n - 1) };
   const wrapTuple = (n: number): unknown => n === 0 ? "uint256" : { tuple: [{ name: "a", type: wrapTuple(n - 1) }] };
-  const withType = (solType: unknown) => ({ ...policy, program: { ...program, outputs: [{ ...program.outputs[0]!, solType }] } });
+  const withType = (type: unknown) => ({ ...policy, program: { ...program, outputs: [{ ...program.outputs[0]!, type }] } });
   parsePolicy(withType(wrapArray(28)));
   assert.throws(() => parsePolicy(withType(wrapArray(29))), PolicyError);
   parsePolicy(withType(wrapTuple(9)));

@@ -65,17 +65,21 @@
       "enabled": true,
       "quotaLimit": 100000
     },
-    "auth": {
-      "apiKey": {
-        "enabled": true
-      },
+    "policyCacheTtlSeconds": 3600,
+    "maxLiveAgeSeconds": 60,
+    "maxFutureSkewMs": 1000,
+    "deadlineSeconds": 90,
+    "limits": {},
+    "approvedSources": [],
+    "access": {
+      "api": { "units": 100, "windowSeconds": 3600 },
       "x402": {
-        "enabled": true,
-        "priceUsd": "0.01"
+        "observation": { "asset": "USDC", "network": "eip155:84532", "amount": "10000", "expiresInSeconds": 120 },
+        "historyPage": { "asset": "USDC", "network": "eip155:84532", "amount": "25000", "expiresInSeconds": 120 }
       },
       "mpp": {
-        "enabled": true,
-        "priceUsd": "0.01"
+        "observation": { "asset": "USDC", "network": "eip155:84532", "amount": "10000", "expiresInSeconds": 60 },
+        "historyPage": { "asset": "USDC", "network": "eip155:84532", "amount": "20000", "expiresInSeconds": 60 }
       }
     },
     "payments": {
@@ -94,5 +98,6 @@
       "chainId": 84532,
       "consumerAddress": ""
     }
-  }
+  },
+  "tracked": []
 }

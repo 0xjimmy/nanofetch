@@ -1,5 +1,5 @@
 import { catalog } from "./catalog";
-import { decodePayload, type TrackedFeed } from "@nanofetch/sdk";
+import { decodeAbi, decodePayload, type TrackedFeed } from "@nanofetch/sdk";
 
 export const byLabel = new Map(catalog.map(entry => [entry.label, entry]));
 
@@ -22,10 +22,10 @@ export function feedScale(category: TrackedFeed["category"]) {
 }
 
 export function reading(payload: string, feed?: TrackedFeed) {
-  if (feed?.schema.length === 1 && /^0x[0-9a-f]{64}$/.test(payload)) {
+  if (feed?.schema.length === 1) {
     const field = feed.schema[0]!;
-    const raw = BigInt(payload);
-    const integer = field.solType === "int32" ? BigInt.asIntN(256, raw) : raw;
+    const integer = decodeAbi(feed.schema, payload)[field.name];
+    if (typeof integer !== "bigint") throw new Error("Expected an integer feed value.");
     return { value: Number(integer) / feedScale(feed.category), decoded: { [field.name]: String(integer) } };
   }
   const { price, tradeTimeMs } = decodePayload(payload);

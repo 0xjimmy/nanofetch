@@ -1,6 +1,6 @@
 import { parseFeedSchema, parsePolicy } from "./policy.ts";
 import { maxPolicyBytes, PolicyError } from "./policy-json.ts";
-import { hashPolicy, verifyHistory, verifyLive } from "./verify.ts";
+import { createPolicyVerifier } from "./verify.ts";
 import type {
   HealthResponse, HistoryPage, HistoryQuery, ObservationResult,
   ObserveRequest, PublicFeedValue, SessionRecord, TrackedFeed,
@@ -209,6 +209,14 @@ export function createNanoFetchClient({ baseUrl, apiKey, requestFetch = fetch }:
     if (session.keyHash !== keyHash) throw new Error("Session key hash mismatch.");
     return session;
   }
+
+  async function resolvePolicy(hash: string) {
+    const policy = await readPolicy(await send("policies/" + hashPath(hash)));
+    const verifier = await createPolicyVerifier(policy);
+    if (verifier.policyHash !== hash) throw new Error("Policy hash mismatch.");
+    return { policy, verifier };
+  }
+
   return {
     getHealth: () => request("health", parseHealth),
     getFeeds: () => request("feeds", parseFeeds),
@@ -223,27 +231,34 @@ export function createNanoFetchClient({ baseUrl, apiKey, requestFetch = fetch }:
     getFeedLatest: (hash: string) => request(`feeds/${hashPath(hash)}/latest`, parsePublicValue),
     getFeedHistory: (hash: string, range: HistoryQuery) =>
       request(`feeds/${hashPath(hash)}/history?${query(range)}`, value => parseHistoryPage(value, parsePublicValue)),
-    async getPolicy(hash: string) {
-      const policy = await readPolicy(await send("policies/" + hashPath(hash)));
-      if (await hashPolicy(policy) !== hash) throw new Error("Policy hash mismatch.");
-      return policy;
-    },
+    getPolicy: async (hash: string) => (await resolvePolicy(hash)).policy,
     getSession,
     async observe(input: ObserveRequest) {
-      const { observedAfterMs } = input;
-      const policyHash = input.policyHash ?? await hashPolicy(input.policy);
-      const result = await request("observe", parseObservation, true, input);
-      const verification = verifyLive(result, await getSession(result.keyHash), policyHash, { observedAfterMs });
+      const observedAfterMs = asPositiveInt(input.observedAfterMs, "observedAfterMs");
+      const { policyHash } = input;
+      if ((input.policy !== undefined) === (policyHash !== undefined)) {
+        throw new Error("Provide exactly one of policy or policyHash.");
+      }
+      const body: ObserveRequest = policyHash === undefined
+        ? { policy: parsePolicy(input.policy), observedAfterMs }
+        : { policyHash, observedAfterMs };
+      const verifier = body.policyHash === undefined
+        ? await createPolicyVerifier(body.policy)
+        : (await resolvePolicy(body.policyHash)).verifier;
+      const result = await request("observe", parseObservation, true, body);
+      const verification = verifier.verifyLive(result, await getSession(result.keyHash), { observedAfterMs });
       if (!verification.ok) throw new Error(verification.error);
       return result;
     },
     async getHistory(params: HistoryQuery & { policyHash: string }) {
-      const { policyHash } = params;
+      const policyHash = hashPath(params.policyHash);
       const page = await request("history?" + query(params), value => parseHistoryPage(value, parseObservation), true);
+      if (!page.items.length) return page;
+      const { verifier } = await resolvePolicy(policyHash);
       const sessions = new Map<string, SessionRecord>();
       for (const result of page.items) {
         const session = sessions.get(result.keyHash) ?? await getSession(result.keyHash);
-        const verification = verifyHistory(result, session, policyHash);
+        const verification = verifier.verifyHistory(result, session);
         if (!verification.ok) throw new Error(verification.error);
         sessions.set(result.keyHash, session);
       }

@@ -4,7 +4,7 @@
 
 A policy fixes one public HTTPS request and the program that converts its response to one Solidity struct.
 A domain-specific language (DSL) selects and transforms fields.
-The Solidity application binary interface (ABI) defines the resulting bytes.
+The Solidity application binary interface (ABI) defines the bytes for every consumer, including Solana.
 The consumer can derive the expected request bytes, schema and policy hash before collection.
 
 ## Price example
@@ -26,10 +26,10 @@ The [sample response](examples/observation.json) contains one record.
 
 The origin reports the trade time. The [receipt](protocol.md#receipt-encoding) records when the enclave finished encoding the response.
 
-## PolicyV1
+## Policy
 
 ```text
-PolicyV1 = {
+Policy = {
 	version: 1,
 	transport: {
 		method: "GET" | "POST", url: string,
@@ -39,18 +39,19 @@ PolicyV1 = {
 	program: {
 		dslVersion: 1, bindings: {identifier -> expression},
 		requires: [expression],
-		outputs: [{name: identifier, solType: SolType, expr: expression}]
+		outputs: [{name: identifier, type: AbiType, expr: expression}]
 	},
 	time: {maxRequestDurationMs: u32}
 }
-SolType = "uintN" | "intN" | "bool" | "address" | "bytes32" | "bytes" | "string"
-        | {array: SolType, length?: positiveInteger}
-        | {tuple: [{name: identifier, type: SolType}]}
+AbiType = "uintN" | "intN" | "bool" | "address" | "bytes32" | "bytes" | "string"
+        | {array: AbiType, length?: positiveInteger}
+        | {tuple: [{name: identifier, type: AbiType}]}
 ```
 
 - Require all fields except those marked `?`. Each expression is a string.
   Use unique names and nonempty output and tuple lists. Identifiers match ASCII `[A-Za-z_][A-Za-z0-9_]{0,63}`.
-- Integer widths are multiples of eight from 8 through 256. Omit `length` for a dynamic array.
+- Write each Solidity ABI type literally, for example `bytes`, `uint128`, or `int32`.
+  Replace `N` with a multiple of eight from 8 through 256. Omit `length` for a dynamic array.
 - Resolve parameters and client defaults before submission. Exclude credentials, profile IDs, measurements,
   CA files, billing and caller freshness. Reject templates and server substitutions.
 - Reject unknown fields, null policy values, invalid UTF-8, trailing input and duplicate keys at every depth.
@@ -145,7 +146,7 @@ The root `$` is the parsed JSON response. Validate the entire response, includin
 Reject duplicate keys, invalid Unicode, malformed numbers and trailing input.
 Preserve the original text of each [JSON number](https://www.rfc-editor.org/rfc/rfc8259.html#section-6), including fractions and scientific notation.
 Apply numeric range and precision checks only when the program uses a value as a number.
-The [policy document](#policyv1) and POST body retain their integer restrictions.
+The [policy document](#policy) and POST body retain their integer restrictions.
 
 The program cannot issue requests, mutate data, recurse, run regexes or loop without a bound.
 
@@ -183,7 +184,7 @@ evaluateOutputs(program, root, limits):
 	env = bindRoot(root, newBudget(limits))
 	for name in dependencyOrder(program.bindings, tieBreak=ASCII):
 		env[name] = eval(program.bindings[name], env)
-	values = [convertExactly(eval(o.expr, env), o.solType) for o in program.outputs]
+	values = [convertExactly(eval(o.expr, env), o.type) for o in program.outputs]
 	return values, env
 
 checkGuards(program, env, end):
@@ -257,7 +258,7 @@ This program needs no timestamp from the origin.
   },
   "requires": ["total > 0"],
   "outputs": [
-    {"name": "totalCents", "solType": "uint128", "expr": "uint128(total * 100)"}
+    {"name": "totalCents", "type": "uint128", "expr": "uint128(total * 100)"}
   ]
 }
 ```
@@ -266,7 +267,7 @@ The filter removes the second row before the map reads prices. The two values ar
 The fold returns `3.70`. The ABI output is one word with value `370`.
 If no row qualifies, the fold returns zero and the guard rejects the observation.
 
-**Execution limits.** All calls, including nested calls, share the [program limits](#policyv1).
+**Execution limits.** All calls, including nested calls, share the [program limits](#policy).
 
 - Count the call node once. Count the array and initial value expressions as usual. Add one step per element visited.
   Count every evaluated body node on every visit. Parameter declarations and `=>` cost no steps.
@@ -294,7 +295,7 @@ This sample places BTC second.
 [{"universe":[{"name":"ETH"},{"name":"BTC"}]},[{"markPx":"2500"},{"markPx":"64250.125"}]]
 ```
 
-| Step | V1 expression | Result |
+| Step | Expression | Result |
 | --- | --- | --- |
 | Bind `idx` | `find_index($[0].universe, asset => asset.name == "BTC")` | `1` |
 | Bind `ctx` | `$[1][idx]` | `{"markPx":"64250.125"}` |
@@ -363,7 +364,8 @@ Never use binary floating point. For the [price example](#price-example), `"4.00
   parentheses for tuples and `[]` or `[N]` for arrays. The policy digest also covers names and expressions.
 - Require exact ABI widths and types. Check the final integer range. Require 20 bytes for an address and 32 for `bytes32`.
   Convert hex explicitly. Match fixed array lengths and tuple field names exactly. Emit fields in declaration order.
-- Encode one struct argument using the [Solidity ABI](https://docs.soliditylang.org/en/latest/abi-spec.html).
+- Encode one struct argument with `abi.encode(result)` under the [Solidity ABI](https://docs.soliditylang.org/en/latest/abi-spec.html).
+  Do not use `abi.encodePacked`. Consumers need the standard word padding and offsets.
   A dynamic struct starts with offset `0x20`. Reject noncanonical offsets, padding, lengths and trailing bytes.
   Re-encoding a decoded result must reproduce the original payload.
 - The [signed interval](protocol.md#sign-an-observation) covers TLS, extraction and encoding.
