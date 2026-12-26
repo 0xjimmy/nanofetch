@@ -105,3 +105,4 @@ export interface LiveLimits {
 
 export * from "./client.ts";
 export * from "./verify.ts";
+export { PolicyError, hashRequest, serializeRequest, type PolicyV1 } from "./policy.ts";
