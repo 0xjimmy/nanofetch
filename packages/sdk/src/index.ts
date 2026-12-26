@@ -103,6 +103,6 @@ export interface LiveLimits {
   maxFutureSkewMs?: number;
 }
 
-export * from "./abi.ts";
+export { abiSignature, decodeAbi, encodeAbi, type AbiSchema, type AbiValue, type AbiValues } from "./abi.ts";
 export * from "./client.ts";
 export * from "./verify.ts";

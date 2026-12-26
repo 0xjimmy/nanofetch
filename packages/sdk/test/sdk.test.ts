@@ -117,9 +117,11 @@ test("policy verification binds signed values and duration without trusting inco
   expected.program.outputs = [{ name: "temperature", solType: "int32", expr: "int32(-125)" }];
   expected.time.maxRequestDurationMs = 300;
   expected.transport.timeoutMs = 300;
-  const verifier = await createPolicyVerifier(expected);
+  const verifierPromise = createPolicyVerifier(expected);
   const payload = encodeAbi(expected.program.outputs, { temperature: -125n });
   expected.program.outputs[0]!.solType = "uint32";
+  expected.time.maxRequestDurationMs = 10_000;
+  const verifier = await verifierPromise;
   const row = { ...mockResult, payload, startedAtMs: now - 300 };
   row.signature = mockSignature(verifier.policyHash, row);
   const limits = { observedAfterMs: now - 1, nowMs: now };
@@ -135,6 +137,29 @@ test("policy verification binds signed values and duration without trusting inco
     { ok: false, mock: false, error: "MISSING_REGISTRATION_PROOF" });
   assert.deepEqual(verifier.verifyLive(row, { ...mockSession, publicKey: exampleRegistration.session.publicKey }, limits),
     { ok: false, mock: false, error: "MISSING_REGISTRATION_PROOF" });
+  await assert.rejects(createPolicyVerifier({ ...examplePolicy, time: { maxRequestDurationMs: Number.NaN } }), /maxRequestDurationMs/);
+  await assert.rejects(createPolicyVerifier({ ...examplePolicy, time: { maxRequestDurationMs: 30_001 } }), /maxRequestDurationMs/);
+  await assert.rejects(createPolicyVerifier({
+    ...examplePolicy, program: { ...examplePolicy.program, outputs: [{ name: "bad", solType: "uint7", expr: "1" }] },
+  }), /Invalid ABI/);
+});
+
+test("paid client routes validate cutoffs, selectors and policy hashes before sending requests", async () => {
+  let calls = 0;
+  const client = createNanoFetchClient({
+    baseUrl: "https://local.test",
+    async requestFetch() { calls++; return Response.json({}); },
+  });
+  for (const observedAfterMs of [0, -1, 1.5, 2 ** 53]) {
+    await assert.rejects(client.observe({ policyHash, observedAfterMs }), /observedAfterMs/);
+  }
+  await assert.rejects(
+    client.observe({ policy: examplePolicy, policyHash, observedAfterMs: now } as never),
+    /exactly one/,
+  );
+  await assert.rejects(client.observe({ observedAfterMs: now } as never), /exactly one/);
+  await assert.rejects(client.getHistory({ policyHash: "0x1234", from: 1, to: 10 }), /32-byte hash/);
+  assert.equal(calls, 0);
 });
 
 test("both paid routes reject a different policy or a payload outside the expected schema", async () => {

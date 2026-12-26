@@ -1,4 +1,4 @@
-import { decodeAbi } from "./abi.ts";
+import { createAbiDecoder } from "./abi.ts";
 import type { DecodedPayload, LiveLimits, ObservationResult, Policy, PublicFeedValue, SessionRecord, VerificationOutcome } from "./index.ts";
 
 // Policy allows safe integers only. Sort object keys and preserve array order.
@@ -26,10 +26,12 @@ export function mockSignature(policyHash: string, result: PublicFeedValue & { st
   return policyHash + time(result.startedAtMs) + time(result.observedAtMs) + result.payload.slice(2) + "00".repeat(16);
 }
 
+const decodePrice = createAbiDecoder([
+  { name: "price", solType: "uint128" }, { name: "tradeTimeMs", solType: "uint64" },
+]);
+
 export function decodePayload(payload: string): DecodedPayload {
-  const { price, tradeTimeMs: time } = decodeAbi([
-    { name: "price", solType: "uint128" }, { name: "tradeTimeMs", solType: "uint64" },
-  ], payload);
+  const { price, tradeTimeMs: time } = decodePrice(payload);
   if (typeof price !== "bigint" || typeof time !== "bigint") throw new Error("Invalid price payload.");
   const tradeTimeMs = Number(time);
   if (!Number.isSafeInteger(tradeTimeMs) || tradeTimeMs < 1) throw new Error("Invalid trade time.");
@@ -73,17 +75,20 @@ function verify<T>(
 
 // Bind the schema and duration to the same policy snapshot used for the receipt hash.
 export async function createPolicyVerifier(expected: Policy) {
-  const policy = structuredClone(expected);
-  const policyHash = await hashPolicy(policy);
-  const decode = (payload: string) => decodeAbi(policy.program.outputs, payload);
+  const { maxRequestDurationMs } = expected.time;
+  if (!Number.isSafeInteger(maxRequestDurationMs) || maxRequestDurationMs < 1 || maxRequestDurationMs > 30_000) {
+    throw new Error("Invalid maxRequestDurationMs.");
+  }
+  const decode = createAbiDecoder(expected.program.outputs);
+  const policyHash = await hashPolicy(expected);
   return {
     policyHash,
     verifyLive(result: ObservationResult, session: SessionRecord, limits: LiveLimits) {
       if (!limits) throw new Error("Live verification requires a cutoff.");
-      return verify(result, session, policyHash, decode, policy.time.maxRequestDurationMs, limits);
+      return verify(result, session, policyHash, decode, maxRequestDurationMs, limits);
     },
     verifyHistory(result: ObservationResult, session: SessionRecord) {
-      return verify(result, session, policyHash, decode, policy.time.maxRequestDurationMs);
+      return verify(result, session, policyHash, decode, maxRequestDurationMs);
     },
   };
 }

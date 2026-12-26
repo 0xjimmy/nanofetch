@@ -66,15 +66,23 @@ test("nested offsets start at the struct, array elements and tuple respectively"
 
 test("reject invalid scalars, tuple keys, widths and array sizes", () => {
   for (const [type, hex] of [
-    ["uint8", word(256)], ["int8", word(255)], ["bool", word(2)], ["address", "f".repeat(64)],
+    ["uint8", word(256)], ["int8", word(255)], ["int8", "f".repeat(62) + "7f"], ["bool", word(2)], ["address", "f".repeat(64)],
   ] as const) assert.throws(() => decodeAbi(single(type), "0x" + hex));
-  for (const type of ["uint7", "int264", { array: "bool", length: 0 }, { tuple: [] }] satisfies SolType[]) {
-    assert.throws(() => abiSignature(single(type)));
+  for (const type of [
+    "uint7", "int264", { array: "bool", length: 0 }, { tuple: [] },
+  ] satisfies SolType[]) {
+    assert.throws(() => abiSignature(single(type)), /Invalid ABI/);
   }
+  assert.throws(() => abiSignature([]), /Invalid ABI/);
+  let deep: SolType = "uint8";
+  for (let i = 0; i < 33; i++) deep = { array: deep };
+  assert.throws(() => abiSignature(single(deep)), /Invalid ABI/);
   assert.throws(() => encodeAbi(single("uint64"), { value: 1n, extra: 0n }));
   assert.throws(() => encodeAbi(single("bool"), { other: true }));
   assert.throws(() => encodeAbi(single("bytes32"), { value: "0xab" }));
   assert.throws(() => encodeAbi(single("address"), { value: "0xab" }));
+  assert.throws(() => encodeAbi(single("address"), { value: "0x" + "AB".repeat(20) }));
+  assert.throws(() => encodeAbi(single("bytes"), { value: "0xAB" }));
   assert.throws(() => encodeAbi(single({ array: "bool", length: 2 }), { value: [true] }));
   assert.throws(() => encodeAbi(single("string"), { value: "\ud800" }));
 });
@@ -91,6 +99,14 @@ test("reject aliased tails, gaps, invalid offsets, lengths, padding, UTF-8 and t
   ]) assert.throws(() => decodeAbi(schema, "0x" + body));
   const pair = single({ array: "bytes", length: 2 });
   assert.throws(() => decodeAbi(pair, "0x" + prefix + word(64) + word(64) + word(0)));
+  const mixed: AbiSchema = [
+    { name: "label", solType: "string" }, { name: "count", solType: "uint256" }, { name: "raw", solType: "bytes" },
+  ];
+  const mixedPayload = encodeAbi(mixed, { label: "hi", count: 7n, raw: "0xdead" });
+  assert.deepEqual(decodeAbi(mixed, mixedPayload), { label: "hi", count: 7n, raw: "0xdead" });
+  // Swapping tail offsets breaks canonical order even though each tail is well-formed.
+  const swapped = "0x" + word(32) + word(160) + word(7) + word(96) + word(2) + data("dead") + word(2) + data("6869");
+  assert.throws(() => decodeAbi(mixed, swapped));
   assert.throws(() => decodeAbi(single({ array: "bool" }), "0x" + prefix + "f".repeat(64)));
   const value = "\ufeffhello";
   assert.deepEqual(decodeAbi(schema, encodeAbi(schema, { value })), { value });

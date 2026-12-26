@@ -6,13 +6,15 @@ export interface AbiValues { [name: string]: AbiValue }
 
 const limit = 65_536;
 const word = 32;
+const utf8Encoder = new TextEncoder();
+const utf8Decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 function requireAbi(valid: unknown): asserts valid {
   if (!valid) throw new Error("Invalid ABI schema, value or payload.");
 }
 
 type Layout = { dynamic: boolean; head: number } & (
-  | { kind: "tuple"; fields: { name: string; layout: Layout }[] }
+  | { kind: "tuple"; fields: { name: string; layout: Layout }[]; body: number }
   | { kind: "array"; item: Layout; length: number | undefined }
   | { kind: "integer"; signed: boolean; width: number }
   | { kind: "bool" | "address" | "bytes32" | "bytes" | "string" }
@@ -48,8 +50,8 @@ function layout(type: SolType, depth = 0): Layout {
     return { name, layout: layout(field.type, depth + 1) };
   });
   const dynamic = fields.some(field => field.layout.dynamic);
-  const head = dynamic ? word : fields.reduce((size, field) => size + field.layout.head, 0);
-  return { kind: "tuple", fields, dynamic, head };
+  const body = fields.reduce((size, field) => size + field.layout.head, 0);
+  return { kind: "tuple", fields, body, dynamic, head: dynamic ? word : body };
 }
 
 function struct(schema: AbiSchema) {
@@ -68,7 +70,7 @@ export function abiSignature(schema: AbiSchema): string {
   return signature(struct(schema));
 }
 
-function fromHex(value: AbiValue): Uint8Array {
+function fromHex(value: unknown): Uint8Array {
   requireAbi(typeof value === "string" && value.length <= 2 + 2 * limit &&
     value.length % 2 === 0 && /^0x[0-9a-f]*$/.test(value));
   const bytes = new Uint8Array(value.length / 2 - 1);
@@ -119,7 +121,7 @@ function codec(buffer: Uint8Array, writing: boolean) {
       case "tuple": {
         const fields = value && typeof value === "object" && !Array.isArray(value) ? value : undefined;
         requireAbi(!writing || (fields && Object.keys(fields).length === node.fields.length));
-        if (node.dynamic) reserve(node.fields.reduce((total, field) => total + field.layout.head, 0));
+        if (node.dynamic) reserve(node.body);
         let cursor = at;
         return Object.fromEntries(node.fields.map(({ name, layout }) => {
           requireAbi(!fields || Object.hasOwn(fields, name));
@@ -149,7 +151,6 @@ function codec(buffer: Uint8Array, writing: boolean) {
       case "address": case "bytes32": {
         const start = at + (node.kind === "address" ? 12 : 0);
         if (writing) {
-          requireAbi(value !== undefined);
           const bytes = fromHex(value);
           requireAbi(bytes.length === at + word - start);
           buffer.set(bytes, start);
@@ -161,7 +162,7 @@ function codec(buffer: Uint8Array, writing: boolean) {
         let input: Uint8Array | undefined;
         if (writing) {
           requireAbi(typeof value === "string" && value.length <= 2 * limit + 2);
-          input = node.kind === "bytes" ? fromHex(value) : new TextEncoder().encode(value);
+          input = node.kind === "bytes" ? fromHex(value) : utf8Encoder.encode(value);
         }
         const length = size(reserve(word), input?.length);
         const start = reserve(Math.ceil(length / word) * word);
@@ -169,15 +170,14 @@ function codec(buffer: Uint8Array, writing: boolean) {
         requireAbi(buffer.subarray(start + length, end).every(b => b === 0));
         const bytes = buffer.subarray(start, start + length);
         if (node.kind === "bytes") return hex(bytes);
-        const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+        const text = utf8Decoder.decode(bytes);
         requireAbi(!writing || text === value);
         return text;
       }
     }
   }
 
-  return (schema: AbiSchema, values?: AbiValues) => {
-    const root = struct(schema);
+  return (root: Layout, values?: AbiValues) => {
     const result = visit(root, reserve(root.head), 0, values);
     requireAbi(typeof result === "object" && !Array.isArray(result));
     requireAbi(writing || end === buffer.length);
@@ -185,11 +185,16 @@ function codec(buffer: Uint8Array, writing: boolean) {
   };
 }
 
+export function createAbiDecoder(schema: AbiSchema): (payload: string) => AbiValues {
+  const root = struct(schema);
+  return payload => codec(fromHex(payload), false)(root).result;
+}
+
 /** Encode one struct. Use bigint for integers and lowercase 0x hex for binary fields. */
 export function encodeAbi(schema: AbiSchema, values: AbiValues): string {
-  return hex(codec(new Uint8Array(limit), true)(schema, values).bytes);
+  return hex(codec(new Uint8Array(limit), true)(struct(schema), values).bytes);
 }
 
 export function decodeAbi(schema: AbiSchema, payload: string): AbiValues {
-  return codec(fromHex(payload), false)(schema).result;
+  return createAbiDecoder(schema)(payload);
 }

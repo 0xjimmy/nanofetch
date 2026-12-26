@@ -279,7 +279,11 @@ export function createNanoFetchClient({ baseUrl, apiKey, requestFetch = fetch }:
     getPolicy: async (hash: string) => (await resolvePolicy(hash)).policy,
     getSession,
     async observe(input: ObserveRequest) {
-      const { observedAfterMs, policyHash } = input;
+      const observedAfterMs = asPositiveInt(input.observedAfterMs, "observedAfterMs");
+      const { policyHash } = input;
+      if ((input.policy !== undefined) === (policyHash !== undefined)) {
+        throw new Error("Provide exactly one of policy or policyHash.");
+      }
       const body: ObserveRequest = policyHash === undefined
         ? { policy: parsePolicy(input.policy), observedAfterMs }
         : { policyHash, observedAfterMs };
@@ -292,7 +296,7 @@ export function createNanoFetchClient({ baseUrl, apiKey, requestFetch = fetch }:
       return result;
     },
     async getHistory(params: HistoryQuery & { policyHash: string }) {
-      const { policyHash } = params;
+      const policyHash = hashPath(params.policyHash);
       const page = await request("history?" + query(params), value => parseHistoryPage(value, parseObservation), true);
       if (!page.items.length) return page;
       const { verifier } = await resolvePolicy(policyHash);
