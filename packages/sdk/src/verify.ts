@@ -1,20 +1,8 @@
 import { createAbiDecoder } from "./abi.ts";
+import { hashPolicy } from "./policy.ts";
 import type { DecodedPayload, LiveLimits, ObservationResult, Policy, PublicFeedValue, SessionRecord, VerificationOutcome } from "./index.ts";
 
-// Policy allows safe integers only. Sort object keys and preserve array order.
-export function canonicalJson(value: unknown): string {
-  return JSON.stringify(value, (_, item) =>
-    item && typeof item === "object" && !Array.isArray(item)
-      ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]]))
-      : item,
-  );
-}
-
-export async function hashPolicy(policy: Policy): Promise<string> {
-  const bytes = new TextEncoder().encode("nanofetch:policy:v1" + canonicalJson(policy));
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
-  return "0x" + Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join("");
-}
+export { canonicalJson, hashPolicy } from "./policy.ts";
 
 export const mockKeyHash = "0x" + "ab".repeat(32);
 export const mockDeploymentId = "0x" + "cd".repeat(32);

@@ -1,8 +1,12 @@
+import { parseFeedSchema, parsePolicy } from "./policy.ts";
+import { maxPolicyBytes, PolicyError } from "./policy-json.ts";
 import { createPolicyVerifier } from "./verify.ts";
 import type {
-  AbiType, HealthResponse, HistoryPage, HistoryQuery, ObservationResult,
-  ObserveRequest, Policy, PublicFeedValue, SessionRecord, TrackedFeed,
+  HealthResponse, HistoryPage, HistoryQuery, ObservationResult,
+  ObserveRequest, PublicFeedValue, SessionRecord, TrackedFeed,
 } from "./index.ts";
+
+export { parsePolicy };
 
 export class NanoFetchError extends Error {
   readonly status: number;
@@ -81,41 +85,6 @@ function parseHealth(value: unknown): HealthResponse {
   };
 }
 
-function identifier(value: unknown) {
-  if (typeof value !== "string" || !/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(value)) throw new Error("Invalid identifier.");
-  return value;
-}
-
-function namedFields<T>(value: unknown, parse: (field: Record<string, unknown>) => T, fields: string[]) {
-  if (!Array.isArray(value) || !value.length) throw new Error("Invalid schema.");
-  const names = new Set<string>();
-  return value.map(item => {
-    const field = asRecord(item, "schema", ["name", ...fields]);
-    const name = identifier(field.name);
-    if (names.has(name)) throw new Error("Duplicate schema name.");
-    names.add(name);
-    return { name, ...parse(field) };
-  });
-}
-
-function parseAbiType(value: unknown, depth = 0): AbiType {
-  if (depth > 32) throw new Error("Invalid schema depth.");
-  if (typeof value === "string") {
-    if (value === "bool" || value === "address" || value === "bytes32" || value === "bytes" || value === "string") return value;
-    const match = /^(u?int)([1-9][0-9]{0,2})$/.exec(value);
-    const width = Number(match?.[2]);
-    if (width <= 256 && width % 8 === 0) return match?.[1] === "uint" ? `uint${width}` : `int${width}`;
-    throw new Error("Invalid Solidity ABI type.");
-  }
-  const type = asRecord(value, "Solidity ABI type", ["array", "length", "tuple"]);
-  if ("array" in type && !("tuple" in type)) {
-    const array = parseAbiType(type.array, depth + 1);
-    return "length" in type ? { array, length: asPositiveInt(type.length, "array length") } : { array };
-  }
-  if (Object.keys(type).length !== 1 || !("tuple" in type)) throw new Error("Invalid Solidity ABI type.");
-  return { tuple: namedFields(type.tuple, field => ({ type: parseAbiType(field.type, depth + 1) }), ["type"]) };
-}
-
 const categories = ["Crypto", "FX", "Stocks", "Commodities", "Weather", "Other"] as const;
 
 function parseTrackedFeed(value: unknown): TrackedFeed {
@@ -127,7 +96,7 @@ function parseTrackedFeed(value: unknown): TrackedFeed {
     label: asString(obj.label, "feed.label"),
     category,
     source: asString(obj.source, "feed.source"),
-    schema: namedFields(obj.schema, field => ({ type: parseAbiType(field.type) }), ["type"]),
+    schema: parseFeedSchema(obj.schema),
     intervalSeconds: asPositiveInt(obj.intervalSeconds, "feed.intervalSeconds"),
   };
 }
@@ -175,47 +144,6 @@ function parseSession(value: unknown): SessionRecord {
   };
 }
 
-export function parsePolicy(value: unknown): Policy {
-  const obj = asRecord(value, "policy", ["version", "transport", "program", "time"]);
-  const transport = asRecord(obj.transport, "policy.transport", [
-    "method", "url", "headers", "body", "pqHybridTls", "maxHeaderBytes", "maxBodyBytes", "timeoutMs",
-  ]);
-  const program = asRecord(obj.program, "policy.program", ["dslVersion", "bindings", "requires", "outputs"]);
-  const time = asRecord(obj.time, "policy.time", ["maxRequestDurationMs"]);
-  const maxRequestDurationMs = asPositiveInt(time.maxRequestDurationMs, "maxRequestDurationMs", 30_000);
-  const { method, headers, body } = transport;
-  const url = asString(transport.url, "transport.url");
-  if (obj.version !== 1 || program.dslVersion !== 1 || !Array.isArray(program.requires) ||
-      (method !== "GET" && method !== "POST") || (method === "POST") !== (body !== undefined) ||
-      URL.parse(url)?.protocol !== "https:") throw new Error("Invalid policy.");
-  if (headers !== undefined && (!Array.isArray(headers) || !headers.length)) throw new Error("Invalid transport.headers.");
-  const bindings = Object.entries(asRecord(program.bindings, "program.bindings"));
-  return {
-    version: 1,
-    transport: {
-      method, url,
-      ...(headers && { headers: headers.map(item => {
-        const header = asRecord(item, "header", ["k", "v"]);
-        return { k: asString(header.k, "header.k"), v: asString(header.v, "header.v") };
-      }) }),
-      ...(body !== undefined && { body: asString(body, "transport.body") }),
-      pqHybridTls: asBoolean(transport.pqHybridTls, "transport.pqHybridTls"),
-      maxHeaderBytes: asPositiveInt(transport.maxHeaderBytes, "maxHeaderBytes", 16_384),
-      maxBodyBytes: asPositiveInt(transport.maxBodyBytes, "maxBodyBytes", 1_048_576),
-      timeoutMs: asPositiveInt(transport.timeoutMs, "timeoutMs", maxRequestDurationMs),
-    },
-    program: {
-      dslVersion: 1,
-      bindings: Object.fromEntries(bindings.map(([name, expr]) => [identifier(name), asString(expr, "binding")])),
-      requires: program.requires.map(item => asString(item, "guard")),
-      outputs: namedFields(program.outputs, field => ({
-        type: parseAbiType(field.type), expr: asString(field.expr, "output.expr"),
-      }), ["type", "expr"]),
-    },
-    time: { maxRequestDurationMs },
-  };
-}
-
 export function parseHistoryPage<T>(value: unknown, parseItem: (item: unknown) => T): HistoryPage<T> {
   const obj = asRecord(value, "history page", ["items", "nextCursor"]);
   if (!Array.isArray(obj.items) || obj.items.length > 100) throw new Error("Invalid history page items.");
@@ -231,21 +159,48 @@ export async function readApiResponse(response: Response): Promise<unknown> {
   throw new NanoFetchError(response.status, asString(error.code, "error.code"), asString(error.message, "error.message"));
 }
 
+async function readPolicy(response: Response) {
+  if (!response.ok) await readApiResponse(response);
+  const reader = response.body?.getReader();
+  if (!reader) throw new PolicyError("policy", "Missing response body.");
+  const bytes = new Uint8Array(maxPolicyBytes);
+  let size = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (size + value.length > maxPolicyBytes) {
+        await reader.cancel();
+        throw new PolicyError("policy", "Response exceeds 65,536 bytes.");
+      }
+      bytes.set(value, size);
+      size += value.length;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return parsePolicy(bytes.subarray(0, size));
+}
+
 export function createNanoFetchClient({ baseUrl, apiKey, requestFetch = fetch }: {
   baseUrl: string;
   apiKey?: string;
   requestFetch?: (url: URL, init: RequestInit) => Promise<Response>;
 }) {
-  async function request<T>(path: string, parse: (value: unknown) => T, paid = false, body?: ObserveRequest): Promise<T> {
+  async function send(path: string, paid = false, body?: ObserveRequest) {
     const headers = new Headers();
     if (paid) {
       headers.set("Idempotency-Key", crypto.randomUUID());
       if (apiKey) headers.set("X-API-Key", apiKey);
     }
     if (body) headers.set("Content-Type", "application/json");
-    const response = await requestFetch(new URL("/api/" + path, baseUrl), {
+    return requestFetch(new URL("/api/" + path, baseUrl), {
       headers, redirect: "error", ...(body && { method: "POST", body: JSON.stringify(body) }),
     });
+  }
+
+  async function request<T>(path: string, parse: (value: unknown) => T, paid = false, body?: ObserveRequest): Promise<T> {
+    const response = await send(path, paid, body);
     return parse(await readApiResponse(response));
   }
 
@@ -256,7 +211,7 @@ export function createNanoFetchClient({ baseUrl, apiKey, requestFetch = fetch }:
   }
 
   async function resolvePolicy(hash: string) {
-    const policy = await request("policies/" + hashPath(hash), parsePolicy);
+    const policy = await readPolicy(await send("policies/" + hashPath(hash)));
     const verifier = await createPolicyVerifier(policy);
     if (verifier.policyHash !== hash) throw new Error("Policy hash mismatch.");
     return { policy, verifier };

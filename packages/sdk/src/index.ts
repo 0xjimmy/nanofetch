@@ -108,4 +108,5 @@ export interface LiveLimits {
 export { abiSignature, decodeAbi, encodeAbi, type AbiSchema, type AbiValue, type AbiValues } from "./abi.ts";
 export * from "./client.ts";
 export * from "./verify.ts";
+export { PolicyError, hashRequest, serializeRequest } from "./policy.ts";
 export * from "./access.ts";
