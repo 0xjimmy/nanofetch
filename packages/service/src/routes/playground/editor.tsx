@@ -1,12 +1,14 @@
+import { useSignal } from "@preact/signals";
+import { useRef } from "preact/hooks";
+import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import type { Policy } from "@nanofetch/sdk";
 import { Button } from "@/components/ui/button";
-import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field";
+import { Field, FieldDescription, FieldError, FieldLabel, FieldSet } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
-import { Panel } from "@/layout";
-import { approvedRequest, sourceField, type ResponseField } from "./draft";
+import { appendFields, approvedRequest, changeSource, changeType, previewOutput, sourcePath, type Output, type ResponseField } from "./draft";
 import type { usePreview } from "./preview";
 
 type Props = {
@@ -23,110 +25,230 @@ type Props = {
 
 export function Editor({ draft, raw, error, invalidJson, fields, responseError, preview, onChange, onJson }: Props) {
   const { transport, program } = draft;
-  const changeRequest = (next: Policy["transport"]) => onChange({ ...draft, transport: next });
   const approved = approvedRequest(transport);
-  const response = preview.state;
-  return <Tabs defaultValue="fields" class="min-w-0 gap-4">
-    <TabsList aria-label="Policy editor">
-      <TabsTrigger value="fields" disabled={invalidJson}>Editor</TabsTrigger>
-      <TabsTrigger value="json">Policy JSON</TabsTrigger>
-    </TabsList>
-    <TabsContent value="fields" class="space-y-4">
-      <Panel title="Request">
-        <div class="grid grid-cols-[6rem_minmax(0,1fr)] gap-3">
-          <Field>
-            <FieldLabel id="method-label">Method</FieldLabel>
-            <Select value={transport.method} onValueChange={method => {
-              const { body, ...rest } = transport;
-              changeRequest(method === "POST"
-                ? { ...rest, method: "POST", body: body ?? "{}" } : { ...rest, method: "GET" });
-            }}>
-              <SelectTrigger aria-labelledby="method-label"><SelectValue placeholder={transport.method} /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="GET">GET</SelectItem>
-                <SelectItem value="POST">POST</SelectItem>
-              </SelectContent>
-            </Select>
-          </Field>
-          <Field class="min-w-0">
-            <FieldLabel for="url">Public HTTPS URL</FieldLabel>
-            <Input id="url" type="url" spellcheck={false} class="font-mono" required value={transport.url}
-              placeholder="https://api.example.com/price" onInput={event => changeRequest({ ...transport, url: event.currentTarget.value })} />
-          </Field>
+  const ids = useRef({ next: 0, map: new WeakMap<Output, number>() });
+  const rowId = (output: Output) => {
+    let id = ids.current.map.get(output);
+    if (id === undefined) ids.current.map.set(output, id = ++ids.current.next);
+    return id;
+  };
+  const changeRequest = (next: Policy["transport"]) => onChange({ ...draft, transport: next });
+  const changeOutputs = (outputs: Output[]) => onChange({ ...draft, program: { ...program, outputs } });
+  return <>
+    {invalidJson && <div class="flex flex-wrap items-center gap-2">
+      <FieldError>Policy JSON has errors. The form shows the previous draft.</FieldError>
+      <Button size="sm" variant="outline" onClick={() => onChange(draft)}>Restore previous draft</Button>
+    </div>}
+    <TabsContent value="form">
+      <FieldSet disabled={invalidJson} class="min-w-0">
+        <div class="grid grid-cols-[5.5rem_minmax(0,1fr)] gap-2 sm:grid-cols-[6rem_minmax(0,1fr)]">
+          <Select value={transport.method} onValueChange={method => {
+            const { body, ...rest } = transport;
+            changeRequest(method === "POST"
+              ? { ...rest, method: "POST", body: body ?? "{}" } : { ...rest, method: "GET" });
+          }}>
+            <SelectTrigger aria-label="Method"><SelectValue placeholder={transport.method} /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="GET">GET</SelectItem>
+              <SelectItem value="POST">POST</SelectItem>
+            </SelectContent>
+          </Select>
+          <Input aria-label="Public HTTPS URL" type="url" spellcheck={false} class="min-w-0 font-mono" required
+            value={transport.url} placeholder="https://api.example.com/price"
+            onInput={event => changeRequest({ ...transport, url: event.currentTarget.value })} />
         </div>
-        {transport.method === "POST" && <Field>
-          <FieldLabel for="body">Request body</FieldLabel>
-          <Textarea id="body" rows={3} class="font-mono" value={transport.body}
-            onInput={event => changeRequest({ ...transport, body: event.currentTarget.value })} />
-        </Field>}
-      </Panel>
-      <Panel title="Response">
-        <Field>
-          <div class="flex items-center justify-between gap-2">
-            <FieldLabel for="response">Response JSON</FieldLabel>
-            <Button type="button" size="sm" variant="outline" disabled={!approved || response.kind === "Loading"}
-              onClick={() => preview.load(transport)}>{response.kind === "Loading" ? "Fetching…" : "Fetch response"}</Button>
-          </div>
-          <Textarea id="response" rows={6} class="font-mono text-xs" spellcheck={false} value={response.text}
-            aria-invalid={!!responseError} placeholder="Paste a JSON response" onInput={event => preview.paste(event.currentTarget.value)} />
-          <FieldDescription>{!approved ? "Only exact catalog requests support fetch. Paste JSON for this request."
-            : response.kind === "Fetched" ? "Fetched " + new Date(response.fetchedAtMs).toISOString() + " · Cached for up to 24 hours."
-            : response.kind === "Example" ? "Catalog example. Fetch a response or paste JSON."
-            : "Paste JSON to stop automatic updates."}</FieldDescription>
-          <FieldError>{response.kind === "Failed" ? response.error : responseError}</FieldError>
-        </Field>
-      </Panel>
-      <Panel title="Policy">
-        {program.outputs.map((output, index) => {
-          function update(next: typeof output) {
-            const outputs = program.outputs.map((item, i) => i === index ? next : item);
-            onChange({ ...draft, program: { ...program, outputs } });
-          }
-          return <div key={index} class="space-y-3">
-            <div class="grid gap-3 sm:grid-cols-2">
-              <Field class="min-w-0">
-                <FieldLabel for={"name-" + index}>Output name</FieldLabel>
-                <Input id={"name-" + index} value={output.name} onInput={event => update({ ...output, name: event.currentTarget.value })} />
-              </Field>
-              <Field class="min-w-0">
-                <FieldLabel id={"path-" + index}>Response field</FieldLabel>
-                <Select disabled={!fields.length} value={sourceField(output, fields)?.path ?? ""}
-                  onValueChange={path => {
-                    const field = fields.find(item => item.path === path);
-                    if (field) update(field.output);
-                  }}>
-                  <SelectTrigger aria-labelledby={"path-" + index}><SelectValue placeholder="Select a field" /></SelectTrigger>
-                  <SelectContent>{fields.map(item => <SelectItem key={item.path} value={item.path}>{item.path}</SelectItem>)}</SelectContent>
-                </Select>
-              </Field>
-            </div>
+        <details class="-mt-2 text-sm" open={transport.method === "POST"}>
+          <summary class="w-fit cursor-pointer">Request settings</summary>
+          <div class="mt-2 grid gap-2 sm:grid-cols-2">
+            {transport.method === "POST" && <Field>
+              <FieldLabel for="body">Request body</FieldLabel>
+              <Textarea id="body" rows={3} class="font-mono" value={transport.body}
+                onInput={event => changeRequest({ ...transport, body: event.currentTarget.value })} />
+            </Field>}
             <Field>
-              <FieldLabel for={"expr-" + index}>Expression</FieldLabel>
-              <Input id={"expr-" + index} class="font-mono" spellcheck={false} value={output.expr}
-                onInput={event => update({ ...output, expr: event.currentTarget.value })} />
+              <FieldLabel for="timeout">Timeout (ms)</FieldLabel>
+              <Input id="timeout" type="number" min="1" max={draft.time.maxRequestDurationMs} value={transport.timeoutMs}
+                onInput={event => changeRequest({ ...transport, timeoutMs: Number(event.currentTarget.value) })} />
+              <FieldDescription>Edit public headers and size limits in Policy JSON.</FieldDescription>
             </Field>
-            {program.outputs.length > 1 && <Button type="button" size="sm" variant="outline"
-              onClick={() => onChange({ ...draft, program: { ...program, outputs: program.outputs.filter((_, i) => i !== index) } })}>
-              Remove output
-            </Button>}
-          </div>;
-        })}
-        <Button type="button" variant="outline" size="sm" onClick={() => {
-          let n = program.outputs.length + 1;
-          while (program.outputs.some(output => output.name === "value" + n)) n++;
-          const outputs = [...program.outputs, { name: "value" + n, type: "string" as const, expr: "" }];
-          onChange({ ...draft, program: { ...program, outputs } });
-        }}>Add output</Button>
-        <FieldDescription>Select a field to set its name, type and expression. Edit types, bindings and guards in Policy JSON.</FieldDescription>
-      </Panel>
+          </div>
+        </details>
+      </FieldSet>
     </TabsContent>
     <TabsContent value="json">
-      <Field>
-        <FieldLabel for="policy">Policy JSON</FieldLabel>
-        <Textarea id="policy" rows={24} class="font-mono leading-relaxed" spellcheck={false}
-          value={raw ?? JSON.stringify(draft, null, 2)} aria-invalid={!!error} onInput={event => onJson(event.currentTarget.value)} />
-      </Field>
+      <Textarea aria-label="Policy JSON" id="policy" rows={10} class="font-mono leading-relaxed" spellcheck={false}
+        value={raw ?? JSON.stringify(draft, null, 2)} aria-invalid={!!error} onInput={event => onJson(event.currentTarget.value)} />
     </TabsContent>
-    <FieldError>{error}</FieldError>
-  </Tabs>;
+    {!invalidJson && <FieldError>{error}</FieldError>}
+    <FieldSet disabled={invalidJson} class="min-w-0">
+      <div class="grid items-start gap-4 md:grid-cols-[minmax(0,4fr)_minmax(0,5fr)]">
+        <Response transport={approved?.policy.transport} fields={fields} preview={preview} outputs={program.outputs} error={responseError}
+          onAdd={selected => changeOutputs(appendFields(program.outputs, selected))} />
+        <section class="min-w-0 divide-y border">
+          <div class="flex items-center justify-between p-3">
+            <h2 class="text-base">Outputs</h2>
+            <Button variant="outline" size="sm" onClick={() => {
+              let n = program.outputs.length + 1;
+              while (program.outputs.some(output => output.name === "value" + n)) n++;
+              changeOutputs([...program.outputs, { name: "value" + n, type: "string", expr: "" }]);
+            }}>Add output</Button>
+          </div>
+          {program.outputs.map((output, index) => {
+            const id = rowId(output);
+            return <OutputRow key={id} output={output} index={index} fields={fields}
+              update={next => {
+                ids.current.map.set(next, id);
+                changeOutputs(program.outputs.map((item, i) => i === index ? next : item));
+              }}
+              remove={() => changeOutputs(program.outputs.filter((_, i) => i !== index))} />;
+          })}
+          <FieldDescription class="p-3">Local previews do not check guards or signatures.</FieldDescription>
+        </section>
+      </div>
+    </FieldSet>
+    <FieldError>{responseError}</FieldError>
+  </>;
+}
+
+const types = ["string", "bool", "uint32", "uint64", "uint128", "uint256", "int32", "int256", "bytes", "bytes32", "address"] as const satisfies readonly Output["type"][];
+
+function OutputRow({ output, index, fields, update, remove }: {
+  output: Output; index: number; fields: ResponseField[]; update: (output: Output) => void; remove: () => void;
+}) {
+  const source = sourcePath(output);
+  const empty = !output.expr.trim();
+  const type = typeof output.type === "string" ? output.type : JSON.stringify(output.type);
+  const value = previewOutput(output, fields);
+  const editing = useSignal(empty);
+  return <div class="space-y-2 p-3">
+    <div class="flex items-center justify-between gap-2 md:hidden">
+      <span class="min-w-0 truncate font-mono text-sm" title={source}>{output.name || "Unnamed"} · {type}</span>
+      <Button variant="outline" size="sm" aria-expanded={editing.value}
+        onClick={() => { editing.value = !editing.value; }}>{editing.value ? "Collapse" : "Edit"}</Button>
+    </div>
+    <div class={editing.value ? "space-y-2" : "space-y-2 max-md:hidden"}>
+      <div class="grid grid-cols-2 gap-2 lg:grid-cols-3">
+        <Field class="min-w-0 max-lg:col-span-2">
+          <FieldLabel id={"source-" + index}>Source</FieldLabel>
+          <Select disabled={!fields.length || (!empty && !source)} value={source ?? ""}
+            onValueChange={path => update(changeSource(output, path))}>
+            <SelectTrigger aria-labelledby={"source-" + index}><SelectValue placeholder={source ?? (empty ? "Select field" : "Expression")} /></SelectTrigger>
+            <SelectContent>{fields.map(item => <SelectItem key={item.path} value={item.path}>{item.path}</SelectItem>)}</SelectContent>
+          </Select>
+        </Field>
+        <Field class="min-w-0">
+          <FieldLabel for={"name-" + index}>Output name</FieldLabel>
+          <Input id={"name-" + index} value={output.name} onInput={event => update({ ...output, name: event.currentTarget.value })} />
+        </Field>
+        <Field class="min-w-0">
+          <FieldLabel id={"type-" + index}>Type</FieldLabel>
+          <Select value={type} onValueChange={next => {
+            const match = types.find(item => item === next);
+            if (match) update(changeType(output, match));
+          }}>
+            <SelectTrigger aria-labelledby={"type-" + index}><SelectValue placeholder={type} /></SelectTrigger>
+            <SelectContent>{types.map(item => <SelectItem key={item} value={item}>{item}</SelectItem>)}</SelectContent>
+          </Select>
+        </Field>
+      </div>
+      <Field>
+        <FieldLabel for={"expr-" + index}>Conversion · Expression</FieldLabel>
+        <Input id={"expr-" + index} class="font-mono text-xs" spellcheck={false} value={output.expr}
+          onInput={event => update({ ...output, expr: event.currentTarget.value })} />
+      </Field>
+    </div>
+    <div class="flex items-center justify-between gap-2">
+      <output class="min-w-0 text-sm wrap-anywhere">
+        <span class="block text-xs text-muted-foreground">Output preview</span>
+        <strong class="font-mono">{value ?? "Preview unavailable"}</strong>
+      </output>
+      <Button size="sm" variant="ghost" aria-label={"Remove output " + (output.name || index + 1)} onClick={remove}>Remove</Button>
+    </div>
+  </div>;
+}
+
+function Response({ transport, fields, preview, outputs, error, onAdd }: {
+  transport: Policy["transport"] | undefined; fields: ResponseField[]; preview: Props["preview"]; outputs: Output[]; error: string | undefined;
+  onAdd: (fields: ResponseField[]) => void;
+}) {
+  const response = preview.state;
+  const view = useSignal(transport || (fields.length && !error) ? "fields" : "json");
+  const query = useSignal("");
+  const selected = useSignal<string[]>([]);
+  const paths = new Set(outputs.map(sourcePath));
+  const chosen = new Set(selected.value);
+  const term = query.value.trim().toLowerCase();
+  const filtered = term ? fields.filter(field => field.path.toLowerCase().includes(term)) : fields;
+  function list(multiple: boolean) {
+    return <div class="min-w-0 space-y-2">
+      <Input type="search" aria-label="Search response fields" placeholder="Search fields" value={query.value}
+        onInput={event => { query.value = event.currentTarget.value; }} />
+      <div class="max-h-44 divide-y overflow-auto">
+        {!filtered.length && <FieldDescription>{fields.length ? "No matching fields." : response.kind === "Loading" ? "Loading…" : "Paste JSON to select fields."}</FieldDescription>}
+        {filtered.map(field => {
+          const added = paths.has(field.path);
+          const checked = chosen.has(field.path);
+          const label = <span class="grid min-w-0 flex-1 grid-cols-2 gap-2 font-mono text-xs wrap-anywhere">
+            <span>{field.path}</span><span class="text-muted-foreground">{JSON.stringify(field.value)}</span>
+          </span>;
+          return multiple ? <label key={field.path} class="flex min-h-11 cursor-pointer items-center gap-2 py-2">
+            <input type="checkbox" data-slot="checkbox" disabled={added} checked={added || checked}
+              onChange={() => { selected.value = checked ? selected.value.filter(path => path !== field.path) : [...selected.value, field.path]; }} />
+            {label}
+          </label> : <div key={field.path} class="flex min-h-11 items-center gap-2 py-1">
+            {label}
+            <Button size="sm" variant="ghost" disabled={added} aria-label={(added ? "Selected " : "Add ") + field.path}
+              onClick={() => onAdd([field])}>{added ? "Selected" : "Add"}</Button>
+          </div>;
+        })}
+      </div>
+    </div>;
+  }
+  return <section class={"min-w-0 space-y-2 border p-3 " + (response.text && !error && view.value === "fields" ? "max-md:order-last" : "")}>
+    <Tabs value={view} class="gap-3">
+      <div class="flex items-center justify-between gap-2">
+        <h2 class="text-base">Response</h2>
+        <TabsList aria-label="Response view" variant="line">
+          <TabsTrigger value="fields">Fields</TabsTrigger>
+          <TabsTrigger value="json">JSON</TabsTrigger>
+        </TabsList>
+      </div>
+      <TabsContent value="fields">
+        <div class="max-md:hidden">{list(false)}</div>
+        <div class="md:hidden">
+          <Dialog>
+            <DialogTrigger class="w-full" variant="outline" disabled={!fields.length}
+              onClick={() => { selected.value = []; query.value = ""; }}>Select fields</DialogTrigger>
+            <DialogContent class="min-w-0">
+              <DialogTitle>Select fields</DialogTitle>
+              <DialogDescription>Checked fields include existing outputs.</DialogDescription>
+              {list(true)}
+              <DialogClose disabled={!selected.value.length} onClick={() => {
+                onAdd(fields.filter(field => chosen.has(field.path)));
+              }}>Add selected ({selected.value.length})</DialogClose>
+            </DialogContent>
+          </Dialog>
+        </div>
+      </TabsContent>
+      <TabsContent value="json" class="space-y-2">
+        <Textarea aria-label="Response JSON" rows={6} class="font-mono text-xs" spellcheck={false}
+          value={response.text} aria-invalid={!!error} placeholder="Paste sample JSON"
+          onInput={event => preview.paste(event.currentTarget.value)} />
+        {fields.length > 0 && <Button size="sm" variant="outline" onClick={() => { view.value = "fields"; }}>Show fields</Button>}
+      </TabsContent>
+    </Tabs>
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <FieldDescription role="status" class="text-xs">
+        {response.kind === "Fetched" ? <>Fetched <time dateTime={new Date(response.fetchedAtMs).toISOString()}>{new Date(response.fetchedAtMs).toLocaleString()}</time> · Cached for up to 24 hours</>
+          : response.kind === "Example" ? "Catalog example"
+          : response.kind === "Loading" ? "Fetching sample…"
+          : response.text ? "Pasted sample" : "Paste a JSON response from your API."}
+      </FieldDescription>
+      {transport && response.kind !== "Loading" && response.kind !== "Fetched" &&
+        <Button variant="outline" size="sm" onClick={() => preview.load(transport)}>
+          {response.kind === "Failed" ? "Retry" : "Fetch response"}
+        </Button>}
+    </div>
+    <FieldError>{response.kind === "Failed" && response.error}</FieldError>
+  </section>;
 }

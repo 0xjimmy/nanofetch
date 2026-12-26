@@ -65,6 +65,7 @@ export function usePreview(initial: Transport) {
   function change(transport: Transport, reset = false) {
     cancel();
     if (reset) automatic.current = false;
+    else if (state.peek().kind === "Pasted" && state.peek().text) return;
     if (automatic.current && approvedRequest(transport)) load(transport, 450);
     else state.value = example(transport);
   }
