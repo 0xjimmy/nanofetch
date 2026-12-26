@@ -7,11 +7,11 @@ import { DataTable } from "@/layout";
 const request = `import { createNanoFetchClient, verifyLive } from "@nanofetch/sdk";
 
 const api = createNanoFetchClient({
-  baseUrl: "http://127.0.0.1:5173",
-  apiKey: "mock-local"
+  baseUrl: process.env.NANOFETCH_URL!,
+  apiKey: process.env.NANOFETCH_API_KEY!
 });
 const feeds = await api.getFeeds();
-const feed = feeds.find(item => item.label === "ETH/USD");
+const feed = feeds.find(item => item.label.startsWith("ETH/USD"));
 if (!feed) throw new Error("Feed unavailable");
 
 const observedAfterMs = Date.now() - 60_000;
@@ -23,7 +23,7 @@ const verification = `const session = await api.getSession(result.keyHash);
 const check = verifyLive(result, session,
   feed.policyHash, { observedAfterMs });
 if (!check.ok) throw new Error(check.error);
-console.log(check.values.priceUsd);`;
+console.log(result.payload);`;
 
 type Chapter = {
   path: string;
@@ -36,11 +36,10 @@ type Chapter = {
 export const chapters: Chapter[] = [
   {
     path: "/docs", title: "Quickstart", heading: "Verify your first feed",
-    intro: "Request a sample ETH/USD value. Inspect the receipt and check its age before you use the price.",
+    intro: "Request an ETH/USD observation. Inspect the receipt and check its age before you use the price.",
     sections: [
-      { id: "request", label: "Sample request", body: () => <>
-        <p>Run <code>pnpm dev</code> in the repository root. Run this example in the workspace with the local SDK.
-          The mock accepts a 60-second age limit and charges no money.</p>
+      { id: "request", label: "Request a feed", body: () => <>
+        <p>Set <code>NANOFETCH_URL</code> and <code>NANOFETCH_API_KEY</code> on your server. This request accepts observations up to 60 seconds old. Check the gateway price before you run it.</p>
         <CodeBlock label="observe.ts" language="ts" code={request} copyable={false} size="sm" wrap />
         <a class="link inline-block" href="/playground">Try the guided builder →</a>
       </> },
@@ -63,15 +62,15 @@ export const chapters: Chapter[] = [
       { id: "deployments", label: "Verifier deployments", body: () =>
         <Accordion>
           <AccordionItem value="preview">
-            <AccordionTrigger>Can I use a preview receipt in production?</AccordionTrigger>
-            <AccordionContent>The preview uses sample data. Review the <a class="link" href="/docs/deployments">deployment and trust assumptions</a> before using a live feed.</AccordionContent>
+            <AccordionTrigger>Does a Builder preview include a receipt?</AccordionTrigger>
+            <AccordionContent>No. A preview shows an unsigned response. Review the <a class="link" href="/docs/deployments">deployment and trust assumptions</a> before using a live feed.</AccordionContent>
           </AccordionItem>
         </Accordion> },
     ],
   },
   {
     path: "/docs/payments", title: "Payments", heading: "Pay for a request",
-    intro: "The local gateway simulates payments. You can try each method in Builder without a charge.",
+    intro: "Choose API key, x402 or MPP. Generating integration code in Builder is free.",
     sections: [
       { id: "access", label: "Access methods", body: () => <>
         <p>Use one method per request. Keep real API keys on your server.</p>
@@ -119,7 +118,7 @@ export const chapters: Chapter[] = [
   },
   {
     path: "/docs/deployments", title: "Deployments & trust", heading: "Choose a verifier",
-    intro: "The preview uses simulated receipts. It does not publish production verifier addresses.",
+    intro: "Confirm the deployment and verifier before you accept a receipt.",
     sections: [
       { id: "deployment", label: "Deployment", body: () => <p>Pin the expected deployment and policy before requesting live data. Check that the verifier uses the same deployment as the gateway.</p> },
       { id: "session", label: "Signing session", body: () => <p>Look up the signing session with the receipt’s <code>keyHash</code>. Two observations can use the same session. Check each receipt separately.</p> },

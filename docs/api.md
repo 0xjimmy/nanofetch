@@ -18,6 +18,9 @@ The local service simulates payments and receipts. It cannot verify Nitro regist
 | `GET /api/sessions/{keyHash}` | Free | One public key, registration proof and session fields |
 | `GET /api/policies/{policyHash}` | Free | One stored canonical policy |
 | `GET /api/feeds` | Free | Tracked policy hashes, schemas and collection intervals |
+| `GET /api/feeds/summary` | Free | Tracked feeds with up to 48 recent public values each |
+| `GET /api/feeds/{policyHash}/series` | Free | UTC chart buckets for a numeric feed |
+| `POST /api/preview` | Free | Unsigned JSON response for an approved Builder request |
 | `GET /api/feeds/{policyHash}/latest` | Free | Latest tracked value |
 | `GET /api/feeds/{policyHash}/history` | Free | Page of tracked values |
 | `GET /api/health` | Free | Service readiness without operator details |
@@ -27,6 +30,28 @@ Public value routes show tracked observations immediately after the [archive com
 Each row contains only `payload` and `observedAtMs`.
 Omit signatures, key references, registration proofs and links to private objects.
 A public read never starts collection or wakes a host.
+
+### Builder preview
+
+Send a JSON object with `method`, `url` and, for an approved read-only POST, the exact `body` string.
+The gateway matches the complete request against the [preview sources](../packages/service/src/catalog.ts).
+It builds a new request with fixed headers. It does not forward incoming headers, credentials or redirects.
+The preview handler accepts up to 8 KiB of input. The catalog sets the response size and timeout.
+
+Success returns `{data, fetchedAtMs}`. A failure returns `{error}` with a message string.
+The gateway can reuse a successful preview for up to 24 hours. The key includes the method, exact URL with query and body.
+A preview never creates an observation, verifies a policy or starts a purchase.
+For other requests, paste JSON in Builder to inspect fields locally.
+
+### Public chart data
+
+The summary returns an array of `{feed, items}` objects. Each list of values starts with the newest observation.
+For a series, send `from`, `to` and `bucket` in milliseconds. Use a positive bucket width.
+The range includes `from` and excludes `to`. It can span up to 30 days and 180 bucket widths.
+The response contains `items` in ascending order. Each item has `time`, `open`, `high`, `low` and `close`.
+The bucket start is a multiple of the width since the Unix epoch. A range can intersect two partial buckets.
+The gateway omits empty buckets. The chart uses the displayed units of the feed and only the observations in the range.
+Use raw payloads for exact arithmetic.
 
 ### SDK verification by route
 

@@ -1,17 +1,15 @@
+import Catalog from "./catalog";
 import { island } from "../../../tooling/preact/server";
 import { featuredFeeds, volumeURL } from "@/lib/feeds";
 import { FeedSearch } from "@/components/feed-picker";
-import { FeedGlyph } from "@/components/feed-glyph";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
-import { TableCell, TableRow } from "@/components/ui/table";
-import { DataTable, formatValue } from "@/layout";
-import { UseFeed } from "../feeds/shared";
-import type { loadSummaries } from "../feeds/data";
+import { type TrackedFeed } from "@nanofetch/sdk";
 
 const Search = island("search", FeedSearch);
-type Items = Awaited<ReturnType<typeof loadSummaries>>;
+type Props = { feeds: TrackedFeed[] };
+const Featured = island("featured", Catalog);
 
 function Horizon({ position }: { position: "catalog" | "proof" | "footer" }) {
   const height = { catalog: "h-16", proof: "h-10", footer: "h-8" }[position];
@@ -20,7 +18,7 @@ function Horizon({ position }: { position: "catalog" | "proof" | "footer" }) {
   </div>;
 }
 
-function Hero({ items }: { items: Items }) {
+function Hero({ feeds }: Props) {
   return <section id="hero" class="ruled pt-14 md:pt-28">
     <div class="frame-inset mx-auto max-w-[780px] space-y-6 text-center">
       <Badge variant="secondary" class="gap-2 px-3 py-1 tracking-[.04em] uppercase">
@@ -28,40 +26,12 @@ function Hero({ items }: { items: Items }) {
       </Badge>
       <h1 class="page-title">What data does your app need?</h1>
       <p class="mx-auto max-w-[560px] text-pretty text-muted-foreground">
-        Pick a feed or paste any public API URL to get verifiable fields for your app or contract.
+        Choose a feed or enter a public API URL to define the fields your app needs.
       </p>
-      <div class="pt-2"><Search props={{ feeds: items.map(item => item.feed) }} /></div>
+      <div class="pt-2"><Search props={{ feeds: feeds }} /></div>
     </div>
     <img src="/mountains.svg" width="1200" height="220" alt="" draggable={false}
       class="alpine-panorama pointer-events-none mt-8 select-none md:mt-16" />
-  </section>;
-}
-
-function Catalog({ items }: { items: Items }) {
-  const latest = new Map(items.map(item => [item.feed.policyHash, item.latest]));
-  return <section id="catalog" class="ruled landing-band space-y-6">
-    <div class="flex flex-wrap items-end justify-between gap-6">
-      <h2 class="section-title">Curated feeds</h2>
-      <Button asChild variant="outline" class="bg-muted">
-        <a href="/feeds">All feeds →</a>
-      </Button>
-    </div>
-    <div class="catalog-table">
-      <DataTable headings={["Feed", "Category", "Source", "Value", ""]}>
-        {featuredFeeds(items.map(item => item.feed)).map(feed => {
-          const row = latest.get(feed.policyHash);
-          return <TableRow key={feed.policyHash} class="feed-row">
-            <TableCell><a class="inline-flex items-center gap-2 font-semibold hover:underline" href={"/feeds/" + feed.policyHash}>
-              <FeedGlyph feed={feed} />{feed.label}
-            </a></TableCell>
-            <TableCell>{feed.category}</TableCell>
-            <TableCell>{feed.source}</TableCell>
-            <TableCell>{row ? formatValue(feed, row) : "Unavailable"}</TableCell>
-            <TableCell><UseFeed feed={feed} /></TableCell>
-          </TableRow>;
-        })}
-      </DataTable>
-    </div>
   </section>;
 }
 
@@ -70,7 +40,7 @@ function CustomFeed() {
     <div class="landing-band space-y-4 border-b lg:col-span-5 lg:border-r lg:border-b-0">
       <h2 class="section-title" data-rail-start>Use your own API</h2>
       <p class="text-pretty text-muted-foreground">
-        Extract any field from a public HTTPS endpoint—such as 24h ETH/USD volume from Coinbase.
+        Select a field from a public HTTPS response. This example uses 24-hour ETH/USD volume from Coinbase.
       </p>
       <Button asChild>
         <a href={"/playground?url=" + encodeURIComponent(volumeURL)}>Open builder →</a>
@@ -144,11 +114,11 @@ function SelfHosting() {
   </section>;
 }
 
-export function Home({ items }: { items: Items }) {
+export function Home({ feeds }: Props) {
   return <>
-    <Hero items={items} />
+    <Hero feeds={feeds} />
     <Horizon position="catalog" />
-    <Catalog items={items} />
+    <Featured props={{ feeds: featuredFeeds(feeds) }} />
     <CustomFeed />
     <Horizon position="proof" />
     <Verification />

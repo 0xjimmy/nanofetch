@@ -1,3 +1,4 @@
+import { preview } from "./preview";
 import { hashPolicy, type ErrorResponse, type PublicFeedValue } from "@nanofetch/sdk";
 import type { GatewayStore, PageRequest } from "../../cloudflare/store.ts";
 import { hash, integer, InvalidRequest, PayloadTooLarge, readObservation } from "./validation.ts";
@@ -41,7 +42,7 @@ async function mockPayment(request: Request) {
 }
 
 async function route(request: Request, { pathname, searchParams }: URL, store: GatewayStore) {
-  const match = /^\/api\/(health|feeds|observe|history|(?:sessions|policies)\/([^/]+)|feeds\/([^/]+)\/(latest|history))$/.exec(pathname);
+  const match = /^\/api\/(health|feeds|feeds\/summary|observe|history|(?:sessions|policies)\/([^/]+)|feeds\/([^/]+)\/(latest|history|series))$/.exec(pathname);
   if (!match) return error(404, "NOT_FOUND", "Unknown API route.");
   const method = pathname === "/api/observe" ? "POST" : "GET";
   if (request.method !== method) {
@@ -51,7 +52,7 @@ async function route(request: Request, { pathname, searchParams }: URL, store: G
   }
 
   const paidHistory = pathname === "/api/history";
-  const allowed = paidHistory || match[4] === "history" ? ["from", "to", "limit", "cursor"] : [];
+  const allowed = match[4] === "series" ? ["from", "to", "bucket"] : paidHistory || match[4] === "history" ? ["from", "to", "limit", "cursor"] : [];
   if (paidHistory) allowed.push("policyHash");
   for (const name of searchParams.keys()) {
     if (!allowed.includes(name) || searchParams.getAll(name).length !== 1) {
@@ -62,6 +63,11 @@ async function route(request: Request, { pathname, searchParams }: URL, store: G
   const missing = () => error(404, "POLICY_NOT_FOUND", "Unknown policy hash.");
   if (pathname === "/api/health") return Response.json(store.health);
   if (pathname === "/api/feeds") return Response.json(store.feeds);
+  if (pathname === "/api/feeds/summary") {
+    return Response.json(store.feeds.map(feed => ({
+      feed, items: store.recent(feed.policyHash).map(publicValue),
+    })));
+  }
   if (pathname.startsWith("/api/policies/")) {
     const policy = store.policy(hash(match[2]));
     return policy ? Response.json(policy) : missing();
@@ -72,7 +78,17 @@ async function route(request: Request, { pathname, searchParams }: URL, store: G
   }
   if (match[3]) {
     const feedHash = hash(match[3]);
-    if (!store.feeds.some(feed => feed.policyHash === feedHash)) return missing();
+    const feed = store.feeds.find(feed => feed.policyHash === feedHash);
+    if (!feed) return missing();
+    if (match[4] === "series") {
+      const from = integer(searchParams.get("from"));
+      const to = integer(searchParams.get("to"));
+      const bucket = integer(searchParams.get("bucket"));
+      if (from >= to || (to - from) / bucket > 180 || to - from > 30 * 86_400_000) {
+        throw new InvalidRequest("Use a range of up to 30 days and 180 intervals.");
+      }
+      return Response.json({ items: store.series(feed, from, to, bucket) });
+    }
     if (match[4] === "latest") {
       const result = store.latest(feedHash);
       return result ? Response.json(publicValue(result)) : error(404, "NO_VALUE", "No observations yet.");
@@ -107,11 +123,15 @@ async function route(request: Request, { pathname, searchParams }: URL, store: G
 
 export async function handleApiRequest(request: Request, store: GatewayStore | Promise<GatewayStore> | undefined): Promise<Response> {
   const url = new URL(request.url);
+  if (url.pathname === "/api/preview") {
+    const caches = globalThis.caches as (CacheStorage & { default?: Cache }) | undefined;
+    return preview(request, caches?.default);
+  }
   let response: Response;
   try {
     response = store
       ? await route(request, url, await store)
-      : error(503, "UNAVAILABLE", "Only mock-local mode is available.");
+      : error(503, "UNAVAILABLE", "The gateway is unavailable.");
   } catch (cause) {
     if (cause instanceof PayloadTooLarge) response = error(413, "PAYLOAD_TOO_LARGE", cause.message);
     else if (cause instanceof InvalidRequest) response = error(400, "INVALID_REQUEST", cause.message);

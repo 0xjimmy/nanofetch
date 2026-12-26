@@ -23,8 +23,12 @@ The EC2 stub answers at <http://127.0.0.1:8080/health>. Press Ctrl+C to stop bot
   Set `NANOFETCH_API_ORIGIN` to a trusted origin. It defaults to `NANOFETCH_PROD_URL` or `https://nanofetch.dev`.
   If the API fails or returns invalid data, affected pages return HTTP 503.
 
-The mock stores synthetic data in memory. The playground uses test payment headers and checks mock receipts only.
-The Worker returns HTTP 503 for API calls and dynamic data pages outside `mock-local` mode.
+The local gateway stores synthetic chart and observation data in memory.
+In Builder, **Fetch response** calls an approved public source or reuses its unsigned preview for up to 24 hours.
+Use pasted JSON to inspect a custom source without sending its request.
+Builder generates integration code. It does not submit a payment.
+Outside `mock-local` mode, the Worker returns HTTP 503 for routes that require the observation store.
+The preview endpoint works independently of that store.
 
 ## Find the code
 

@@ -1,23 +1,20 @@
+import { byLabel } from "../../feed-meta";
 import type { TrackedFeed } from "@nanofetch/sdk";
 
-export const volumeURL = "https://api.exchange.coinbase.com/products/ETH-USD/stats";
+export { volumeURL } from "../../catalog";
 
 export function matchesFeed(feed: TrackedFeed, query: string, category: string) {
   const term = query.trim().toLowerCase();
-  return (category === "All" || feed.category === category) &&
-    [feed.label, feed.source, feed.category, feed.policyHash].some(value => value.toLowerCase().includes(term));
+  if (category !== "All" && feed.category !== category) return false;
+  const entry = byLabel.get(feed.label);
+  const fields = [feed.label, feed.source, feed.category, feed.policyHash, entry?.symbol, ...(entry?.keywords ?? [])].join(" ").toLowerCase();
+  return term.split(/\s+/).every(word => fields.includes(word));
 }
 
 export function featuredFeeds(feeds: TrackedFeed[]) {
   const featured = new Map<TrackedFeed["category"], TrackedFeed>();
   for (const feed of feeds) {
-    if (!featured.has(feed.category) || feed.label === "ETH/USD") featured.set(feed.category, feed);
+    if (!featured.has(feed.category) || feed.label.startsWith("ETH/USD")) featured.set(feed.category, feed);
   }
   return [...featured.values()];
-}
-
-export function feedUnit(feed?: TrackedFeed) {
-  if (feed?.category === "Weather") return "°C";
-  if (feed?.category === "Other") return feed.label === "GitHub Stars" ? "stars" : "—";
-  return "USD";
 }

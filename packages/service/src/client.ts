@@ -7,6 +7,7 @@ hoverPrefetch();
 function start() {
   hydrateIslands({
     theme: async () => ({ default: ThemeSwitch }),
+    featured: () => import("./routes/home/catalog"),
     search: async () => ({ default: (await import("@/components/feed-picker")).FeedSearch }),
     history: () => import("./routes/feeds/detail"),
     feeds: () => import("./routes/feeds/page"),

@@ -1,7 +1,7 @@
 import { batch, useSignal, useSignalEffect } from "@preact/signals";
 import { useRef } from "preact/hooks";
 import { LayoutGrid, List, Plus } from "@/lib/icons";
-import { feedUnit, matchesFeed } from "@/lib/feeds";
+import { matchesFeed } from "@/lib/feeds";
 import { FeedGlyph } from "@/components/feed-glyph";
 import { FeedPicker } from "@/components/feed-picker";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -13,8 +13,9 @@ import { InspectableSparkline } from "@/components/ui/charts/sparklines";
 import { Empty, EmptyTitle } from "@/components/ui/empty";
 import { TableCell, TableRow } from "@/components/ui/table";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { DataTable, formatDecodedValue, formatValue, usePublicData } from "@/layout";
-import { loadFeeds, type Preview } from "./data";
+import { DataTable, usePublicData } from "@/layout";
+import { feedUnit, formatValue } from "../../feed-meta";
+import { feedNumber, loadFeeds, type Preview } from "./data";
 import { areaHeights } from "./series";
 import { ObservedTime, UseFeed } from "./shared";
 
@@ -27,16 +28,16 @@ function CollectionItem({ item, grid }: { item: Preview; grid: boolean }) {
   const index = useSignal(trend.length - 1);
   const inspecting = useSignal(false);
   const sample = inspecting.value ? trend[index.value] : undefined;
-  const unit = feedUnit(feed);
+  const unit = feedUnit(feed.label);
   function price(value: number | null) {
-    return value === null ? "Missing" : formatDecodedValue(feed, "$" + value.toFixed(8));
+    return value === null ? "Missing" : formatValue(feed.label, value);
   }
   const name = <a class="inline-flex min-w-0 items-center gap-3" href={"/feeds/" + feed.policyHash}>
     <FeedGlyph feed={feed} /><span class="link">{feed.label}</span>
   </a>;
   const reading = <div class="space-y-1 font-mono tabular-nums">
     <strong class={grid ? "block break-all text-lg" : "block text-sm"}>
-      {sample ? price(sample.value) : latest ? formatValue(feed, latest) : "No value"}
+      {sample ? price(sample.value) : latest ? price(feedNumber(latest, feed)) : "No value"}
     </strong>
     <div class="text-muted-foreground">
       {sample ? <ObservedTime ms={sample.time} /> : latest && <ObservedTime ms={latest.observedAtMs} />}
@@ -114,7 +115,7 @@ export default function Feeds({ initial, query, initialGrid = false, initialCate
       <AreaGradient id="feed-trend-fill" color="currentColor" />
     </svg>
     <header class="actions justify-between">
-      <h1>Curated Feeds</h1>
+      <div><h1>Curated Feeds</h1><p class="muted">Public values are unsigned.</p></div>
       <div class="actions">
         <ToggleGroup aria-label="Feed layout" variant="outline" value={grid.value ? "grid" : "list"}
           onValueChange={view => { if (view === "list" || view === "grid") grid.value = view === "grid"; }}>

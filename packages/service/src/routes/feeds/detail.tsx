@@ -7,13 +7,14 @@ import { CodeBlock } from "@/components/ui/code-block";
 import { CopyButton } from "@/components/ui/copy-button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { browserClient, formatValue, Panel, schemaText } from "@/layout";
-import { loadHistory, type FeedHistory, type loadFeedDetail } from "./data";
+import { browserClient, Panel, schemaText } from "@/layout";
+import { formatValue } from "../../feed-meta";
+import { feedNumber, loadHistory, type FeedHistory, type loadFeedDetail } from "./data";
 import History from "./history";
 import { Observations } from "./observations";
 import { ObservedTime, UseFeed } from "./shared";
 
-type DetailProps = Awaited<ReturnType<typeof loadFeedDetail>> & { initialCandles: boolean; mock: boolean };
+type DetailProps = Awaited<ReturnType<typeof loadFeedDetail>> & { initialCandles: boolean };
 type FeedPolicy = Pick<DetailProps, "feed" | "policy">;
 
 function shortHash(hash: string) {
@@ -65,12 +66,13 @@ function Receipt({ feed, policy, reading }: FeedPolicy & { reading: DetailProps[
   </aside>;
 }
 
-export default function FeedDetail({ feed, policy, latest, history, initialCandles, mock }: DetailProps) {
+export default function FeedDetail({ feed, policy, latest, history, initialCandles }: DetailProps) {
   const current = useSignal(history);
   const pending = useSignal<FeedHistory["range"] | null>(null);
   const failed = useSignal(false);
   const request = useRef(0);
-  const reading = current.value.items[0] ?? latest;
+  const lastReading = useSignal(latest);
+  const reading = lastReading.value;
 
   async function selectRange(range: FeedHistory["range"]) {
     if (range === pending.value) return;
@@ -81,8 +83,12 @@ export default function FeedDetail({ feed, policy, latest, history, initialCandl
     }
     batch(() => { failed.value = false; pending.value = range; });
     try {
-      const result = await loadHistory(browserClient(), feed.policyHash, range);
-      if (id === request.current) batch(() => { current.value = result; pending.value = null; });
+      const result = await loadHistory(browserClient(), feed.policyHash, range, path => fetch(path, { cache: "no-store" }));
+      if (id === request.current) batch(() => {
+        current.value = result;
+        lastReading.value = result.items[0] ?? lastReading.value;
+        pending.value = null;
+      });
     } catch {
       if (id === request.current) batch(() => { failed.value = true; pending.value = null; });
     }
@@ -95,7 +101,7 @@ export default function FeedDetail({ feed, policy, latest, history, initialCandl
         <FeedGlyph feed={feed} class="size-18 sm:size-24" />
         <div class="flex min-w-0 flex-wrap items-center gap-x-5 gap-y-1">
           <h1 class="wrap-anywhere">{feed.label}</h1>
-          {reading && <strong class="font-mono text-lg break-all sm:text-2xl">{formatValue(feed, reading)}</strong>}
+          {reading && <strong class="font-mono text-lg break-all sm:text-2xl">{formatValue(feed.label, feedNumber(reading, feed))}</strong>}
         </div>
       </div>
       <div class="actions">
@@ -111,6 +117,6 @@ export default function FeedDetail({ feed, policy, latest, history, initialCandl
       </div>
       <Receipt feed={feed} policy={policy} reading={reading} />
     </div>
-    <Observations key={current.value.range} feed={feed} history={current.value} policy={policy} mock={mock} />
+    <Observations key={current.value.range} pending={!!pending.value} feed={feed} history={current.value} policy={policy} />
   </section>;
 }

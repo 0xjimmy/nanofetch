@@ -30,7 +30,7 @@ function record(value: unknown): value is Record<string, unknown> {
 }
 
 // JSON.parse checks syntax but discards duplicate keys. Inspect the original tokens as well.
-function checkTokens(text: string) {
+export function checkTokens(text: string) {
   const stack: Set<string>[] = [];
   for (const [token] of text.matchAll(/"(?:[^"\\]|\\.)*"\s*:?|[{}[\]]|-?[0-9][0-9.eE+-]*/g)) {
     if (token === "{" || token === "[") {
@@ -60,7 +60,7 @@ function inlinePolicy(value: unknown): Policy {
   throw new InvalidRequest("Expected the mock price policy for an oracle.example asset.");
 }
 
-async function readBoundedBytes(request: Request, maxBytes: number): Promise<Uint8Array> {
+export async function readBoundedBytes(request: Request | Response, maxBytes: number): Promise<Uint8Array> {
   const lengthHeader = request.headers.get("Content-Length");
   if (lengthHeader && /^\d+$/.test(lengthHeader.trim()) && Number(lengthHeader.trim()) > maxBytes) {
     void request.body?.cancel().catch(() => {});

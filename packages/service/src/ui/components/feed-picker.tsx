@@ -2,6 +2,8 @@ import { useSignal, type Signal } from "@preact/signals";
 import { useEffect, useRef } from "preact/hooks";
 import { Search } from "@/lib/icons";
 import type { TrackedFeed } from "@nanofetch/sdk";
+import { byLabel } from "../../feed-meta";
+import { Badge } from "./ui/badge";
 import { matchesFeed } from "@/lib/feeds";
 import { FeedGlyph } from "./feed-glyph";
 import { Button } from "./ui/button";
@@ -29,9 +31,13 @@ function customEndpoint(text: string) {
 }
 
 function openChoice(item: TrackedFeed | URL) {
-  location.assign(item instanceof URL
-    ? "/playground?url=" + encodeURIComponent(item.href)
-    : "/feeds/" + item.policyHash);
+  if (!(item instanceof URL)) return location.assign("/feeds/" + item.policyHash);
+  try {
+    sessionStorage.setItem("nf:request", item.href);
+    location.assign("/playground?custom=1#request");
+  } catch {
+    location.assign("/playground?custom=1");
+  }
 }
 
 export function FeedPicker({ feeds, query, category = "All", home, onChoose }: PickerProps) {
@@ -73,7 +79,7 @@ export function FeedPicker({ feeds, query, category = "All", home, onChoose }: P
         renderItem={item => item instanceof URL ? <span class="break-all">Use {item.href} in Builder →</span> :
           <span class="flex flex-wrap items-center gap-x-2 gap-y-1">
             <FeedGlyph feed={item} /><strong class="wrap-anywhere">{item.label}</strong>
-            <span class="ml-auto truncate text-xs text-muted-foreground">{item.source}</span>
+            <Badge variant="secondary" class="ml-auto">{byLabel.get(item.label)?.keywords[0] === "Lighter" ? "Lighter" : item.source}</Badge>
           </span>} />
     </div>
     <FieldError>{invalid && "Enter a public HTTPS URL without credentials."}</FieldError>

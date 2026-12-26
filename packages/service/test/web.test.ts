@@ -4,13 +4,14 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { runInNewContext } from "node:vm";
 import { railZones } from "../src/ui/sections.ts";
-import { createMemoryGatewayStore, exampleObservation, examplePolicy, seededFeeds } from "../src/cloudflare/store.ts";
+import { createMemoryGatewayStore, exampleObservation, exampleRegistration, seededFeeds } from "../src/cloudflare/store.ts";
 import { handleApiRequest } from "../src/routes/api/index.ts";
 import { areaHeights, priceCandles } from "../src/routes/feeds/series.ts";
 import { feedSamples, loadHistory } from "../src/routes/feeds/data.ts";
 import { createNanoFetchClient } from "@nanofetch/sdk";
-import { changeEndpoint, customTemplate, mockPolicy, previewTarget, trackedFeed, validateDraft, type Template } from "../src/routes/playground/draft.ts";
-import { requestReceipts } from "../src/routes/playground/page.tsx";
+import { approvedRequest, customTemplate, maximumAge, parseDraft, parseResponse, previewOutput, validateDraft } from "../src/routes/playground/draft.ts";
+import { integrationCode } from "../src/routes/playground/integrate.tsx";
+import { catalog } from "../src/catalog.ts";
 
 const root = join(import.meta.dirname, "..");
 
@@ -31,23 +32,25 @@ if (!await Bun.file(join(dist, "manifest.json")).exists()) {
   await Bun.$`bun run build`.cwd(root);
 }
 const { default: app } = await import("../dist/server/index.js");
-const { policyHash } = exampleObservation.request;
+const local = await createMemoryGatewayStore();
+const { policyHash } = local.feeds[0]!;
+const env = { remote: false, gateway: (request: Request) => handleApiRequest(request, local) };
 const manifest = await Bun.file(join(dist, "manifest.json")).json();
 const verifier = manifest.assets.verifier;
 
 async function page(path: string, status = 200) {
-  const response = await app.fetch(new Request("https://local.test" + path));
+  const response = await app.fetch(new Request("https://local.test" + path), env);
   assert.equal(response.status, status, path);
   assert.match(response.headers.get("content-type") ?? "", /^text\/html/);
   const body = await response.text();
-  assert.match(body, /nanofetch\.dev · Sample data/);
+  assert.doesNotMatch(body, /Preview · Sample data|Mock local|Mock live verified/);
   return body;
 }
 
 test("all six routes render HTML with shared navigation and page content", async () => {
   for (const [path, heading] of [
     ["/", "What data does your app need?"], ["/feeds", "Curated Feeds"],
-    ["/feeds/" + policyHash, "BTC/USD"], ["/playground", "Build and verify an observation"],
+    ["/feeds/" + policyHash, "BTC/USD"], ["/playground", "Choose a feed"],
     ["/docs", "Quickstart"], ["/status", "Service status"],
   ] as const) {
     const body = await page(path);
@@ -102,7 +105,7 @@ test("only public pages can reuse a prefetched response", async () => {
     }
   }
   for (const path of ["/feeds", "/feeds/" + policyHash + "?range=7D&chart=candlestick", "/playground?policyHash=" + policyHash, "/status"]) {
-    const response = await app.fetch(new Request("https://local.test" + path));
+    const response = await app.fetch(new Request("https://local.test" + path), env);
     assert.equal(response.headers.get("cache-control"), "public, max-age=5", path);
     assert.match(response.headers.get("cdn-cache-control") ?? "", /max-age=0/);
   }
@@ -110,7 +113,7 @@ test("only public pages can reuse a prefetched response", async () => {
     ["/playground?url=https://example.test", {}], ["/feeds?q=private", {}],
     ["/feeds", { cookie: "session=test" }], ["/status", { authorization: "test" }], ["/missing", {}],
   ] as const) {
-    const response = await app.fetch(new Request("https://local.test" + path, { headers }));
+    const response = await app.fetch(new Request("https://local.test" + path, { headers }), env);
     assert.equal(response.headers.get("cache-control"), "private, no-store", path);
   }
 });
@@ -149,7 +152,7 @@ test("range controls are buttons and only price feeds offer candlesticks", async
       assert.doesNotMatch(detail, /aria-label="Chart type"|chart=candlestick/);
       assert.match(detail, /<linearGradient/);
     } else {
-      assert.match(detail, /aria-pressed="true"[^>]*>Candlestick<\/button>/);
+      assert.match(detail, /aria-pressed="true"[^>]*>Candle<\/button>/);
       assert.match(detail, /data-slot="toggle-group-item"[^>]*aria-pressed="false"[^>]*>1H<\/button>/);
       assert.doesNotMatch(detail, /href="\?range=|href="#history"/);
       assert.match(detail, /aria-valuetext="[^"]+ O [^"]+ · H [^"]+ · L [^"]+ · C /);
@@ -183,12 +186,11 @@ test("feed details show public history and link to the selected policy", async (
   assert.match(detail, /Public values are unsigned/);
   assert.doesNotMatch(detail, /"signature"|registrationProof/);
   const playground = await page("/playground?policyHash=" + feed.policyHash);
-  assert.ok(playground.includes(verifier));
-  assert.match(playground, /id="url"[^>]*value="https:\/\/oracle.example\/price\?asset=ETH"/);
+  assert.ok(playground.includes(catalog[1]!.policy.transport.url));
   assert.match(playground, /Output preview/);
-  assert.match(playground, /Expression for price/);
+  assert.match(playground, /Expression/);
   assert.match(playground, /Policy JSON/);
-  assert.equal(playground.match(/data-slot="select-trigger"/g)?.length, 2);
+  assert.equal(playground.match(/data-slot="select-trigger"/g)?.length, 3);
   assert.doesNotMatch(playground, /<select\b|<option\b/);
   assert.match(playground, /id="builder-next"/);
 });
@@ -276,39 +278,17 @@ test("docs hydrate only the theme switch and the verifier is unsplit", async () 
   assert.ok(await Bun.file(join(dist, "public", verifier)).exists());
 });
 
-test("the playground checks live and paid history receipts and rejects the example", async () => {
-  const store = await createMemoryGatewayStore();
-  const access: string[] = [];
-  const server = Bun.serve({
-    hostname: "127.0.0.1", port: 0,
-    async fetch(request) {
-      const response = await handleApiRequest(request, store);
-      const method = response.headers.get("X-NanoFetch-Access");
-      if (method) access.push(method);
-      return response;
-    },
-  });
-  const baseUrl = server.url.href;
-  const verifierUrl = join(dist, "public", verifier);
-  const input = { policyHash, observedAfterMs: Date.now() - 30_000 };
-  const options = { baseUrl, verifierUrl, input };
+test("the standalone verifier rejects a missing registration proof", async () => {
+  const worker = new Worker(join(dist, "public", verifier));
   try {
-    const live = await requestReceipts({ ...options, action: "live", payment: "API key" });
-    assert.equal(live.length, 1);
-    assert.ok(live[0]!.observedAtMs > input.observedAfterMs);
-    assert.equal(live[0]!.tradeTimeMs, live[0]!.observedAtMs - 400);
-    const history = await requestReceipts({ ...options, action: "history", payment: "x402" });
-    assert.equal(history.length, 5);
-    const policy = { ...examplePolicy, transport: { ...examplePolicy.transport, url: "https://oracle.example/price?asset=TEST" } };
-    const custom = await requestReceipts({
-      ...options, action: "live", input: { policy, observedAfterMs: input.observedAfterMs }, payment: "MPP",
+    const result = await new Promise<{ outcome: { ok: boolean; error: string } }>((resolve, reject) => {
+      worker.onmessage = event => resolve(event.data);
+      worker.onerror = reject;
+      worker.postMessage({ id: "1", mode: "history", result: exampleObservation.result,
+        session: exampleRegistration.session, policyHash: exampleObservation.request.policyHash });
     });
-    assert.equal(custom[0]!.priceUsd, "$4.00000100");
-    await assert.rejects(requestReceipts({ ...options, action: "example", payment: "MPP" }), /MISSING_REGISTRATION_PROOF/);
-    assert.deepEqual(access, ["api-key", "x402", "mpp"]);
-  } finally {
-    await server.stop(true);
-  }
+    assert.deepEqual([result.outcome.ok, result.outcome.error], [false, "MISSING_REGISTRATION_PROOF"]);
+  } finally { worker.terminate(); }
 });
 
 test("remote pages use the bound gateway for all public data", async () => {
@@ -325,7 +305,7 @@ test("remote pages use the bound gateway for all public data", async () => {
     const response = await app.fetch(new Request("https://local.test" + path), { gateway, remote: true });
     assert.equal(response.status, 200, path);
     const body = await response.text();
-    assert.match(body, path === "/status" ? /remote-test/ : /Remote feed/);
+    assert.match(body, path === "/status" ? /Ready/ : /Remote feed/);
     if (path === "/feeds/" + policyHash) {
       assert.match(body, /No saved observations in this range/);
       assert.match(body, /Observed<\/dt><dd><time/);
@@ -337,7 +317,7 @@ test("remote pages use the bound gateway for all public data", async () => {
     }
     assert.doesNotMatch(body, /Sample data|ETH\/USD|nitro-local-mock/);
   }
-  for (const route of ["health", "feeds", "policies/" + policyHash, "feeds/" + policyHash + "/latest", "feeds/" + policyHash + "/history"]) {
+  for (const route of ["health", "feeds", "feeds/summary", "policies/" + policyHash, "feeds/" + policyHash + "/latest", "feeds/" + policyHash + "/history"]) {
     assert.ok(visited.has("/api/" + route), route);
   }
 });
@@ -377,10 +357,12 @@ test("charts handle an empty feed and mark partial history pages", async () => {
   }
   store.history = query => ({ items: history(query)!.items.slice(0, 2), nextCursor: "more" });
   const detail = await render("/feeds/" + policyHash + "?range=bad");
-  assert.match(detail, /Latest 2 observations/);
+  assert.match(detail, /m closes/);
   assert.match(detail, /aria-pressed="true"[^>]*>24H<\/button>/);
   store.history = () => ({ items: [], nextCursor: null });
   store.latest = () => undefined;
+  store.series = () => [];
+  store.recent = () => [];
   const grid = await render("/feeds?view=grid");
   assert.match(grid, /No observations/);
   assert.doesNotMatch(grid, /data-slot="sparkline"/);
@@ -449,7 +431,7 @@ test("page sections have targets and use a transparent inline NF-04 mark", async
 test("the prerendered Alpine landing page has five linked sections and local artwork", async () => {
   const home = await Bun.file(join(dist, "public/index.html")).text();
   assert.match(home, /data-style="nanofetch"/);
-  assert.deepEqual(home.match(/data-island="[^"]+"/g), ['data-island="theme"', 'data-island="search"']);
+  assert.deepEqual(home.match(/data-island="[^"]+"/g), ['data-island="theme"', 'data-island="search"', 'data-island="featured"']);
   for (const id of ["hero", "catalog", "custom-feeds", "verification", "self-hosting"]) {
     assert.ok(home.includes('href="#' + id + '"'));
     assert.ok(home.includes('<section id="' + id + '"'));
@@ -470,7 +452,7 @@ test("the prerendered Alpine landing page has five linked sections and local art
 });
 
 test("the feed catalog applies filters and view selection before hydration", async () => {
-  const eth = (await seededFeeds()).find(item => item.feed.label === "ETH/USD")!.feed;
+  const eth = (await seededFeeds()).find(item => item.feed.label.startsWith("ETH/USD"))!.feed;
   for (const view of ["list", "grid"]) {
     const body = await page("/feeds?q=eth&category=Crypto&view=" + view);
     assert.match(body, /data-slot="combobox"/);
@@ -489,12 +471,12 @@ test("the feed catalog applies filters and view selection before hydration", asy
     assert.match(results, /viewBox="0 0 64 64"/);
     assert.match(results, /fill="url\(#nf-dense\)"/);
     assert.doesNotMatch(results, /chart-placeholder/);
-    assert.match(body, /Preview · Sample data/);
+    assert.doesNotMatch(body, /Preview · Sample data/);
   }
   assert.match(await page("/feeds?q=ETH&category=Weather"), /No feeds match/);
 });
 
-test("the builder accepts a custom endpoint and keeps the volume sample separate from a paid receipt", async () => {
+test("the builder distinguishes the volume example from fetched data", async () => {
   const home = await page("/");
   const link = home.match(/href="(\/playground\?url=[^"]+stats)"/)?.[1];
   assert.ok(link);
@@ -503,11 +485,10 @@ test("the builder accepts a custom endpoint and keeps the volume sample separate
   assert.equal(volume.match(/data-state="upcoming"/g)?.length, 2);
   assert.match(volume, /Output preview/);
   assert.match(volume, /\$\.volume/);
-  assert.match(volume, /1234\.50/);
-  assert.match(volume, /<span[^>]*>ETH<\/span>/);
+  assert.match(volume, /Catalog example/);
   assert.doesNotMatch(volume, /Mock live verified/);
   assert.match(await page("/playground?custom=1"), /Public HTTPS URL/);
-  assert.match(await page("/playground?url=http%3A%2F%2Fexample.com"), /Enter an HTTPS URL without credentials/);
+  assert.match(await page("/playground?url=http%3A%2F%2Fexample.com"), /Enter a public HTTPS URL/);
   await page("/playground?policyHash=invalid", 404);
 });
 
@@ -519,30 +500,29 @@ test("choose uses the shared feed picker and a separate custom action", async ()
   assert.equal(builder.match(/data-state="upcoming"/g)?.length, 3);
 });
 
-test("editing a catalog policy detaches its ID and preserves the original template", async () => {
-  const { feed, policy } = (await seededFeeds())[1]!;
-  const template: Template = { kind: "feed", feed, policy, latest: null };
-  assert.equal(trackedFeed(template, policy), feed);
-  const changed = { ...policy, transport: { ...policy.transport, url: "https://example.test/price" } };
-  assert.equal(trackedFeed(template, changed), undefined);
-  assert.equal(mockPolicy(changed), null);
-  assert.equal(validateDraft(changed), undefined);
-  assert.equal(trackedFeed(template, template.policy), feed);
-  const edited = { ...policy, program: { ...policy.program, requires: [] } };
-  assert.equal(trackedFeed(template, edited), undefined);
-  assert.equal(previewTarget(template, edited), undefined);
-  assert.equal(mockPolicy(edited), null);
-  assert.ok(validateDraft(customTemplate("https://foo@example.test").policy));
-  assert.ok(mockPolicy(customTemplate(examplePolicy.transport.url).policy));
+test("catalog requests support typed previews and exact request matching", () => {
+  for (const entry of catalog) {
+    const policy = parseDraft(JSON.stringify(entry.policy));
+    assert.equal(validateDraft(policy), undefined);
+    assert.equal(approvedRequest(policy.transport)?.symbol, entry.symbol);
+    assert.equal(approvedRequest({ ...policy.transport, url: policy.transport.url + "&extra=1" }), undefined);
+    const fields = parseResponse(JSON.stringify(entry.example));
+    assert.ok(previewOutput(policy.program.outputs[0]!, fields), entry.symbol);
+  }
+  assert.throws(() => parseResponse('{"count":2,"count":3}'));
+  assert.throws(() => parseDraft('{"version":1,"version":2}'));
+  assert.ok(validateDraft(customTemplate("https://user:pass@example.org/").policy));
 });
 
-test("typing a known sample URL selects its target and keeps manual edits", () => {
-  const template = customTemplate("");
-  let draft = template.policy;
-  for (const char of "https://api.exchange.coinbase.com/products/ETH-USD/stats") {
-    draft = changeEndpoint(template, draft, draft.transport.url + char);
+test("the integration uses the configured policy, payment method and cutoff", () => {
+  const policy = catalog[2]!.policy;
+  assert.equal(maximumAge("1.5", "min"), 90000);
+  assert.equal(maximumAge("-2", "s"), undefined);
+  for (const payment of ["API key", "x402", "MPP"]) {
+    const code = integrationCode({ policy, ageMs: 90000, payment });
+    assert.ok(code.includes(policy.transport.url));
+    assert.ok(code.includes("Date.now() - 90000"));
+    assert.ok(code.includes(payment === "API key" ? "NANOFETCH_API_KEY" : "paidFetch"));
+    assert.doesNotMatch(code, /mock-local|oracle.example/);
   }
-  assert.equal(previewTarget(template, draft)?.path, "$.volume");
-  const edited = { ...draft, program: { ...draft.program, bindings: { value: "$.last" } } };
-  assert.equal(changeEndpoint(template, edited, "https://example.test").program, edited.program);
 });

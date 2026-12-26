@@ -1,90 +1,66 @@
 import { batch, useSignal } from "@preact/signals";
 import { useId } from "preact/hooks";
 import { ChevronDown, ChevronLeft, ChevronRight } from "@/lib/icons";
-import { decodePayload, type ObservationResult, type Policy, type PublicFeedValue, type TrackedFeed } from "@nanofetch/sdk";
+import { type Policy, type PublicFeedValue, type TrackedFeed } from "@nanofetch/sdk";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { CodeBlock } from "@/components/ui/code-block";
 import { Empty, EmptyTitle } from "@/components/ui/empty";
 import { Pagination, PaginationContent, PaginationItem } from "@/components/ui/pagination";
 import { TableCell, TableRow } from "@/components/ui/table";
-import { browserClient, DataTable, formatValue } from "@/layout";
+import { browserClient, DataTable } from "@/layout";
+import { formatValue, reading as decodeReading } from "../../feed-meta";
 import type { FeedHistory } from "./data";
 import { ObservedTime } from "./shared";
 
-type Props = { feed: TrackedFeed; policy: Policy; history: FeedHistory; mock: boolean };
-type RowProps = Omit<Props, "history"> & { row: PublicFeedValue };
+type Props = { feed: TrackedFeed; policy: Policy; history: FeedHistory; pending: boolean };
+type RowProps = Omit<Props, "history" | "pending"> & { row: PublicFeedValue };
 
-function Proof({ feed, row, mock }: Omit<RowProps, "policy">) {
-  const receipt = useSignal<ObservationResult | "loading" | "failed" | null>(null);
-  const current = receipt.value;
-
-  // Paid history is separate from the public projection. Only the local simulator
-  // can request a sample receipt here, and only after an explicit button press.
-  async function loadReceipt() {
-    if (!mock || receipt.value === "loading") return;
-    receipt.value = "loading";
-    try {
-      const from = row.observedAtMs;
-      const { items } = await browserClient().getHistory({ policyHash: feed.policyHash, from, to: from + 1, limit: 1 });
-      const result = items[0];
-      if (!result || result.observedAtMs !== from || result.payload !== row.payload) throw new Error("Observation mismatch");
-      receipt.value = result;
-    } catch {
-      receipt.value = "failed";
-    }
-  }
-
-  return <div class="min-w-0 space-y-2">
-    <h3 class="eyebrow">Proof</h3>
-    {current && typeof current === "object" ? <>
-      <p>Mock signature verified locally. No registration proof.</p>
-      <CodeBlock label="receipt.json" language="json" code={JSON.stringify(current, null, 2)} size="sm" wrap />
-    </> : <>
-      <p>Unsigned public value.</p>
-      {mock ? <Button type="button" size="sm" variant="outline" disabled={current === "loading"} onClick={loadReceipt}>
-        {current === "loading" ? "Loading…" : "Load mock receipt"}
-      </Button> : <a href={"/playground?policyHash=" + feed.policyHash} class="link">Request signed receipt in Builder</a>}
-      {current === "failed" && <Alert variant="destructive"><AlertDescription>Could not verify a matching receipt. Try again.</AlertDescription></Alert>}
-    </>}
-  </div>;
-}
-
-function Observation({ feed, policy, row, mock }: RowProps) {
-  const open = useSignal(false);
+function Observation({ feed, policy, row }: RowProps) {
+  const open = useSignal<boolean | null>(null);
   const id = useId();
-  const { tradeTimeMs, price } = decodePayload(row.payload);
+  const { value, decoded } = decodeReading(row.payload, feed);
+  const reading = formatValue(feed.label, value);
   return <>
     <TableRow class="relative isolate" data-state={open.value ? "selected" : undefined}>
       <TableCell>
-        <Button variant="link" size="sm" type="button" aria-expanded={open.value} aria-controls={open.value ? id : undefined}
+        <Button variant="link" size="sm" type="button" aria-expanded={!!open.value} aria-controls={id}
           onClick={() => { open.value = !open.value; }}
           class="h-auto px-0 py-0 after:absolute after:inset-0 after:z-10">
-          <ChevronDown class={"size-4 " + (open.value ? "rotate-180" : "")} aria-hidden="true" />
+          <ChevronDown class={"size-4 motion-safe:transition-transform " + (open.value ? "rotate-180" : "")} aria-hidden="true" />
           <span class="sr-only">Observation details for </span><ObservedTime ms={row.observedAtMs} />
         </Button>
       </TableCell>
-      <TableCell>{formatValue(feed, row)}</TableCell>
+      <TableCell>{reading}</TableCell>
       <TableCell>{feed.source}</TableCell>
-      <TableCell>{tradeTimeMs}</TableCell>
+      <TableCell>{feed.schema[0]?.name}</TableCell>
     </TableRow>
-    {open.value && <TableRow>
-      <TableCell colSpan={4} id={id} class="bg-muted/40 whitespace-normal">
-        <div class="grid w-0 min-w-full gap-5 py-2 font-sans text-sm wrap-anywhere @3xl:grid-cols-3">
-          <div class="min-w-0 space-y-2">
-            <h3 class="eyebrow">Configured call</h3>
-            <CodeBlock label="request.json" language="json" code={JSON.stringify(policy.transport, null, 2)} size="sm" wrap />
+    <TableRow class="border-0" aria-hidden={!open.value}>
+      <TableCell colSpan={4} id={id} class="bg-muted/40 py-0! whitespace-normal">
+        <div inert={!open.value} class={"grid motion-safe:transition-[grid-template-rows,opacity] motion-safe:duration-200 " +
+          (open.value ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0")}>
+          <div class="min-h-0 overflow-hidden">
+            {open.value !== null && <div class="grid w-0 min-w-full gap-5 py-4 font-sans text-sm wrap-anywhere @3xl:grid-cols-3">
+              <div class="min-w-0 space-y-2">
+                <h3 class="eyebrow">Configured call</h3>
+                <CodeBlock label="request.json" language="json" code={JSON.stringify(policy.transport, null, 2)} size="sm" wrap />
+              </div>
+              <div class="min-w-0 space-y-2">
+                <h3 class="eyebrow">Result</h3>
+                <p>{reading} · <ObservedTime ms={row.observedAtMs} /></p>
+                <CodeBlock label="decoded.json" language="json" code={JSON.stringify(decoded, null, 2)} size="sm" wrap />
+                <CodeBlock label="Raw payload" code={row.payload} size="sm" wrap />
+              </div>
+              <div class="min-w-0 space-y-2">
+                <h3 class="eyebrow">Verification</h3>
+                <p>This public value is unsigned.</p>
+                <a href={"/playground?policyHash=" + feed.policyHash} class="link">Request a signed receipt in Builder</a>
+              </div>
+            </div>}
           </div>
-          <div class="min-w-0 space-y-2">
-            <h3 class="eyebrow">Result</h3>
-            <p>{formatValue(feed, row)} · <ObservedTime ms={row.observedAtMs} /></p>
-            <CodeBlock label="decoded.json" language="json" code={JSON.stringify({ price: price.toString(), tradeTimeMs }, null, 2)} size="sm" wrap />
-            <CodeBlock label="Raw payload" code={row.payload} size="sm" wrap />
-          </div>
-          <Proof feed={feed} row={row} mock={mock} />
         </div>
       </TableCell>
-    </TableRow>}
+    </TableRow>
   </>;
 }
 
@@ -94,7 +70,7 @@ function pages(items: PublicFeedValue[]) {
   return result;
 }
 
-export function Observations({ feed, policy, history, mock }: Props) {
+export function Observations({ feed, policy, history, pending }: Props) {
   const loaded = useSignal<PublicFeedValue[][]>(pages(history.items));
   const cursor = useSignal(history.nextCursor);
   const page = useSignal(0);
@@ -125,7 +101,8 @@ export function Observations({ feed, policy, history, mock }: Props) {
     }
   }
 
-  return <section id="observations" class="@container min-w-0 space-y-4">
+  return <section id="observations" aria-busy={pending} inert={pending}
+    class={"@container min-w-0 space-y-4 motion-safe:transition-opacity " + (pending ? "opacity-60" : "opacity-100")}>
     <div class="actions justify-between">
       <h2>Recent observations</h2>
       {rows && <Pagination aria-label="Observation pages" class="mx-0 w-auto">
@@ -145,8 +122,8 @@ export function Observations({ feed, policy, history, mock }: Props) {
       </Pagination>}
     </div>
     {status.value === "failed" && <Alert variant="destructive"><AlertDescription>Could not load more observations. Select Next to retry.</AlertDescription></Alert>}
-    {rows ? <DataTable headings={["Observed at", "Value", "Source", "Trade time (ms)"]}>
-      {rows.map((row, index) => <Observation key={row.observedAtMs + "-" + index} feed={feed} policy={policy} row={row} mock={mock} />)}
+    {rows ? <DataTable headings={["Observed at", "Value", "Source", "Output"]}>
+      {rows.map((row, index) => <Observation key={row.observedAtMs + "-" + index} feed={feed} policy={policy} row={row} />)}
     </DataTable> : <Empty><EmptyTitle>No saved observations in this range.</EmptyTitle></Empty>}
   </section>;
 }

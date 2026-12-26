@@ -6,12 +6,11 @@ import { html, island, IslandClicks, page } from "../tooling/preact/server";
 import { ThemeScript } from "@/components/theme";
 import { Button } from "@/components/ui/button";
 import { Layout, ThemeSwitch } from "@/layout";
-import { createMemoryGatewayStore, type GatewayStore } from "./cloudflare/store";
-import { handleApiRequest } from "./routes/api";
+import { catalogFeeds } from "./catalog";
 import { NavigationScript } from "./navigation";
 import { chapters, Docs } from "./routes/docs/page";
 import FeedDetail from "./routes/feeds/detail";
-import { loadFeedDetail, loadFeeds, loadSummaries } from "./routes/feeds/data";
+import { loadFeedDetail, loadFeeds } from "./routes/feeds/data";
 import Feeds from "./routes/feeds/page";
 import { Home } from "./routes/home/page";
 import { customTemplate, feedTemplate } from "./routes/playground/draft";
@@ -51,24 +50,8 @@ export type WebBindings =
   | { unavailable: true; mode: string; remote?: false };
 type Env = { Bindings: WebBindings };
 
-function layout(c: Context<Env>) {
-  return {
-    label: c.env?.unavailable ? "Unavailable" : c.env?.remote ? "Remote" : "Mock local",
-    themeSwitch: <Theme props={{}} />,
-  };
-}
-
-function unavailableHealth(mode = "unconfigured") {
-  return {
-    ok: false,
-    ready: false,
-    mode,
-    deployment: "unavailable",
-    bindings: { d1: "unavailable", r2: "unavailable", poolCoordinator: "unavailable", cron: "unavailable" },
-    collector: "disconnected",
-    awsConnected: false,
-    teeConnected: false,
-  };
+function layout() {
+  return { themeSwitch: <Theme props={{}} /> };
 }
 
 function Icons() {
@@ -92,32 +75,24 @@ export default function createApp(assets: AssetMap<typeof entries>) {
     </>,
     script: assets.client,
   } as const);
-  // Only the build and standalone Fetch tests omit the gateway binding.
-  let fixtures: Promise<GatewayStore> | undefined;
+  function gateway(c: Context<Env>, url: string | URL, init?: RequestInit) {
+    if (!c.env || c.env.unavailable) throw new Error("Gateway unavailable");
+    return c.env.gateway(new Request(new URL(url, c.req.url), { ...init, redirect: "manual" }));
+  }
+
   function client(c: Context<Env>) {
-    const env = c.env;
-    if (env?.unavailable) throw new Error("Gateway unavailable");
-    return createNanoFetchClient({
-      baseUrl: c.req.url,
-      requestFetch: (url, init) => {
-        // The local Worker runtime supports manual redirects for internal requests.
-        const request = new Request(url, { ...init, redirect: "manual" });
-        if (env?.gateway) return env.gateway(request);
-        return handleApiRequest(request, fixtures ??= createMemoryGatewayStore());
-      },
-    });
+    return createNanoFetchClient({ baseUrl: c.req.url, requestFetch: (url, init) => gateway(c, url, init) });
   }
 
   app.onError((error, c) => {
     if (!c.env?.remote && !c.env?.unavailable) throw error;
     c.status(503);
     if (c.req.path === "/status") {
-      const mode = c.env.unavailable ? c.env.mode : "remote";
-      return html(c, <Layout active="Status" {...layout(c)}>
-        <Health props={{ health: unavailableHealth(mode), count: 0 }} />
+      return html(c, <Layout active="Status" {...layout()}>
+        <Health props={{ ready: false, count: 0 }} />
       </Layout>, options("Status"));
     }
-    return html(c, <Layout active="" {...layout(c)}><section class="section">
+    return html(c, <Layout active="" {...layout()}><section class="section">
       <p class="eyebrow">503 · Unavailable</p><h1>Gateway unavailable</h1>
       <p class="muted">The gateway did not return a valid API response.</p>
       <Button asChild><a href="/status">Inspect service status</a></Button>
@@ -125,18 +100,18 @@ export default function createApp(assets: AssetMap<typeof entries>) {
   });
 
   app.get("/", page<"/", Env>({ ...options("Home"), prerender: true }, async c =>
-    <Layout active="Home" sections={["hero", "catalog", "custom-feeds", "verification", "self-hosting"]} {...layout(c)}>
-      <Home items={await loadSummaries(client(c))} />
+    <Layout active="Home" sections={["hero", "catalog", "custom-feeds", "verification", "self-hosting"]} {...layout()}>
+      <Home feeds={await catalogFeeds()} />
     </Layout>));
   for (const [index, chapter] of chapters.entries()) {
     app.get(chapter.path, page<string, Env>({ ...options(chapter.title), prerender: true }, c =>
-      <Layout active="Docs" sections={chapter.sections.map(section => section.id)} sectionPrefix={`${index + 1}.`} {...layout(c)}>
+      <Layout active="Docs" sections={chapter.sections.map(section => section.id)} sectionPrefix={`${index + 1}.`} {...layout()}>
         <Docs chapter={chapter} />
       </Layout>));
   }
   app.get("/feeds", async c => {
     const initial = await loadFeeds(client(c));
-    return html(c, <Layout active="Feeds" sections={["collections", "results"]} {...layout(c)}>
+    return html(c, <Layout active="Feeds" sections={["collections", "results"]} {...layout()}>
       <Catalog props={{
         initial, query: c.req.query("q") ?? "",
         initialGrid: c.req.query("view") === "grid", initialCategory: c.req.query("category") ?? "All",
@@ -148,10 +123,10 @@ export default function createApp(assets: AssetMap<typeof entries>) {
     const hash = c.req.param("policyHash");
     const feed = (await api.getFeeds()).find(item => item.policyHash === hash);
     if (!feed) return c.notFound();
-    const detail = await loadFeedDetail(api, feed, c.req.query("range"));
+    const detail = await loadFeedDetail(api, feed, c.req.query("range"), path => gateway(c, path));
     return html(c, <Layout active="Feeds" sections={["feed", "receipt", "observations"]}
-      builderHref={"/playground?policyHash=" + feed.policyHash + "#builder"} {...layout(c)}>
-      <Detail props={{ ...detail, initialCandles: c.req.query("chart") === "candlestick", mock: !c.env?.remote }} />
+      builderHref={"/playground?policyHash=" + feed.policyHash + "#builder"} {...layout()}>
+      <Detail props={{ ...detail, initialCandles: c.req.query("chart") === "candlestick" }} />
     </Layout>, options("Feed details", publicPageCache(c)));
   });
   app.get("/playground", async c => {
@@ -163,21 +138,20 @@ export default function createApp(assets: AssetMap<typeof entries>) {
     const url = c.req.query("url");
     const initial = url || c.req.query("custom") === "1" ? customTemplate(url ?? "")
       : chosen ? await feedTemplate(api, chosen) : null;
-    return html(c, <Layout active="Playground" {...layout(c)}><Builder props={{
+    return html(c, <Layout active="Playground" {...layout()}><Builder props={{
       feeds, initial,
-      verifierUrl: assets.verifier, cutoff: Date.now() - 30_000,
     }} /></Layout>, options("Builder", publicPageCache(c)));
   });
   app.get("/status", async c => {
     const api = client(c);
     const [health, feeds] = await Promise.all([api.getHealth(), api.getFeeds()]);
-    return html(c, <Layout active="Status" {...layout(c)}>
-      <Health props={{ health, count: feeds.length }} />
+    return html(c, <Layout active="Status" {...layout()}>
+      <Health props={{ ready: health.ready && health.ok, count: feeds.length }} />
     </Layout>, options("Status", publicPageCache(c)));
   });
   return app.notFound(c => {
     c.status(404);
-    return html(c, <Layout active="" {...layout(c)}><section class="section">
+    return html(c, <Layout active="" {...layout()}><section class="section">
       <p class="eyebrow">404</p><h1>Page not found</h1>
       <Button asChild><a href="/feeds">Browse feeds</a></Button>
     </section></Layout>, options("Page not found"));

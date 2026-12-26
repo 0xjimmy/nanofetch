@@ -14,8 +14,17 @@ const range = `from=1&to=${now + 100}&limit=2`;
 const history = `/history?policyHash=${policyHash}&${range}`;
 const feed = "/feeds/" + policyHash;
 
+// The verifier test vector has two fields. Curated policies have their own output schemas.
+function verificationStore(clock = Date.now) {
+  const feed: TrackedFeed = {
+    policyHash, category: "Crypto", label: "BTC/USD", source: "oracle.example", intervalSeconds: 10,
+    schema: examplePolicy.program.outputs.map(({ name, solType }) => ({ name, solType })),
+  };
+  return createMemoryGatewayStore(clock, Promise.resolve([{ feed, policy: examplePolicy, price: 4.000001 }]));
+}
+
 function gateway() {
-  const store = createMemoryGatewayStore(() => now);
+  const store = verificationStore(() => now);
   const get = (path: string, init?: RequestInit) =>
     handleApiRequest(new Request("https://local.test/api" + path, init), store);
   const observe = (body: unknown, headers: Record<string, string> = {}) =>
@@ -36,7 +45,7 @@ test("health, feeds, policy and session lookup", async () => {
   assert.equal(health.awsConnected, false);
   assert.equal(health.teeConnected, false);
   const feeds = await json<TrackedFeed[]>(await get("/feeds"));
-  assert.deepEqual(feeds.map(f => f.label), ["BTC/USD", "ETH/USD", "SOL/USD", "EUR/USD", "AAPL/USD", "XAU/USD", "NYC Temp", "GitHub Stars"]);
+  assert.deepEqual(feeds.map(f => f.label), ["BTC/USD"]);
   assert.equal(feeds[0]?.policyHash, policyHash);
   assert.deepEqual(await json(await get("/policies/" + policyHash)), examplePolicy);
   assert.deepEqual(await json(await get("/sessions/" + exampleRegistration.session.keyHash)), exampleRegistration.session);
@@ -181,7 +190,7 @@ test("worker unavailable mode returns consistent 503 across API and pages", asyn
 });
 
 test("SDK reads public values and verifies both paid routes over HTTP", async () => {
-  const store = await createMemoryGatewayStore();
+  const store = await verificationStore();
   const server = Bun.serve({
     hostname: "127.0.0.1", port: 0,
     fetch: request => handleApiRequest(request, store),

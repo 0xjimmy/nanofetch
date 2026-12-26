@@ -177,13 +177,13 @@ Start polling only after the browser activates a prerendered page.
   Keep the header in place during native page transitions. Between docs chapters, move the article and the dither rail together. Keep the chapter list and page outline in place.
   Align each numbered tag with its section and keep it visible until the next tag takes its place.
   Use the same section IDs for the rail and page outline. Respect the browser's reduced motion setting.
-- Show policy hashes, schemas, and public values on `/feeds`. On `/feeds/:policyHash`, change the chart and time range in place.
+- Show public values and trends on `/feeds`. Show the policy hash and schema on `/feeds/:policyHash`. Change the chart and time range in place.
   Switch between the feed list and feed details without animation.
   Show ten public observations per page. Reuse the original time range and limit with each history cursor.
-  Show the configured call and public result when a row opens. Only request a mock receipt when the user selects that action in the local simulator.
+  Show the configured call and public result when a row opens. Opening a row never requests a receipt.
 - On `/playground`, show observation times separately from payload timestamps.
   Bundle the [verifier worker](../packages/service/src/routes/playground/verifier.worker.ts) as one browser module.
-- Show binding and collector status on `/status`. Exclude private results and fleet credentials.
+- Show readiness, feed count and response time on `/status`. Exclude private results and fleet credentials.
 
 Run `pnpm build` to compile Tailwind CSS and run [the Bun build](../packages/service/tooling/build.ts).
 Run `bun packages/service/tooling/dither.ts` after changing the rail or spacer pattern to regenerate both pixel masks.

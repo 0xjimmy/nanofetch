@@ -16,7 +16,7 @@ A session can serve several collections, including different policies.
 ## Local gateway
 
 The [Worker](../packages/service/src/cloudflare/worker.ts) sends `/api/*` to the [API handlers](../packages/service/src/routes/api/index.ts).
-In `mock-local` mode, the [in-memory store](../packages/service/src/cloudflare/store.ts) supplies eight tracked feeds.
+In `mock-local` mode, the [in-memory store](../packages/service/src/cloudflare/store.ts) generates local observations from the [catalog examples](../packages/service/src/catalog.ts).
 The web app reads them through [`@nanofetch/sdk`](../packages/sdk/src/index.ts).
 The [initial D1 migration](../packages/service/migrations/0001_init.sql) defines the archive tables.
 The mock keeps its data in memory. The sections below specify the hosted gateway.

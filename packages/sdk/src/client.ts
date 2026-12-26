@@ -257,6 +257,14 @@ export function createNanoFetchClient({ baseUrl, apiKey, requestFetch = fetch }:
   return {
     getHealth: () => request("health", parseHealth),
     getFeeds: () => request("feeds", parseFeeds),
+    getFeedSummaries: () => request("feeds/summary", value => {
+      if (!Array.isArray(value)) throw new Error("Invalid feed summaries.");
+      return value.map(item => {
+        const summary = asRecord(item, "feed summary", ["feed", "items"]);
+        if (!Array.isArray(summary.items) || summary.items.length > 48) throw new Error("Invalid summary values.");
+        return { feed: parseTrackedFeed(summary.feed), items: summary.items.map(parsePublicValue) };
+      });
+    }),
     getFeedLatest: (hash: string) => request(`feeds/${hashPath(hash)}/latest`, parsePublicValue),
     getFeedHistory: (hash: string, range: HistoryQuery) =>
       request(`feeds/${hashPath(hash)}/history?${query(range)}`, value => parseHistoryPage(value, parsePublicValue)),

@@ -1,11 +1,17 @@
+import { reading } from "../../feed-meta";
 import type { browserClient } from "@/layout";
-import { decodePayload, NanoFetchError, type PublicFeedValue, type TrackedFeed } from "@nanofetch/sdk";
+import { NanoFetchError, type PublicFeedValue, type TrackedFeed } from "@nanofetch/sdk";
+import { loadSeries } from "./series";
+
+export function feedNumber(row: PublicFeedValue, feed?: TrackedFeed) {
+  return reading(row.payload, feed).value;
+}
 
 export type Sample = { time: number; value: number | null };
 
 // History arrives newest first. Keep the first value for each timestamp and
 // insert one break per gap, regardless of how long collection stopped.
-export function feedSamples(rows: readonly PublicFeedValue[], intervalSeconds: number) {
+export function feedSamples(rows: readonly PublicFeedValue[], intervalSeconds: number, feed?: TrackedFeed) {
   const samples: Sample[] = [];
   const interval = intervalSeconds * 1000;
   for (const row of rows) {
@@ -15,7 +21,7 @@ export function feedSamples(rows: readonly PublicFeedValue[], intervalSeconds: n
     if (newer && newer.time - time >= 2 * interval) {
       samples.push({ time: time + interval, value: null });
     }
-    samples.push({ time, value: Number(decodePayload(row.payload).price) / 1e8 });
+    samples.push({ time, value: feedNumber(row, feed) });
   }
   return samples.reverse();
 }
@@ -32,40 +38,38 @@ async function latestValue(api: ReturnType<typeof browserClient>, hash: string) 
 type Summary = { feed: TrackedFeed; latest: PublicFeedValue | null };
 export type Preview = Summary & { trend: Sample[] };
 
-export async function loadSummaries(api: ReturnType<typeof browserClient>): Promise<Summary[]> {
-  const feeds = await api.getFeeds();
-  return Promise.all(feeds.map(async feed => ({ feed, latest: await latestValue(api, feed.policyHash) })));
-}
-
 export async function loadFeeds(api: ReturnType<typeof browserClient>): Promise<Preview[]> {
-  const feeds = await api.getFeeds();
-  const to = Date.now() + 1;
-  return Promise.all(feeds.map(async feed => {
-    const { items } = await api.getFeedHistory(feed.policyHash, { from: 1, to, limit: 48 });
-    const trend = feedSamples(items, feed.intervalSeconds);
-    return { feed, latest: items[0] ?? null, trend };
+  const summaries = await api.getFeedSummaries();
+  return summaries.map(({ feed, items }) => ({
+    feed, latest: items[0] ?? null, trend: feedSamples(items, feed.intervalSeconds, feed),
   }));
 }
 
 export const ranges = [
-  { label: "1H", hours: 1 }, { label: "24H", hours: 24 },
-  { label: "7D", hours: 168 }, { label: "30D", hours: 720 },
+  { label: "1H", hours: 1, minutes: 1 }, { label: "24H", hours: 24, minutes: 10 },
+  { label: "7D", hours: 168, minutes: 60 }, { label: "30D", hours: 720, minutes: 240 },
 ] as const;
 
-export async function loadHistory(api: ReturnType<typeof browserClient>, hash: string, selected?: string) {
+type SeriesFetch = (path: string) => Promise<Response>;
+
+export async function loadHistory(api: ReturnType<typeof browserClient>, hash: string, selected?: string, request?: SeriesFetch) {
   const range = ranges.find(item => item.label === selected) ?? ranges[1];
   const to = Date.now() + 1;
   const query = { from: to - range.hours * 3_600_000, to, limit: 100 };
-  const page = await api.getFeedHistory(hash, query);
-  return { ...page, query, range: range.label };
+  const bucket = range.minutes * 60_000;
+  const [page, series] = await Promise.all([
+    api.getFeedHistory(hash, query),
+    request ? loadSeries(request, hash, query.from, to, bucket) : null,
+  ]);
+  return { ...page, query, range: range.label, bucket, series };
 }
 
 export type FeedHistory = Awaited<ReturnType<typeof loadHistory>>;
 
-export async function loadFeedDetail(api: ReturnType<typeof browserClient>, feed: TrackedFeed, selected?: string) {
+export async function loadFeedDetail(api: ReturnType<typeof browserClient>, feed: TrackedFeed, selected?: string, request?: SeriesFetch) {
   const [policy, history] = await Promise.all([
     api.getPolicy(feed.policyHash),
-    loadHistory(api, feed.policyHash, selected),
+    loadHistory(api, feed.policyHash, selected, request),
   ]);
   // A feed can still have a last known value outside the selected window.
   const latest = history.items[0] ?? await latestValue(api, feed.policyHash);

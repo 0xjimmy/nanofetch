@@ -1,7 +1,7 @@
 import { batch, useSignal } from "@preact/signals";
 import type { ComponentChildren } from "preact";
 import { useEffect } from "preact/hooks";
-import { createNanoFetchClient, decodePayload, type TrackedFeed, type PublicFeedValue } from "@nanofetch/sdk";
+import { createNanoFetchClient, type TrackedFeed } from "@nanofetch/sdk";
 import { Moon, Sun } from "@/lib/icons";
 import { theme } from "@/components/theme";
 import { Button } from "@/components/ui/button";
@@ -60,16 +60,14 @@ function SectionRail({ sections, prefix }: { sections: readonly string[]; prefix
   </nav>;
 }
 
-export function Layout({ active, children, label, themeSwitch, sections = [], sectionPrefix, builderHref = "/playground#builder" }: {
+export function Layout({ active, children, themeSwitch, sections = [], sectionPrefix, builderHref = "/playground#builder" }: {
   active: string;
   children: ComponentChildren;
-  label: string;
   themeSwitch: ComponentChildren;
   sections?: readonly string[];
   sectionPrefix?: string;
   builderHref?: string;
 }) {
-  const mode = label === "Mock local" ? "Sample data" : label;
   return <div data-style="nanofetch" class="flex min-h-screen w-full flex-col overflow-x-clip">
     <svg aria-hidden="true" class="absolute size-0">
       <defs>
@@ -86,9 +84,6 @@ export function Layout({ active, children, label, themeSwitch, sections = [], se
         </a>
         <div class="order-last w-full lg:order-none lg:w-auto"><Navigation active={active} /></div>
         <div class="contents min-[440px]:flex min-[440px]:items-center min-[440px]:gap-3">
-          <Badge variant="secondary" class="hidden px-3 py-1 md:inline-flex lg:hidden xl:inline-flex">
-            Preview · {mode}
-          </Badge>
           {themeSwitch}
           <Button asChild class="max-[440px]:w-full">
             <a href={active === "Playground" ? "#builder" : builderHref}>Open Builder</a>
@@ -103,7 +98,7 @@ export function Layout({ active, children, label, themeSwitch, sections = [], se
         <main class={active === "Home" ? "flex-1" : "frame-inset flex-1"}>{children}</main>
         <footer class="frame-inset flex flex-wrap items-center justify-between gap-x-6 gap-y-2 border-t bg-muted py-6 font-mono">
           <span class="inline-flex items-center gap-2 text-xs text-muted-foreground">
-            <Mark class="size-[22px]" />nanofetch.dev · {mode}
+            <Mark class="size-[22px]" />nanofetch.dev
           </span>
           <Navigation active={active} footer />
         </footer>
@@ -137,16 +132,6 @@ export function DataTable({ headings, children }: { headings: string[]; children
 
 export function schemaText(schema: TrackedFeed["schema"]) {
   return schema.map(({ name, solType }) => name + " " + (typeof solType === "string" ? solType : JSON.stringify(solType))).join(" · ");
-}
-
-export function formatDecodedValue(feed: TrackedFeed | undefined, priceUsd: string) {
-  if (feed?.category === "Weather") return Number(priceUsd.slice(1)) + " °C";
-  if (feed?.category === "Other") return String(Number(priceUsd.slice(1)));
-  return priceUsd;
-}
-
-export function formatValue(feed: TrackedFeed, row: PublicFeedValue) {
-  return formatDecodedValue(feed, decodePayload(row.payload).priceUsd);
 }
 
 export function browserClient() {

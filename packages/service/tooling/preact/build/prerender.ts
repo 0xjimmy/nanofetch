@@ -18,6 +18,7 @@ export interface PrerenderOptions {
   discover?: Filter;
   validateLinks?: boolean;
   validateRuntimeLinks?: boolean;
+  runtimeLinkEnv?: object;
   sitemap?: boolean;
   maxPages?: number;
   reuse?: { key: string; directory: string };
@@ -235,7 +236,7 @@ export async function prerender(app: App, options: PrerenderOptions): Promise<Pr
           if (paths.has(link) || files.has(link)) continue;
           // Hybrid builds can link to a live Hono page without exporting a stale copy.
           if (options.validateRuntimeLinks && anchorsToCheck.has(link)) {
-            const response = await app.request(new URL(link, origin).href);
+            const response = await app.request(new URL(link, origin).href, undefined, options.runtimeLinkEnv);
             await response.body?.cancel();
             if (response.status === 200 && response.headers.get("content-type")?.startsWith("text/html")) {
               paths.add(link);

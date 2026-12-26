@@ -1,82 +1,110 @@
+import { useSignal } from "@preact/signals";
+import { useEffect } from "preact/hooks";
+import { hashPolicy, type Policy } from "@nanofetch/sdk";
 import { CodeBlock } from "@/components/ui/code-block";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import type { Policy } from "@nanofetch/sdk";
+import { schemaText } from "@/layout";
+import { chainInput, consumerCode } from "./consumers";
 
-type Source = { kind: "tracked"; hash: string } | { kind: "mock"; policy: Policy } | { kind: "sample"; policy: Policy };
+export const methods = [
+  ["API key", "Use your API key on the server."],
+  ["x402", "Use a wallet to sign the payment request."],
+  ["MPP", "Approve the payment challenge with your MPP client."],
+] as const;
 
-function browserExamples(source: Source, age: string, payment: string) {
-  if (source.kind === "sample" || (source.kind === "mock" && payment === "Public preview")) return {
-    request: `// Local draft. No public feed is registered for this policy.
-const policy = ${JSON.stringify(source.policy, null, 2)};`,
-    verify: `// No signed observation is available. Inspect the output schema.
-console.table(policy.program.outputs);`,
-  };
-  if (payment === "Public preview" && source.kind === "tracked") return {
-    request: `const response = await fetch("/api/feeds/${source.hash}/latest");
-if (!response.ok) throw new Error("Feed unavailable");
-const feed = await response.json();`,
-    verify: `// Public values have no signature. Check age only.
-if (!Number.isSafeInteger(feed.observedAtMs) ||
-    feed.observedAtMs <= Date.now() - ${age} * 1000) {
-  throw new Error("Invalid or stale observation");
-}`,
-  };
-  const credentials = payment === "API key" ? '"X-API-Key": "mock-local"'
-    : payment === "MPP" ? '"Authorization": "Payment mock-" + id' : '"Payment-Signature": "mock-" + id';
-  const policy = source.kind === "tracked" ? `const policyHash = "${source.hash}";`
-    : `const policy = ${JSON.stringify(source.policy, null, 2)};
-const policyHash = await hashPolicy(policy);`;
-  return {
-    request: `import { createNanoFetchClient, hashPolicy, parseObservation, verifyLive } from "@nanofetch/sdk";
+type Props = { policy: Policy; ageMs: number; payment: string; tracked?: boolean };
 
-${policy}
-const observedAfterMs = Date.now() - ${age} * 1000;
-const id = crypto.randomUUID();
-const response = await fetch("/api/observe", {
+export function integrationCode({ policy, ageMs, payment }: Props, trackedHash?: string, http = false) {
+  const key = payment === "API key";
+  const setup = key ? `const apiKey = process.env.NANOFETCH_API_KEY;
+if (!apiKey) throw new Error("Set NANOFETCH_API_KEY");`
+    : `// Handle the ${payment} challenge for this gateway only.
+import { paidFetch } from "./payments";`;
+  const source = trackedHash ? `const policyHash = "${trackedHash}";`
+    : `const policy = parsePolicy(${JSON.stringify(policy, null, 2).replaceAll('"__proto__":', '["__proto__"]:')});`;
+  const input = `{ ${trackedHash ? "policyHash" : "policy"}, observedAfterMs }`;
+  const request = http ? `const response = await ${key ? "fetch" : "paidFetch"}(new URL("/api/observe", baseUrl), {
   method: "POST",
   redirect: "error",
   headers: {
     "Content-Type": "application/json",
-    "Idempotency-Key": id,
-    ${credentials}
+    "Idempotency-Key": crypto.randomUUID(),${key ? '\n    "X-API-Key": apiKey,' : ""}
   },
-  body: JSON.stringify({ ${source.kind === "tracked" ? "policyHash" : "policy"}, observedAfterMs })
+  body: JSON.stringify(${input}),
 });
-if (!response.ok) throw new Error("Observation unavailable");
-const result = parseObservation(await response.json());`,
-    verify: `const api = createNanoFetchClient({ baseUrl: location.origin });
+if (!response.ok) throw new Error("Observation request failed");
+const result = parseObservation(await response.json());`
+    : `const result = await api.observe(${input});`;
+  return `import { createNanoFetchClient${trackedHash ? "" : ", parsePolicy"}${http ? ", parseObservation" : ""} } from "@nanofetch/sdk";
+${setup}
+
+const baseUrl = process.env.NANOFETCH_URL;
+if (!baseUrl) throw new Error("Set NANOFETCH_URL");
+const api = createNanoFetchClient({ baseUrl${http ? "" : key ? ", apiKey" : ", requestFetch: paidFetch"} });
+${source}
+const observedAfterMs = Date.now() - ${ageMs};
+${request}
 const session = await api.getSession(result.keyHash);
-const check = verifyLive(result, session, policyHash, { observedAfterMs });
-if (!check.ok) throw new Error(check.error);
-const values = check.values;`,
-  };
+export { result, session, observedAfterMs };`;
 }
 
-export function Integration({ source, age, payment }: { source: Source; age: string; payment: string }) {
-  const examples = browserExamples(source, age, payment);
-  return <>
-    <p class="muted">{source.kind === "sample" || (source.kind === "mock" && payment === "Public preview") ? "Local draft with no public feed. Review the policy and output schema."
-      : payment === "Public preview" ? "Fetch the feed and check its age. Select paid access for signed receipts."
-      : "Fetch and verify signed results. Keep real API keys on your server."}</p>
-    <Tabs defaultValue="request">
-      <TabsList aria-label="Integration step">
-        <TabsTrigger value="request">Request</TabsTrigger>
-        <TabsTrigger value="verify">Verify</TabsTrigger>
-      </TabsList>
-      {Object.entries(examples).map(([step, code]) => <TabsContent key={step} value={step}>
-        <Tabs defaultValue="browser">
-          <TabsList aria-label="Platform" variant="line">
-            <TabsTrigger value="browser">Browser</TabsTrigger>
-            <TabsTrigger value="rust">Rust</TabsTrigger>
-            <TabsTrigger value="solidity">Solidity</TabsTrigger>
-          </TabsList>
-          <TabsContent value="browser">
-            <CodeBlock label={step === "request" ? "observe.ts" : "verify.ts"} language="ts" code={code} size="sm" wrap />
-          </TabsContent>
-          <TabsContent value="rust">The local mock provides a TypeScript verifier. Use the browser example to test this flow.</TabsContent>
-          <TabsContent value="solidity">Make HTTP requests off-chain. The local mock cannot produce a registration proof for a contract.</TabsContent>
-        </Tabs>
-      </TabsContent>)}
-    </Tabs>
-  </>;
+export function Integration(props: Props) {
+  const digest = useSignal<string | null>(null);
+  const { policy, ageMs, payment } = props;
+  useEffect(() => {
+    let active = true;
+    hashPolicy(policy).then(hash => { if (active) digest.value = hash; },
+      () => { if (active) digest.value = ""; });
+    return () => { active = false; };
+  }, [policy]);
+
+  const hash = digest.value;
+  if (!hash) return <p role="status">{hash === null ? "Preparing examples…" : "Could not compute the policy hash."}</p>;
+  const trackedHash = props.tracked ? hash : undefined;
+  const examples = consumerCode(hash, ageMs);
+  return <div class="min-w-0 space-y-8">
+    <section class="min-w-0 space-y-3">
+      <h2 class="text-xl">1. Fetch off-chain</h2>
+      <p class="muted">Set NANOFETCH_URL to your gateway. {payment === "API key"
+        ? "Keep NANOFETCH_API_KEY on the server."
+        : `Supply a ${payment} client in ./payments. Reuse the request body and Idempotency-Key on retry.`}</p>
+      <Tabs defaultValue="sdk">
+        <TabsList aria-label="Fetch method">
+          <TabsTrigger value="sdk">TypeScript SDK</TabsTrigger>
+          <TabsTrigger value="http">HTTP fetch</TabsTrigger>
+        </TabsList>
+        {["sdk", "http"].map(method => <TabsContent key={method} value={method} class="space-y-2">
+          <CodeBlock label="observe.ts" language="ts" code={integrationCode(props, trackedHash, method === "http")}
+            size="sm" wrap collapsible collapsedHeight={224} expandedHeight={560} />
+          <p class="muted">{method === "sdk" ? "The SDK verifies the receipt before returning it."
+            : "HTTP fetch only parses the response. Verify the receipt before using the payload."}</p>
+        </TabsContent>)}
+      </Tabs>
+    </section>
+    <section class="min-w-0 space-y-3">
+      <h2 class="text-xl">2. Verify and consume</h2>
+      <p class="muted">Expected output · <code class="break-all">{schemaText(policy.program.outputs)}</code></p>
+      <Tabs defaultValue="ts">
+        <TabsList aria-label="Consumer platform" class="w-full sm:w-fit [&_button]:px-1.5 [&_button]:text-xs sm:[&_button]:text-sm">
+          <TabsTrigger value="ts">TypeScript</TabsTrigger>
+          <TabsTrigger value="evm">Solidity · EVM</TabsTrigger>
+          <TabsTrigger value="svm">Rust · SVM</TabsTrigger>
+        </TabsList>
+        <TabsContent value="ts" class="space-y-3">
+          <p class="muted">Use this check on a server or in a browser. Pass the receipt and session from step 1. Keep the original cutoff in the consumer.</p>
+          <CodeBlock label="verify.ts" language="ts" code={examples.ts} size="sm" wrap />
+          <p class="muted">The current SDK only supports simulated receipts. This example rejects them.</p>
+        </TabsContent>
+        {(["evm", "svm"] as const).map(target => <TabsContent key={target} value={target} class="space-y-3">
+          <p class="muted">V1 template · The chain verifier is pending. Pin the deployment and registry.
+            Register the session proof once on this chain. Submit the receipt, ABI payload and session public key for each observation.</p>
+          <CodeBlock label="pack.ts" language="ts" code={chainInput} size="sm" wrap collapsible collapsedHeight={108} expandedHeight={540} />
+          <CodeBlock label={target === "evm" ? "Consumer.sol" : "consumer.rs"} language={target === "evm" ? "solidity" : "rust"}
+            code={examples[target]} size="sm" wrap />
+          <p class="muted">{target === "evm" ? "Bind the verifier to the trusted registry. Use block time in milliseconds."
+            : "Check the session account address and owner. Use the Solana clock and persist the replay check in a program-owned account."}</p>
+        </TabsContent>)}
+      </Tabs>
+    </section>
+  </div>;
 }
