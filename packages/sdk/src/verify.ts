@@ -27,7 +27,7 @@ export function mockSignature(policyHash: string, result: PublicFeedValue & { st
 }
 
 const decodePrice = createAbiDecoder([
-  { name: "price", solType: "uint128" }, { name: "tradeTimeMs", solType: "uint64" },
+  { name: "price", type: "uint128" }, { name: "tradeTimeMs", type: "uint64" },
 ]);
 
 export function decodePayload(payload: string): DecodedPayload {

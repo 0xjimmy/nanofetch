@@ -1,6 +1,6 @@
-import type { Policy, SolType } from "./index.ts";
+import type { AbiField, AbiType } from "./index.ts";
 
-export type AbiSchema = readonly Pick<Policy["program"]["outputs"][number], "name" | "solType">[];
+export type AbiSchema = readonly AbiField[];
 export type AbiValue = bigint | boolean | string | AbiValue[] | AbiValues;
 export interface AbiValues { [name: string]: AbiValue }
 
@@ -20,7 +20,7 @@ type Layout = { dynamic: boolean; head: number } & (
   | { kind: "bool" | "address" | "bytes32" | "bytes" | "string" }
 );
 
-function layout(type: SolType, depth = 0): Layout {
+function layout(type: AbiType, depth = 0): Layout {
   requireAbi(depth <= 32);
   if (typeof type === "string") {
     switch (type) {
@@ -55,7 +55,7 @@ function layout(type: SolType, depth = 0): Layout {
 }
 
 function struct(schema: AbiSchema) {
-  return layout({ tuple: schema.map(({ name, solType }) => ({ name, type: solType })) }, -1);
+  return layout({ tuple: schema.map(({ name, type }) => ({ name, type })) }, -1);
 }
 
 export function abiSignature(schema: AbiSchema): string {

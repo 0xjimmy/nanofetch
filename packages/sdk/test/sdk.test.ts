@@ -65,13 +65,15 @@ test("the client validates nested policy, feed and session fields", async () => 
   for (const program of [
     { ...policy.program, requires: [42] },
     { ...policy.program, bindings: { trade: false } },
-    { ...policy.program, outputs: [{ name: "price", expr: "1", solType: { array: "uint7" } }] },
+    { ...policy.program, outputs: [{ name: "price", expr: "1", type: { array: "uint7" } }] },
   ]) {
     await assert.rejects(respondingWith({ ...policy, program }).getPolicy(policyHash), /Invalid/);
   }
   const feed = { policyHash, label: "BTC", category: "Crypto", source: "oracle.example", intervalSeconds: 1 };
-  for (const solType of ["uint0", "uint257", null, { tuple: [] }, { array: "bool", length: -1 }]) {
-    const client = respondingWith([{ ...feed, schema: [{ name: "price", solType }] }]);
+  const schema = [{ name: "price", type: "uint128" }, { name: "data", type: "bytes" }];
+  assert.deepEqual(await respondingWith([{ ...feed, schema }]).getFeeds(), [{ ...feed, schema }]);
+  for (const type of ["uint0", "uint257", null, { tuple: [] }, { array: "bool", length: -1 }]) {
+    const client = respondingWith([{ ...feed, schema: [{ name: "price", type }] }]);
     await assert.rejects(client.getFeeds(), /Invalid/);
   }
   await assert.rejects(respondingWith(mockSession).getSession(unknown), /key hash mismatch/);
@@ -114,12 +116,12 @@ test("paid history checks each receipt and keeps credentials off session request
 
 test("policy verification binds signed values and duration without trusting incomplete sessions", async () => {
   const expected = structuredClone(examplePolicy);
-  expected.program.outputs = [{ name: "temperature", solType: "int32", expr: "int32(-125)" }];
+  expected.program.outputs = [{ name: "temperature", type: "int32", expr: "int32(-125)" }];
   expected.time.maxRequestDurationMs = 300;
   expected.transport.timeoutMs = 300;
   const verifierPromise = createPolicyVerifier(expected);
   const payload = encodeAbi(expected.program.outputs, { temperature: -125n });
-  expected.program.outputs[0]!.solType = "uint32";
+  expected.program.outputs[0]!.type = "uint32";
   expected.time.maxRequestDurationMs = 10_000;
   const verifier = await verifierPromise;
   const row = { ...mockResult, payload, startedAtMs: now - 300 };
@@ -140,7 +142,7 @@ test("policy verification binds signed values and duration without trusting inco
   await assert.rejects(createPolicyVerifier({ ...examplePolicy, time: { maxRequestDurationMs: Number.NaN } }), /maxRequestDurationMs/);
   await assert.rejects(createPolicyVerifier({ ...examplePolicy, time: { maxRequestDurationMs: 30_001 } }), /maxRequestDurationMs/);
   await assert.rejects(createPolicyVerifier({
-    ...examplePolicy, program: { ...examplePolicy.program, outputs: [{ name: "bad", solType: "uint7", expr: "1" }] },
+    ...examplePolicy, program: { ...examplePolicy.program, outputs: [{ name: "bad", type: "uint7", expr: "1" }] },
   }), /Invalid ABI/);
 });
 

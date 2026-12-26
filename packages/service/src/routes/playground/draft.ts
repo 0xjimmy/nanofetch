@@ -16,7 +16,7 @@ export function customTemplate(url: string): Template {
   return { kind: "custom", policy: {
     version: 1,
     transport: { method: "GET", url, pqHybridTls: false, maxHeaderBytes: 16384, maxBodyBytes: 65536, timeoutMs: 10000 },
-    program: { dslVersion: 1, bindings: {}, requires: [], outputs: [{ name: "value", solType: "string", expr: "$.value" }] },
+    program: { dslVersion: 1, bindings: {}, requires: [], outputs: [{ name: "value", type: "string", expr: "$.value" }] },
     time: { maxRequestDurationMs: 10000 },
   } };
 }
@@ -96,12 +96,12 @@ export function responseFields(data: unknown) {
         if (/^[A-Za-z_][A-Za-z_0-9]{0,63}$/.test(key)) visit(child, path + "." + key, key, depth + 1);
       }
     } else if (typeof value === "number" && Number.isSafeInteger(value)) {
-      const solType = value < 0 ? "int256" : "uint256";
-      fields.push({ path, value, output: { name, solType, expr: solType + "(" + path + ")" } });
+      const type = value < 0 ? "int256" : "uint256";
+      fields.push({ path, value, output: { name, type, expr: type + "(" + path + ")" } });
     } else if (typeof value === "number" && Number.isFinite(value) && Math.abs(value) < Number.MAX_SAFE_INTEGER) {
-      fields.push({ path, value, output: { name, solType: "int256", expr: "int256(decimal(" + path + ") * 10**8)" } });
+      fields.push({ path, value, output: { name, type: "int256", expr: "int256(decimal(" + path + ") * 10**8)" } });
     } else if (typeof value === "string" || typeof value === "boolean") {
-      fields.push({ path, value, output: { name, solType: typeof value === "string" ? "string" : "bool", expr: path } });
+      fields.push({ path, value, output: { name, type: typeof value === "string" ? "string" : "bool", expr: path } });
     }
   }
   visit(data, "$", "value", 0);
@@ -125,12 +125,12 @@ export function sourceField(output: Output, fields: ResponseField[]) {
 export function previewOutput(output: Output, fields: ResponseField[]) {
   const direct = fields.find(field => field.path === output.expr);
   if (direct) {
-    if (output.solType === "string" && typeof direct.value === "string") return JSON.stringify(direct.value);
-    if (output.solType === "bool" && typeof direct.value === "boolean") return String(direct.value);
+    if (output.type === "string" && typeof direct.value === "string") return JSON.stringify(direct.value);
+    if (output.type === "bool" && typeof direct.value === "boolean") return String(direct.value);
     return;
   }
   const cast = integerCast.exec(output.expr);
-  if (!cast || cast[1] !== output.solType) return;
+  if (!cast || cast[1] !== output.type) return;
   const value = sourceField(output, fields)?.value;
   if (value === undefined || typeof value === "boolean" || (!cast[2] && !Number.isSafeInteger(value))) return;
   const match = /^(-?)(\d+)(?:\.(\d+))?$/.exec(String(value));

@@ -1,6 +1,6 @@
 import { createPolicyVerifier } from "./verify.ts";
 import type {
-  SolType, HealthResponse, HistoryPage, HistoryQuery, ObservationResult,
+  AbiType, HealthResponse, HistoryPage, HistoryQuery, ObservationResult,
   ObserveRequest, Policy, PublicFeedValue, SessionRecord, TrackedFeed,
 } from "./index.ts";
 
@@ -98,22 +98,22 @@ function namedFields<T>(value: unknown, parse: (field: Record<string, unknown>) 
   });
 }
 
-function solType(value: unknown, depth = 0): SolType {
+function parseAbiType(value: unknown, depth = 0): AbiType {
   if (depth > 32) throw new Error("Invalid schema depth.");
   if (typeof value === "string") {
     if (value === "bool" || value === "address" || value === "bytes32" || value === "bytes" || value === "string") return value;
     const match = /^(u?int)([1-9][0-9]{0,2})$/.exec(value);
     const width = Number(match?.[2]);
     if (width <= 256 && width % 8 === 0) return match?.[1] === "uint" ? `uint${width}` : `int${width}`;
-    throw new Error("Invalid Solidity type.");
+    throw new Error("Invalid Solidity ABI type.");
   }
-  const type = asRecord(value, "Solidity type", ["array", "length", "tuple"]);
+  const type = asRecord(value, "Solidity ABI type", ["array", "length", "tuple"]);
   if ("array" in type && !("tuple" in type)) {
-    const array = solType(type.array, depth + 1);
+    const array = parseAbiType(type.array, depth + 1);
     return "length" in type ? { array, length: asPositiveInt(type.length, "array length") } : { array };
   }
-  if (Object.keys(type).length !== 1 || !("tuple" in type)) throw new Error("Invalid Solidity type.");
-  return { tuple: namedFields(type.tuple, field => ({ type: solType(field.type, depth + 1) }), ["type"]) };
+  if (Object.keys(type).length !== 1 || !("tuple" in type)) throw new Error("Invalid Solidity ABI type.");
+  return { tuple: namedFields(type.tuple, field => ({ type: parseAbiType(field.type, depth + 1) }), ["type"]) };
 }
 
 const categories = ["Crypto", "FX", "Stocks", "Commodities", "Weather", "Other"] as const;
@@ -127,7 +127,7 @@ function parseTrackedFeed(value: unknown): TrackedFeed {
     label: asString(obj.label, "feed.label"),
     category,
     source: asString(obj.source, "feed.source"),
-    schema: namedFields(obj.schema, field => ({ solType: solType(field.solType) }), ["solType"]),
+    schema: namedFields(obj.schema, field => ({ type: parseAbiType(field.type) }), ["type"]),
     intervalSeconds: asPositiveInt(obj.intervalSeconds, "feed.intervalSeconds"),
   };
 }
@@ -209,8 +209,8 @@ export function parsePolicy(value: unknown): Policy {
       bindings: Object.fromEntries(bindings.map(([name, expr]) => [identifier(name), asString(expr, "binding")])),
       requires: program.requires.map(item => asString(item, "guard")),
       outputs: namedFields(program.outputs, field => ({
-        solType: solType(field.solType), expr: asString(field.expr, "output.expr"),
-      }), ["solType", "expr"]),
+        type: parseAbiType(field.type), expr: asString(field.expr, "output.expr"),
+      }), ["type", "expr"]),
     },
     time: { maxRequestDurationMs },
   };

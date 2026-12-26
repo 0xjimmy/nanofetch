@@ -3,11 +3,11 @@ import { test } from "bun:test";
 import assert from "node:assert/strict";
 import observation from "../../../docs/examples/observation.json";
 import policy from "../../../docs/examples/policy.json";
-import { abiSignature, decodeAbi, encodeAbi, parsePolicy, type AbiSchema, type SolType } from "../src/index.ts";
+import { abiSignature, decodeAbi, encodeAbi, parsePolicy, type AbiSchema, type AbiType } from "../src/index.ts";
 
 const word = (n: number) => n.toString(16).padStart(64, "0");
 const data = (hex: string) => hex.padEnd(64, "0");
-const single = (solType: SolType): AbiSchema => [{ name: "value", solType }];
+const single = (type: AbiType): AbiSchema => [{ name: "value", type }];
 
 test("the documented price and trade time encode as two static words", () => {
   const outputs = parsePolicy(policy).program.outputs;
@@ -19,9 +19,9 @@ test("the documented price and trade time encode as two static words", () => {
 
 test("signed temperature, exact count and fixed binary fields use canonical padding", () => {
   const schema: AbiSchema = [
-    { name: "temperature", solType: "int32" }, { name: "count", solType: "uint256" },
-    { name: "active", solType: "bool" }, { name: "owner", solType: "address" },
-    { name: "digest", solType: "bytes32" },
+    { name: "temperature", type: "int32" }, { name: "count", type: "uint256" },
+    { name: "active", type: "bool" }, { name: "owner", type: "address" },
+    { name: "digest", type: "bytes32" },
   ];
   const values = { active: true, temperature: -125n, count: (1n << 256n) - 1n,
     owner: "0x" + "12".repeat(20), digest: "0x" + "ab".repeat(32) };
@@ -70,11 +70,11 @@ test("reject invalid scalars, tuple keys, widths and array sizes", () => {
   ] as const) assert.throws(() => decodeAbi(single(type), "0x" + hex));
   for (const type of [
     "uint7", "int264", { array: "bool", length: 0 }, { tuple: [] },
-  ] satisfies SolType[]) {
+  ] satisfies AbiType[]) {
     assert.throws(() => abiSignature(single(type)), /Invalid ABI/);
   }
   assert.throws(() => abiSignature([]), /Invalid ABI/);
-  let deep: SolType = "uint8";
+  let deep: AbiType = "uint8";
   for (let i = 0; i < 33; i++) deep = { array: deep };
   assert.throws(() => abiSignature(single(deep)), /Invalid ABI/);
   assert.throws(() => encodeAbi(single("uint64"), { value: 1n, extra: 0n }));
@@ -100,7 +100,7 @@ test("reject aliased tails, gaps, invalid offsets, lengths, padding, UTF-8 and t
   const pair = single({ array: "bytes", length: 2 });
   assert.throws(() => decodeAbi(pair, "0x" + prefix + word(64) + word(64) + word(0)));
   const mixed: AbiSchema = [
-    { name: "label", solType: "string" }, { name: "count", solType: "uint256" }, { name: "raw", solType: "bytes" },
+    { name: "label", type: "string" }, { name: "count", type: "uint256" }, { name: "raw", type: "bytes" },
   ];
   const mixedPayload = encodeAbi(mixed, { label: "hi", count: 7n, raw: "0xdead" });
   assert.deepEqual(decodeAbi(mixed, mixedPayload), { label: "hi", count: 7n, raw: "0xdead" });

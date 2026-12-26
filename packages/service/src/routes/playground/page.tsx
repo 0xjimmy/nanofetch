@@ -144,7 +144,7 @@ export default function Playground({ feeds, initial }: Props) {
                   const field = sourceField(output, response.fields);
                   return <div key={output.name} class="space-y-1 wrap-anywhere">
                     <div class="flex justify-between gap-2 font-mono text-xs">
-                      <strong>{output.name}</strong><span>{typeof output.solType === "string" ? output.solType : JSON.stringify(output.solType)}</span>
+                      <strong>{output.name}</strong><span>{typeof output.type === "string" ? output.type : JSON.stringify(output.type)}</span>
                     </div>
                     {value === undefined ? <p class="muted">No local value for this expression.</p>
                       : <p class="font-mono text-2xl font-semibold">{value}</p>}

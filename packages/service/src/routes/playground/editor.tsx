@@ -114,7 +114,7 @@ export function Editor({ draft, raw, error, invalidJson, fields, responseError, 
         <Button type="button" variant="outline" size="sm" onClick={() => {
           let n = program.outputs.length + 1;
           while (program.outputs.some(output => output.name === "value" + n)) n++;
-          const outputs = [...program.outputs, { name: "value" + n, solType: "string" as const, expr: "" }];
+          const outputs = [...program.outputs, { name: "value" + n, type: "string" as const, expr: "" }];
           onChange({ ...draft, program: { ...program, outputs } });
         }}>Add output</Button>
         <FieldDescription>Select a field to set its name, type and expression. Edit types, bindings and guards in Policy JSON.</FieldDescription>

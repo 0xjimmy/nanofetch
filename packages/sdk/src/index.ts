@@ -1,7 +1,9 @@
-export type SolType =
+export interface AbiField { name: string; type: AbiType }
+
+export type AbiType =
   | `uint${number}` | `int${number}` | "bool" | "address" | "bytes32" | "bytes" | "string"
-  | { array: SolType; length?: number }
-  | { tuple: { name: string; type: SolType }[] };
+  | { array: AbiType; length?: number }
+  | { tuple: AbiField[] };
 
 export interface Policy {
   version: 1;
@@ -19,7 +21,7 @@ export interface Policy {
     dslVersion: 1;
     bindings: Record<string, string>;
     requires: string[];
-    outputs: { name: string; solType: SolType; expr: string }[];
+    outputs: (AbiField & { expr: string })[];
   };
   time: { maxRequestDurationMs: number };
 }
@@ -55,7 +57,7 @@ export interface TrackedFeed {
   label: string;
   category: "Crypto" | "FX" | "Stocks" | "Commodities" | "Weather" | "Other";
   source: string;
-  schema: Pick<Policy["program"]["outputs"][number], "name" | "solType">[];
+  schema: AbiField[];
   intervalSeconds: number;
 }
 

@@ -25,6 +25,9 @@ The local service simulates payments and receipts. It cannot verify Nitro regist
 | `GET /api/feeds/{policyHash}/history` | Free | Page of tracked values |
 | `GET /api/health` | Free | Service readiness without operator details |
 
+Each feed lists its output fields in Solidity ABI order. For example, `{"name":"price","type":"uint128"}` declares one field.
+The [policy](policy.md#output-and-time) adds an `expr` to each field. The EVM and Solana use the same encoded struct.
+
 The SDK can map a name to a policy. The API accepts no feed name.
 Public value routes show tracked observations immediately after the [archive commit](gateway.md#archive-commit).
 Each row contains only `payload` and `observedAtMs`.
@@ -77,7 +80,7 @@ POST /api/observe HTTP/1.1
 Content-Type: application/json
 X-API-Key: <credential>
 
-{"policyHash":"0xbfb605d5a51f2aec56e095cd9e8e00a65c55d19d4b97f8a8c7c13ccd3e9ae01b","observedAfterMs":1800000000250}
+{"policyHash":"0x6e2f214bc019d2d1bb1685631dba3beccefa12254b96323c6bc7ff048e1d5c44","observedAfterMs":1800000000250}
 ```
 
 - Resolve a hash from the policy cache and then permanent storage. An unknown hash returns `404 POLICY_NOT_FOUND`.
