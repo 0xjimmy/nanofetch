@@ -5,7 +5,7 @@ import exampleObservation from "../../../docs/examples/observation.json";
 import exampleRegistration from "../../../docs/examples/registration.json";
 import policy from "../../../docs/examples/policy.json";
 import {
-  createNanoFetchClient, decodePayload, hashPolicy, mockDeploymentId, mockKeyHash, mockPublicKey, mockSignature,
+  createNanoFetchClient, createPolicyVerifier, decodePayload, encodeAbi, hashPolicy, mockDeploymentId, mockKeyHash, mockPublicKey, mockSignature,
   NanoFetchError, parsePolicy, verifyHistory, verifyLive,
 } from "../src/index.ts";
 
@@ -104,9 +104,56 @@ test("paid history checks each receipt and keeps credentials off session request
         return Response.json({ items: [mockResult, { ...mockResult, signature: "0xaa" }], nextCursor: null });
       }
       assert.equal(headers.has("X-API-Key"), false);
+      if (url.pathname === "/api/policies/" + policyHash) return Response.json(policy);
       return Response.json(mockSession);
     },
   });
   await assert.rejects(client.getHistory({ policyHash, from: 1, to: now + 1 }), /INVALID_MOCK_RECEIPT/);
-  assert.deepEqual(paths, ["/api/history", "/api/sessions/" + mockKeyHash]);
+  assert.deepEqual(paths, ["/api/history", "/api/policies/" + policyHash, "/api/sessions/" + mockKeyHash]);
+});
+
+test("policy verification binds signed values and duration without trusting incomplete sessions", async () => {
+  const expected = structuredClone(examplePolicy);
+  expected.program.outputs = [{ name: "temperature", solType: "int32", expr: "int32(-125)" }];
+  expected.time.maxRequestDurationMs = 300;
+  expected.transport.timeoutMs = 300;
+  const verifier = await createPolicyVerifier(expected);
+  const payload = encodeAbi(expected.program.outputs, { temperature: -125n });
+  expected.program.outputs[0]!.solType = "uint32";
+  const row = { ...mockResult, payload, startedAtMs: now - 300 };
+  row.signature = mockSignature(verifier.policyHash, row);
+  const limits = { observedAfterMs: now - 1, nowMs: now };
+  assert.deepEqual(verifier.verifyLive(row, mockSession, limits),
+    { ok: true, mode: "live", mock: true, values: { temperature: -125n } });
+  assert.deepEqual(verifier.verifyHistory(row, mockSession),
+    { ok: true, mode: "history", mock: true, values: { temperature: -125n } });
+  assert.deepEqual(verifier.verifyLive(row, mockSession, { ...limits, observedAfterMs: now }),
+    { ok: false, mock: true, error: "INVALID_CUTOFF" });
+  assert.deepEqual(verifier.verifyHistory({ ...row, startedAtMs: now - 301 }, mockSession),
+    { ok: false, mock: true, error: "INVALID_TIMES" });
+  assert.deepEqual(verifier.verifyHistory(row, exampleRegistration.session),
+    { ok: false, mock: false, error: "MISSING_REGISTRATION_PROOF" });
+  assert.deepEqual(verifier.verifyLive(row, { ...mockSession, publicKey: exampleRegistration.session.publicKey }, limits),
+    { ok: false, mock: false, error: "MISSING_REGISTRATION_PROOF" });
+});
+
+test("both paid routes reject a different policy or a payload outside the expected schema", async () => {
+  const row = { ...mockResult, observedAtMs: Date.now(), startedAtMs: Date.now() - 100,
+    payload: "0x" + "00".repeat(32) };
+  row.signature = mockSignature(policyHash, row);
+  for (const mismatch of [true, false]) {
+    const client = createNanoFetchClient({
+      baseUrl: "https://local.test",
+      async requestFetch(url) {
+        if (url.pathname.startsWith("/api/policies/")) {
+          return Response.json(mismatch ? { ...policy, time: { maxRequestDurationMs: 15_000 } } : policy);
+        }
+        if (url.pathname.startsWith("/api/sessions/")) return Response.json(mockSession);
+        return Response.json(url.pathname === "/api/observe" ? row : { items: [row], nextCursor: null });
+      },
+    });
+    const error = mismatch ? /Policy hash mismatch/ : /INVALID_PAYLOAD/;
+    await assert.rejects(client.observe({ policyHash, observedAfterMs: row.observedAtMs - 1 }), error);
+    await assert.rejects(client.getHistory({ policyHash, from: 1, to: row.observedAtMs + 1 }), error);
+  }
 });

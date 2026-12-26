@@ -88,8 +88,8 @@ export interface DecodedPayload {
   tradeTimeMs: number;
 }
 
-export type VerificationOutcome =
-  | { ok: true; mock: true; mode: "live" | "history"; values: DecodedPayload }
+export type VerificationOutcome<T = DecodedPayload> =
+  | { ok: true; mock: true; mode: "live" | "history"; values: T }
   | { ok: false; mock: boolean; error: string };
 
 export interface ErrorResponse {
@@ -103,5 +103,6 @@ export interface LiveLimits {
   maxFutureSkewMs?: number;
 }
 
+export * from "./abi.ts";
 export * from "./client.ts";
 export * from "./verify.ts";
