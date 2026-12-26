@@ -2,7 +2,7 @@
 
 [Research guide](README.md) · [Boot statement](../protocol.md#boot-credential) · [Receipt costs](signatures.md)
 
-V1 specifies BLS12-381 Groth16 for session registration. See the [backend comparison](backends.md).
+NanoFetch specifies BLS12-381 Groth16 for session registration. See the [backend comparison](backends.md).
 The earlier trial used a fixed feed, a different key digest and certificate time rules.
 Its results do not measure the new statement. The other schemes below are comparison experiments.
 
@@ -19,7 +19,7 @@ Its results do not measure the new statement. The other schemes below are compar
 The beta test covered 100 warm requests. Median time through independent verification was 6.988 seconds.
 The mock used 3,135,534 constraints. It omitted issuer authentication.
 Neither measurement predicts the time for full BLS12-381 registration on EC2.
-In V1, **a ready session needs zero new ZK proofs per observation**.
+**A ready session needs zero new ZK proofs per observation**.
 
 ## Runner comparison
 
@@ -175,7 +175,7 @@ The packed files decoded to the original proof bytes.
 ## Direct proving and recursion
 
 The BLS12-381 port of the beta statement took a median 26.073 s to prove on the laptop.
-Adding the direct header cannot turn that proof into v1 evidence.
+Adding the direct header cannot convert that proof into session registration evidence.
 Treat it as an earlier per-observation experiment. The current protocol accepts only signed receipts.
 
 ### Can we reuse certificate proofs?

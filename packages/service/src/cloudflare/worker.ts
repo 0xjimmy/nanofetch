@@ -17,6 +17,7 @@ interface Env {
   EVIDENCE_BUCKET: R2Bucket;
   POOL_COORDINATOR: DurableObjectNamespace;
   NANOFETCH_MODE: string;
+  NANOFETCH_ACCESS?: unknown;
 }
 
 let store: Promise<GatewayStore> | undefined;
@@ -32,9 +33,9 @@ export default {
   async fetch(request: Request, env: Env, _ctx: ExecutionContext) {
     const { pathname } = new URL(request.url);
     const store = env.NANOFETCH_MODE === "mock-local" ? localStore() : undefined;
-    if (pathname.startsWith("/api/")) return handleApiRequest(request, store);
+    if (pathname.startsWith("/api/")) return handleApiRequest(request, store, env.NANOFETCH_ACCESS);
     return web.fetch(request, store
-      ? { gateway: req => handleApiRequest(req, store), remote: false }
+      ? { gateway: req => handleApiRequest(req, store, env.NANOFETCH_ACCESS), remote: false }
       : { unavailable: true, mode: env.NANOFETCH_MODE || "unconfigured" });
   },
   scheduled,

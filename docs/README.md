@@ -1,4 +1,4 @@
-# NanoFetch V1 specification
+# NanoFetch specification
 
 NanoFetch signs the result of a public HTTPS request. A consumer specifies the request, the calculation and the result type.
 **One Nitro session serves many policies.** The enclave generates a BLS12-381 key and signs each new observation.
@@ -9,7 +9,7 @@ Aim for [five seconds at p95](research/README.md#timing-contract) to prove and v
 Missing this target alone does not delay release.
 The [measurements](research/proving.md#what-the-timers-measure) show which parts still need tests.
 
-Track implementation in [issue #27](https://github.com/0xjimmy/nanofetch/issues/27). Target the `v1` branch for V1 changes.
+Track implementation in [issue #27](https://github.com/0xjimmy/nanofetch/issues/27). Target implementation pull requests at `v1`.
 Keep the running service on `main` until both chains pass the release tests.
 
 ## Reading order
@@ -32,7 +32,7 @@ Keep the running service on `main` until both chains pass the release tests.
 3. Look up the [session](examples/registration.json) by key hash. Verify the receipt signature.
 4. Reject the session for production use. The example has a real signature and synthetic inputs. It omits the Nitro proof.
 
-## V1 decisions
+## Design decisions
 
 - Use Rust `blst` for signatures and Go gnark for Groth16 on BLS12-381.
   Verify the [Filecoin phase one transcript](research/backends.md#ceremony-options) before the NanoFetch phase two ceremony.
@@ -43,6 +43,6 @@ Keep the running service on `main` until both chains pass the release tests.
   Track [operating costs](research/hosting.md#cost-model) separately from [chain fees](research/signatures.md).
 - Request a Spot prover first at renewal. If Spot misses the start deadline or AWS interrupts the prover,
   [try On-Demand once](gateway.md#capacity-loss) by default.
-- **Release V1 on the EVM and Solana together.** Both must pass the [release tests](implementation.md#release-tests)
+- **Release NanoFetch on the EVM and Solana together.** Both must pass the [release tests](implementation.md#release-tests)
   for session registration and receipt verification with real Nitro evidence.
   On Solana, the application [supplies the payload bytes](protocol.md#solana-payload-transport) and manages any uploads.

@@ -1,6 +1,6 @@
 # NanoFetch Agent Instructions
 
-Use the [V1 specification](docs/README.md) and [implementation plan](docs/implementation.md) for work on `v1`. Target V1 pull requests at `v1`.
+Use the [specification](docs/README.md) and [implementation plan](docs/implementation.md) for work on `v1`. Target implementation pull requests at `v1`.
 
 The running beta uses Go for the measured enclave, EC2 parent and gnark circuit. The Solidity, Rust and browser consumers check one observation proof. The Cloudflare gateway serves the web app (`/`, `/playground`, `/docs`, `/status`) and Admin Panel (`/admin`).
 
@@ -8,11 +8,11 @@ The running beta uses Go for the measured enclave, EC2 parent and gnark circuit.
 - Declarative variant & infrastructure config: [`nanofetch.config.json`](nanofetch.config.json) (schema: [`nanofetch.config.schema.json`](nanofetch.config.schema.json))
 - Unified AWS + Cloudflare SST v4 stack: [`sst.config.ts`](sst.config.ts)
 - Self-hosting & operations CLI: `pnpm nf <command>` ([`scripts/nf.ts`](scripts/nf.ts))
-- [V1 policy and ABI](docs/policy.md)
-- [V1 registration and receipt verification](docs/protocol.md)
-- [V1 gateway and fleet](docs/gateway.md)
+- [Policy and ABI](docs/policy.md)
+- [Registration and receipt verification](docs/protocol.md)
+- [Gateway and fleet](docs/gateway.md)
 - [Frontend guidelines (Hono + Preact)](docs/frontend.md)
-- [Beta operator guides at the V1 branch point](https://github.com/0xjimmy/nanofetch/blob/c7159d7d9f6d605b8b3d3918182b4921fcd52884/README.md)
+- [Beta operator guides at the branch point](https://github.com/0xjimmy/nanofetch/blob/c7159d7d9f6d605b8b3d3918182b4921fcd52884/README.md)
 
 ## Required verification
 
@@ -21,7 +21,7 @@ The hook installs the frozen lockfile and runs `pnpm check:local` on the staged 
 This command runs `pnpm check`, `pnpm sst:install`, `pnpm check:infra`, and the local Worker smoke test.
 To build and test the Worker separately, run `pnpm nf sandbox --smoke-test`.
 
-Edit the variant in `nanofetch.config.json`. SST reads this file directly.
+Edit the variant in `nanofetch.config.json`. The CLI and SST use the [same loader](scripts/nf/config.ts).
 Run `pnpm check` after changes to the configuration, feed files, or measurements.
 This checks the configuration and beta policies. It does not regenerate or approve trust pins.
 
