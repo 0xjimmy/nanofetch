@@ -3,7 +3,7 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, v1]
   workflow_dispatch:
     inputs:
       run_proof_verification:
@@ -18,15 +18,15 @@ concurrency:
 
 jobs:
   verify:
-    name: Check service and build web assets
+    name: Check workspace, infrastructure and local Worker
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-node@v4
         with:
-          node-version: "24"
+          node-version-file: .node-version
 
       - uses: pnpm/action-setup@v4
 
@@ -36,17 +36,19 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version-file: packages/tee/go.mod
-          cache-dependency-path: packages/tee/go.sum
+          go-version-file: packages/circuits/go.mod
+          cache-dependency-path: |
+            packages/tee/go.sum
+            packages/circuits/go.sum
 
       - name: Install workspace dependencies
         run: pnpm install --frozen-lockfile
 
       - name: Check workspace
-        run: pnpm check
+        run: pnpm check:local
 
       - name: Save the checked web build for deployment
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@v4
         with:
           name: web-${{ github.sha }}
@@ -55,7 +57,7 @@ jobs:
           retention-days: 3
 
       - name: Save the server module for the Worker
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@v4
         with:
           name: server-${{ github.sha }}

@@ -52,3 +52,39 @@ The [sample session](docs/examples/registration.json) deliberately omits a regis
 | Plan billing, caching, renewal and recovery | [Gateway and fleet](docs/gateway.md) |
 | Find package boundaries and acceptance tests | [Implementation plan](docs/implementation.md) |
 | Review measured proving times, chain costs and open experiments | [Research](docs/research/README.md) |
+
+## Check the workspace
+
+Use Node.js from [`.node-version`](.node-version), pnpm from [`package.json`](package.json), Bun 1.5.0, and Go from [the circuit module](packages/circuits/go.mod).
+Run these commands at the repository root. The install steps download dependencies and SST providers. The checks need no cloud credentials.
+
+```sh
+pnpm install --frozen-lockfile
+pnpm hooks:install
+pnpm check:local
+```
+
+The pre-commit hook checks the staged tree. CI runs the same checks on pull requests and pushes to `main` and `v1`.
+Only a push to `main` saves deployment artifacts. Production deployment requires `main`, including manual runs.
+
+| Command | Scope |
+| --- | --- |
+| `pnpm check:pins` | Check exact direct versions, workspace links, overrides, and workflow tool versions. Use `workspace:*` for local packages. |
+| `pnpm check` | Check pins, run package checks, build the service, and check and test the scripts. |
+| `pnpm sst:install` then `pnpm check:infra` | Install providers and check the SST configuration types. |
+| `pnpm nf sandbox --smoke-test` | Build the service and test static files, server rendering, health, public feeds, and errors in local workerd. |
+
+`pnpm check:local` runs `pnpm check`, installs providers, checks infrastructure types, and tests the existing build.
+The Worker uses temporary ports and local mock state. It cannot establish production trust.
+
+## Package ownership
+
+The [workspace](pnpm-workspace.yaml) lists current packages. The [V1 tree](docs/implementation.md#proposed-file-tree) shows the planned layout.
+
+| Current package | V1 plan |
+| --- | --- |
+| `packages/tee` | Keep the beta Go enclave and parent until the Rust replacements pass their tests. |
+| `packages/policies` | Keep the beta feed files and roots. Check the feeds with `pnpm --dir packages/policies verify`. |
+| `packages/circuits` | Keep the beta observation circuit and consumers. [#34](https://github.com/0xjimmy/nanofetch/issues/34) owns the registration circuit in `packages/circuit`. |
+| `packages/circuits/consumers` | [#35](https://github.com/0xjimmy/nanofetch/issues/35) owns the planned EVM and Solana code in `packages/contracts`. |
+| `packages/sdk` and `packages/service` | The Worker and web app use the SDK through a workspace link. |
