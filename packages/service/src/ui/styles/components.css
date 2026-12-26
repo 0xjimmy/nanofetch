@@ -133,3 +133,10 @@
   [data-slot="input-group-button"] { @apply size-11 rounded-none border-l; }
   [data-slot="input-group-button"][aria-expanded="true"] svg { transform: rotate(180deg); }
 }
+
+@media (prefers-reduced-motion: reduce) {
+  #builder:has(#age) :is(button, input, textarea, dialog) {
+    transition: none;
+    animation: none;
+  }
+}

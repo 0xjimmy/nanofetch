@@ -9,10 +9,11 @@ import { Input } from "@/components/ui/input";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Stepper } from "@/components/ui/stepper";
-import { browserClient, Panel } from "@/layout";
+import { browserClient } from "@/layout";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Editor } from "./editor";
 import {
-  approvedRequest, customTemplate, feedTemplate, maximumAge, parseDraft, previewOutput, parseResponse, sourceField,
+  approvedRequest, customTemplate, feedTemplate, maximumAge, parseDraft, parseResponse,
   validateDraft, type Template,
 } from "./draft";
 import { Integration, methods } from "./integrate";
@@ -29,6 +30,8 @@ export default function Playground({ feeds, initial }: Props) {
   const failed = useSignal(false);
   const template = useSignal(initial ?? customTemplate(""));
   const draft = useSignal(template.value.policy);
+  const view = useSignal("form");
+  const editorKey = useSignal(0);
   const raw = useSignal<string | undefined>(undefined);
   const invalidJson = useSignal(false);
   const age = useSignal("60");
@@ -72,6 +75,8 @@ export default function Playground({ feeds, initial }: Props) {
     batch(() => {
       step.value = "Configure";
       template.value = source;
+      view.value = "form";
+      editorKey.value++;
       preview.change(source.policy.transport, true);
       draft.value = source.policy;
       raw.value = undefined;
@@ -113,9 +118,9 @@ export default function Playground({ feeds, initial }: Props) {
     });
   }
 
-  return <section id="builder" tabIndex={-1} class="space-y-6 py-8 outline-none">
+  return <section id="builder" tabIndex={-1} class={step.value === "Configure" ? "space-y-4 py-4 outline-none" : "space-y-6 py-8 outline-none"}>
     <Stepper aria-label="Build an observation request" steps={steps} current={steps.indexOf(step.value)}
-      class="border-b pb-6" onStepChange={index => navigate(steps[index] ?? "Configure")} />
+      class={step.value === "Configure" ? "border-b pb-4" : "border-b pb-6"} onStepChange={index => navigate(steps[index] ?? "Configure")} />
     {step.value === "Choose" ? <div class="mx-auto max-w-2xl space-y-6 py-8">
       <h1>Choose a feed</h1>
       <p class="muted">Search by provider, market, symbol or field. You can edit the request and its outputs in the next step.</p>
@@ -125,58 +130,40 @@ export default function Playground({ feeds, initial }: Props) {
         {loading.value && <p role="status">Loading policy…</p>}
         <FieldError>{failed.value && "Could not load this policy. Try another feed."}</FieldError>
       </FieldSet>
-    </div> : step.value === "Configure" ? <>
-      <div class="flex items-center justify-between gap-2">
-        <h1 class="wrap-anywhere text-2xl">{title}</h1>
+    </div> : step.value === "Configure" ? <Tabs value={view} class="min-w-0 gap-4">
+      <div class="flex flex-wrap items-center gap-2">
+        <h1 class="mr-auto wrap-anywhere text-xl max-sm:basis-full">{title}</h1>
+        <TabsList aria-label="Policy editor">
+          <TabsTrigger value="form">Form</TabsTrigger>
+          <TabsTrigger value="json">Policy JSON</TabsTrigger>
+        </TabsList>
         <Button variant="ghost" size="sm" disabled={loading.value} onClick={() => restore(template.value)}><RotateCcw />Reset</Button>
       </div>
-      <div class="grid items-start gap-6 lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
-        <Editor draft={current} raw={raw.value} invalidJson={invalidJson.value} fields={response.fields}
-          responseError={response.error} preview={preview} onChange={next => change(next)} onJson={editJson}
-          error={current.transport.url || raw.value !== undefined ? error : undefined} />
-        <aside class="min-w-0 lg:sticky lg:top-[var(--pin)]">
-          <Panel title="Output preview">
-            <div aria-live="polite" class="min-w-0 space-y-3">
-              {error ? <p class="muted">Complete the request and policy to see the output.</p> : <>
-                {current.program.outputs.map(output => {
-                  const value = previewOutput(output, response.fields);
-                  const original = approved?.policy.program.outputs.find(item => item.expr === output.expr);
-                  const field = sourceField(output, response.fields);
-                  return <div key={output.name} class="space-y-1 wrap-anywhere">
-                    <div class="flex justify-between gap-2 font-mono text-xs">
-                      <strong>{output.name}</strong><span>{typeof output.solType === "string" ? output.solType : JSON.stringify(output.solType)}</span>
-                    </div>
-                    {value === undefined ? <p class="muted">No local value for this expression.</p>
-                      : <p class="font-mono text-2xl font-semibold">{value}</p>}
-                    {original && field && value !== undefined && <p class="muted">Source value {String(field.value)} {approved?.unit}</p>}
-                  </div>;
-                })}
-                {responseText && !response.error && <p class="muted">{preview.state.kind} response. This preview does not check guards or signatures.</p>}
-              </>}
-            </div>
-            <Field class="border-t pt-4">
-              <FieldLabel for="age">Maximum age</FieldLabel>
-              <div class="grid grid-cols-2 gap-2">
-                <Input id="age" type="number" min="0" step="any" required value={age.value} aria-invalid={!ageMs}
-                  onInput={event => { age.value = event.currentTarget.value; }} />
-                <Select value={unit}>
-                  <SelectTrigger aria-label="Age unit"><SelectValue placeholder={unit.value} /></SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="ms">Milliseconds</SelectItem>
-                    <SelectItem value="s">Seconds</SelectItem>
-                    <SelectItem value="min">Minutes</SelectItem>
-                    <SelectItem value="h">Hours</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-              <FieldDescription>Reject observations at or before this cutoff. Payload timestamps can differ.</FieldDescription>
-              <FieldError>{!ageMs && "Enter an age that gives a positive whole number of milliseconds and a valid cutoff."}</FieldError>
-            </Field>
-            <Button id="builder-next" class="w-full" disabled={blocked} onClick={() => navigate("Access")}>Continue to access</Button>
-          </Panel>
-        </aside>
+      <Editor key={editorKey.value} draft={current} raw={raw.value} invalidJson={invalidJson.value} fields={response.fields}
+        responseError={response.error} preview={preview} onChange={next => change(next)} onJson={editJson}
+        error={current.transport.url || raw.value !== undefined ? error : undefined} />
+      <div class="flex flex-wrap items-start justify-between gap-3 border-t pt-4">
+        <Field class="w-auto">
+          <div class="flex items-center gap-2">
+            <FieldLabel for="age">Maximum age</FieldLabel>
+            <Input id="age" class="w-20" type="number" min="0" step="any" required value={age.value} aria-invalid={!ageMs}
+              onInput={event => { age.value = event.currentTarget.value; }} />
+            <Select value={unit}>
+              <SelectTrigger aria-label="Age unit" class="w-32"><SelectValue placeholder={unit.value} /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="ms">Milliseconds</SelectItem>
+                <SelectItem value="s">Seconds</SelectItem>
+                <SelectItem value="min">Minutes</SelectItem>
+                <SelectItem value="h">Hours</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <FieldDescription>Time since NanoFetch observed the response. Sample age is separate.</FieldDescription>
+          <FieldError>{!ageMs && "Enter a positive age in whole milliseconds with a valid cutoff."}</FieldError>
+        </Field>
+        <Button id="builder-next" class="max-sm:w-full" disabled={blocked} onClick={() => navigate("Access")}>Continue to access</Button>
       </div>
-    </> : <div class="mx-auto min-w-0 max-w-3xl space-y-6">
+    </Tabs> : <div class="mx-auto min-w-0 max-w-3xl space-y-6">
       <Button variant="link" class="px-0" onClick={() => navigate(step.value === "Access" ? "Configure" : "Access")}><ArrowLeft />Back</Button>
       <h1>{step.value === "Access" ? "Access method" : "Integrate"}</h1>
       <p class="muted">{title} · Maximum age {age.value} {unit.value}</p>

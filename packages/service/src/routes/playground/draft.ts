@@ -16,7 +16,7 @@ export function customTemplate(url: string): Template {
   return { kind: "custom", policy: {
     version: 1,
     transport: { method: "GET", url, pqHybridTls: false, maxHeaderBytes: 16384, maxBodyBytes: 65536, timeoutMs: 10000 },
-    program: { dslVersion: 1, bindings: {}, requires: [], outputs: [{ name: "value", solType: "string", expr: "$.value" }] },
+    program: { dslVersion: 1, bindings: {}, requires: [], outputs: [] },
     time: { maxRequestDurationMs: 10000 },
   } };
 }
@@ -34,6 +34,7 @@ export function validateDraft(draft: Policy) {
       endpoint.href !== url || url.includes("#") || /%(?![0-9a-f]{2})/i.test(url)) {
     return "Enter a public HTTPS URL with a path and no credentials, port or fragment.";
   }
+  if (!draft.program.outputs.length) return "Select a response field or add an output.";
   if (draft.program.outputs.some(output => !output.expr.trim())) return "Enter an expression for each output.";
   if (headers?.some(({ k, v }, index) => !/^[a-z0-9!#$%&'*+.^_`|~-]+$/.test(k) ||
       /^(?:authorization|cookie|connection|host|content-length|content-type|accept-encoding|transfer-encoding|x-api-key|proxy-.*)$/.test(k) ||
@@ -82,7 +83,7 @@ export function parseResponse(text: string) {
   return responseFields(parseDocument(text, false));
 }
 
-type Output = Policy["program"]["outputs"][number];
+export type Output = Policy["program"]["outputs"][number];
 export type ResponseField = { path: string; value: string | number | boolean; output: Output };
 
 export function responseFields(data: unknown) {
@@ -118,8 +119,8 @@ export function maximumAge(value: string, unit: string) {
 const integerCast = /^(u?int\d+)\((?:decimal\(([^)]+)\)\s*\*\s*10\*\*(\d+)|([^()]+))\)$/;
 
 export function sourceField(output: Output, fields: ResponseField[]) {
-  const cast = integerCast.exec(output.expr);
-  return fields.find(field => field.path === (cast?.[2] ?? cast?.[4] ?? output.expr));
+  const path = sourcePath(output);
+  return fields.find(field => field.path === path);
 }
 
 export function previewOutput(output: Output, fields: ResponseField[]) {
@@ -145,4 +146,36 @@ export function previewOutput(output: Output, fields: ResponseField[]) {
   const limit = 1n << BigInt(bits - Number(signed));
   if (integer >= limit || integer < (signed ? -limit : 0n)) return;
   return String(integer);
+}
+
+export function appendFields(outputs: Output[], fields: ResponseField[]) {
+  const next = [...outputs];
+  for (const { output } of fields) {
+    let name = output.name;
+    for (let n = 2; next.some(item => item.name === name); n++) {
+      name = output.name.slice(0, 64 - String(n).length) + n;
+    }
+    next.push({ ...output, name });
+  }
+  return next;
+}
+
+// Only rewrite a single path. Leave arbitrary expressions for manual editing.
+export function sourcePath(output: Output) {
+  const cast = integerCast.exec(output.expr);
+  const path = cast?.[2] ?? cast?.[4] ?? output.expr;
+  return /^\$(?:\.[A-Za-z_][A-Za-z_0-9]*|\[\d+\])*$/.test(path) ? path : undefined;
+}
+
+export function changeSource(output: Output, path: string): Output {
+  const source = sourcePath(output);
+  return source ? { ...output, expr: output.expr.replace(source, () => path) } : output;
+}
+
+export function changeType(output: Output, solType: Output["solType"]): Output {
+  const path = sourcePath(output);
+  const expr = path && typeof solType === "string" && /^u?int\d+$/.test(solType)
+    ? integerCast.test(output.expr) ? output.expr.replace(/^u?int\d+/, solType) : solType + "(" + path + ")"
+    : output.expr;
+  return { ...output, solType, expr };
 }

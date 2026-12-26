@@ -190,7 +190,7 @@ test("feed details show public history and link to the selected policy", async (
   assert.match(playground, /Output preview/);
   assert.match(playground, /Expression/);
   assert.match(playground, /Policy JSON/);
-  assert.equal(playground.match(/data-slot="select-trigger"/g)?.length, 3);
+  assert.equal(playground.match(/data-slot="select-trigger"/g)?.length, 4);
   assert.doesNotMatch(playground, /<select\b|<option\b/);
   assert.match(playground, /id="builder-next"/);
 });
