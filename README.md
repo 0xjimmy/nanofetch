@@ -25,7 +25,7 @@ Send the full policy or its stored hash to `POST /api/observe`. Set `observedAft
 
 ```json
 {
-  "policyHash": "0xbfb605d5a51f2aec56e095cd9e8e00a65c55d19d4b97f8a8c7c13ccd3e9ae01b",
+  "policyHash": "0x6e2f214bc019d2d1bb1685631dba3beccefa12254b96323c6bc7ff048e1d5c44",
   "observedAfterMs": 1800000000250
 }
 ```

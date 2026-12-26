@@ -22,12 +22,12 @@
     "outputs": [
       {
         "name": "price",
-        "solType": "uint128",
+        "type": "uint128",
         "expr": "uint128(decimal(trade.price) * 10**8)"
       },
       {
         "name": "tradeTimeMs",
-        "solType": "uint64",
+        "type": "uint64",
         "expr": "tradeTime"
       }
     ]
