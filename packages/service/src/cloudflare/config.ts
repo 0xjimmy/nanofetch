@@ -1,0 +1,119 @@
+import { getAddress, isAddress, zeroAddress, type Address, type Hash } from "viem";
+import type { D1Database, DurableObjectNamespace, KVNamespace, R2Bucket } from "worker-types";
+import { parseAccess, type PublicAccess } from "@nanofetch/sdk";
+
+export type PaymentPresetId = "base-sepolia-usdc" | "base-mainnet-usdc" | "custom";
+
+export interface GatewayPaymentConfig {
+  preset: PaymentPresetId;
+  chainId: number;
+  network: `eip155:${number}`;
+  name: string;
+  asset: string;
+  tokenAddress: Address;
+  decimals: number;
+  eip712Name: string;
+  eip712Version: string;
+  recipient: Address | "";
+  realm: string;
+  facilitatorUrl: string;
+  rpcUrl: string;
+}
+
+export interface GatewayLimits {
+  maxPolicyBytes?: number;
+  maxPostBytes?: number;
+  maxPayloadBytes?: number;
+  maxHeaderBytes?: number;
+  maxBodyBytes?: number;
+  timeoutMs?: number;
+  maxRequestDurationMs?: number;
+  maxJsonDepth?: number;
+  maxExpressionDepth?: number;
+  maxSteps?: number;
+  maxArrayBytes?: number;
+}
+
+export interface GatewayConfig {
+  deployment: string;
+  corsOrigins: string[];
+  allowInlinePolicies: boolean;
+  policyCacheTtlSeconds: number;
+  previewCacheTtlSeconds: number;
+  maxLiveAgeSeconds: number;
+  maxFutureSkewMs: number;
+  deadlineSeconds: number;
+  limits: GatewayLimits;
+  approvedSources: Hash[];
+  tracked: { policyHash: Hash; intervalSeconds?: number }[];
+  access: PublicAccess;
+  payments: GatewayPaymentConfig;
+  collectorUrl: string;
+}
+
+export interface WorkerEnv {
+  SERVICE_DB: D1Database;
+  EVIDENCE_BUCKET: R2Bucket;
+  PREVIEW_CACHE: KVNamespace;
+  POOL_COORDINATOR: DurableObjectNamespace;
+  NANOFETCH_GATEWAY_CONFIG?: unknown;
+  MPP_SECRET_KEY?: string;
+  NANOFETCH_COLLECTOR_TOKEN?: string;
+}
+
+export function readGatewayConfig(raw: unknown): GatewayConfig {
+  const input = typeof raw === "string" ? JSON.parse(raw) : raw;
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    throw new Error("Missing NANOFETCH_GATEWAY_CONFIG binding.");
+  }
+  const cfg = input as Partial<GatewayConfig>;
+  if (typeof cfg.deployment !== "string" || !cfg.deployment.trim()) {
+    throw new Error("Invalid gateway deployment name.");
+  }
+  const access = parseAccess(cfg.access);
+  if (!cfg.payments || typeof cfg.payments !== "object" || Array.isArray(cfg.payments)) {
+    throw new Error("Missing gateway payment configuration.");
+  }
+  const pay = cfg.payments as Partial<GatewayPaymentConfig>;
+  if ((pay.preset !== "base-sepolia-usdc" && pay.preset !== "base-mainnet-usdc" && pay.preset !== "custom") ||
+      typeof pay.chainId !== "number" || !Number.isSafeInteger(pay.chainId) || pay.chainId < 1 ||
+      pay.network !== `eip155:${pay.chainId}` || typeof pay.asset !== "string" || !pay.asset.trim() ||
+      typeof pay.tokenAddress !== "string" || !isAddress(pay.tokenAddress, { strict: false }) || pay.tokenAddress === zeroAddress ||
+      typeof pay.decimals !== "number" || !Number.isSafeInteger(pay.decimals) || pay.decimals < 0 || pay.decimals > 18 ||
+      typeof pay.eip712Name !== "string" || !pay.eip712Name || typeof pay.eip712Version !== "string" || !pay.eip712Version ||
+      typeof pay.facilitatorUrl !== "string" ||
+      (pay.recipient !== undefined && pay.recipient !== "" && (!isAddress(pay.recipient, { strict: false }) || pay.recipient === zeroAddress))) {
+    throw new Error("Invalid gateway payment configuration.");
+  }
+  const payments: GatewayPaymentConfig = {
+    preset: pay.preset,
+    chainId: pay.chainId,
+    network: pay.network,
+    name: typeof pay.name === "string" && pay.name ? pay.name : pay.network,
+    asset: pay.asset,
+    tokenAddress: getAddress(pay.tokenAddress),
+    decimals: pay.decimals,
+    eip712Name: pay.eip712Name,
+    eip712Version: pay.eip712Version,
+    recipient: pay.recipient ? getAddress(pay.recipient) : "",
+    realm: typeof pay.realm === "string" ? pay.realm : cfg.deployment,
+    facilitatorUrl: pay.facilitatorUrl,
+    rpcUrl: typeof pay.rpcUrl === "string" ? pay.rpcUrl : "",
+  };
+  return {
+    deployment: cfg.deployment,
+    corsOrigins: Array.isArray(cfg.corsOrigins) ? cfg.corsOrigins : [],
+    allowInlinePolicies: cfg.allowInlinePolicies !== false,
+    policyCacheTtlSeconds: typeof cfg.policyCacheTtlSeconds === "number" ? cfg.policyCacheTtlSeconds : 3600,
+    previewCacheTtlSeconds: typeof cfg.previewCacheTtlSeconds === "number" ? cfg.previewCacheTtlSeconds : 21600,
+    maxLiveAgeSeconds: typeof cfg.maxLiveAgeSeconds === "number" ? cfg.maxLiveAgeSeconds : 60,
+    maxFutureSkewMs: typeof cfg.maxFutureSkewMs === "number" ? cfg.maxFutureSkewMs : 1000,
+    deadlineSeconds: typeof cfg.deadlineSeconds === "number" ? cfg.deadlineSeconds : 90,
+    limits: cfg.limits && typeof cfg.limits === "object" ? cfg.limits : {},
+    approvedSources: Array.isArray(cfg.approvedSources) ? cfg.approvedSources : [],
+    tracked: Array.isArray(cfg.tracked) ? cfg.tracked : [],
+    access,
+    payments,
+    collectorUrl: typeof cfg.collectorUrl === "string" ? cfg.collectorUrl.trim() : "",
+  };
+}

@@ -1,15 +1,17 @@
+import type { Hash } from "@nanofetch/sdk";
 import { batch, useSignal } from "@preact/signals";
-import { useRef } from "preact/hooks";
+import { useEffect, useRef } from "preact/hooks";
 import { ArrowLeft } from "@/lib/icons";
 import { FeedGlyph } from "@/components/feed-glyph";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
 import { CodeBlock } from "@/components/ui/code-block";
 import { CopyButton } from "@/components/ui/copy-button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { browserClient, Panel, schemaText } from "@/layout";
 import { formatValue } from "../../feed-meta";
-import { feedNumber, loadHistory, type FeedHistory, type loadFeedDetail } from "./data";
+import { feedNumber, isStale, loadReadings, type FeedHistory, type loadFeedDetail } from "./data";
 import History from "./history";
 import { Observations } from "./observations";
 import { ObservedTime, UseFeed } from "./shared";
@@ -17,7 +19,7 @@ import { ObservedTime, UseFeed } from "./shared";
 type DetailProps = Awaited<ReturnType<typeof loadFeedDetail>> & { initialCandles: boolean };
 type FeedPolicy = Pick<DetailProps, "feed" | "policy">;
 
-function shortHash(hash: string) {
+function shortHash(hash: Hash) {
   return hash.length > 18 ? hash.slice(0, 10) + "…" + hash.slice(-6) : hash;
 }
 
@@ -61,7 +63,7 @@ function Receipt({ feed, policy, reading }: FeedPolicy & { reading: DetailProps[
         <dt class="text-muted-foreground">Interval</dt><dd>{feed.intervalSeconds} s</dd>
         <dt class="text-muted-foreground">Timeout</dt><dd>{policy.time.maxRequestDurationMs} ms</dd>
       </dl>
-      <p class="muted border-t pt-4">Public values are unsigned. Use Builder for signed receipts.</p>
+      <p class="muted border-t pt-4">Public values are unsigned.</p>
     </Panel>
   </aside>;
 }
@@ -69,30 +71,44 @@ function Receipt({ feed, policy, reading }: FeedPolicy & { reading: DetailProps[
 export default function FeedDetail({ feed, policy, latest, history, initialCandles }: DetailProps) {
   const current = useSignal(history);
   const pending = useSignal<FeedHistory["range"] | null>(null);
-  const failed = useSignal(false);
+  const failed = useSignal<"range" | "refresh" | null>(null);
   const request = useRef(0);
   const lastReading = useSignal(latest);
   const reading = lastReading.value;
 
-  async function selectRange(range: FeedHistory["range"]) {
+  async function refresh(range: FeedHistory["range"], background = false) {
     if (range === pending.value) return;
     const id = ++request.current;
-    if (range === current.value.range) {
-      batch(() => { failed.value = false; pending.value = null; });
-      return;
+    if (!background) {
+      const same = range === current.value.range;
+      batch(() => { failed.value = null; pending.value = same ? null : range; });
+      if (same) return;
     }
-    batch(() => { failed.value = false; pending.value = range; });
     try {
-      const result = await loadHistory(browserClient(), feed.policyHash, range, path => fetch(path, { cache: "no-store" }));
+      const result = await loadReadings(browserClient(), feed.policyHash, range);
       if (id === request.current) batch(() => {
-        current.value = result;
-        lastReading.value = result.items[0] ?? lastReading.value;
+        current.value = result.history;
+        lastReading.value = result.latest;
         pending.value = null;
+        if (failed.value === "refresh") failed.value = null;
       });
     } catch {
-      if (id === request.current) batch(() => { failed.value = true; pending.value = null; });
+      if (id === request.current) batch(() => {
+        failed.value = background ? "refresh" : "range";
+        pending.value = null;
+      });
     }
   }
+
+  useEffect(() => {
+    let active = true;
+    async function tick() {
+      if (!document.hidden && !pending.value) await refresh(current.value.range, true);
+      if (active) timer = setTimeout(tick, 10_000);
+    }
+    let timer = setTimeout(tick, 10_000);
+    return () => { active = false; request.current++; clearTimeout(timer); };
+  }, [feed.policyHash]);
 
   return <section class="section" id="feed">
     <a class="link inline-flex items-center gap-2" href="/feeds"><ArrowLeft aria-hidden="true" class="size-4" />Curated Feeds</a>
@@ -101,7 +117,10 @@ export default function FeedDetail({ feed, policy, latest, history, initialCandl
         <FeedGlyph feed={feed} class="size-18 sm:size-24" />
         <div class="flex min-w-0 flex-wrap items-center gap-x-5 gap-y-1">
           <h1 class="wrap-anywhere">{feed.label}</h1>
-          {reading && <strong class="font-mono text-lg break-all sm:text-2xl">{formatValue(feed.label, feedNumber(reading, feed))}</strong>}
+          {reading ? <>
+            <strong key={reading.observedAtMs} class="feed-value font-mono text-lg break-all sm:text-2xl">{formatValue(feed.label, feedNumber(reading, feed))}</strong>
+            {isStale(feed, reading, current.value.query.to - 1) && <Badge variant="outline">Stale</Badge>}
+          </> : <span class="muted">No observations yet</span>}
         </div>
       </div>
       <div class="actions">
@@ -112,8 +131,9 @@ export default function FeedDetail({ feed, policy, latest, history, initialCandl
     </header>
     <div class="grid items-start gap-6 lg:grid-cols-12">
       <div id="history" class="min-w-0 space-y-4 lg:col-span-8">
-        <History feed={feed} history={current.value} initialCandles={initialCandles} pending={pending.value} onRange={selectRange} />
-        {failed.value && <Alert variant="destructive"><AlertDescription>Could not load this range. Select it again to retry.</AlertDescription></Alert>}
+        <History feed={feed} history={current.value} initialCandles={initialCandles} pending={pending.value} onRange={refresh} />
+        {failed.value === "refresh" && <Alert variant="destructive"><AlertDescription>Could not refresh observations. Retrying in 10 seconds.</AlertDescription></Alert>}
+        {failed.value === "range" && <Alert variant="destructive"><AlertDescription>Could not load this range. Select it again to retry.</AlertDescription></Alert>}
       </div>
       <Receipt feed={feed} policy={policy} reading={reading} />
     </div>

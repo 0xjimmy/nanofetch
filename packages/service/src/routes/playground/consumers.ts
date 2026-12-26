@@ -1,16 +1,18 @@
+import type { Hash } from "@nanofetch/sdk";
+
 // V1 has no deployed registry ABI yet. Leave the verifier hooks abstract so
 // these templates cannot accept a receipt without a chain implementation.
-export function consumerCode(policyHash: string, ageMs: number) {
+export function consumerCode(policyHash: Hash, ageMs: number) {
   const bytes = policyHash.slice(2).match(/../g)!.map(byte => "0x" + byte);
   return {
-    ts: `import { verifyLive, type ObservationResult, type SessionRecord } from "@nanofetch/sdk";
+    ts: `import { createPolicyVerifier, type Policy, type ObservationResult, type SessionRecord } from "@nanofetch/sdk";
 
-export function consume(
-  result: ObservationResult, session: SessionRecord, observedAfterMs: number,
+export async function consume(
+  policy: Policy, result: ObservationResult, session: SessionRecord, observedAfterMs: number,
 ) {
-  const expectedPolicy = "${policyHash}";
-  if (session.mock) throw new Error("Simulated session");
-  const check = verifyLive(result, session, expectedPolicy, {
+  const verifier = await createPolicyVerifier(policy);
+  if (verifier.policyHash !== "${policyHash}") throw new Error("Unexpected policy");
+  const check = verifier.verifyLive(result, session, {
     observedAfterMs, maxLiveAgeMs: ${ageMs},
   });
   if (!check.ok) throw new Error(check.error);
@@ -70,12 +72,13 @@ pub trait Consumer {
 }
 
 // Keep the signed payload separate. A chain adapter handles transaction framing.
-export const chainInput = `import { result, session } from "./observe";
+export const chainInput = `import type { Hex } from "@nanofetch/sdk";
+import { result, session } from "./observe";
 
-if (session.mock || session.keyHash !== result.keyHash) {
+if (session.keyHash !== result.keyHash) {
   throw new Error("Expected the matching V1 session");
 }
-function bytes(hex: string, length?: number) {
+function bytes(hex: Hex, length?: number) {
   if (!/^0x(?:[0-9a-f]{2})+$/.test(hex) ||
       (length !== undefined && hex.length !== 2 + 2 * length)) {
     throw new Error("Invalid field encoding");

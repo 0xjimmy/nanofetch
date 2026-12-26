@@ -1,4 +1,6 @@
+import { bytesToHex, type Hash } from "viem";
 import type { AbiField, AbiType, Policy } from "./index.ts";
+import { compileProgram } from "./policy-expression.ts";
 import { canonicalJson, checkSize, parseDocument, PolicyError, text, utf8 } from "./policy-json.ts";
 
 export { canonicalJson, PolicyError };
@@ -89,28 +91,6 @@ function literal(value: unknown, path: string) {
   return result;
 }
 
-function expression(value: unknown, path: string, guard = false) {
-  const expr = literal(value, path);
-  if (!expr.trim()) throw new PolicyError(path, "Enter an expression.");
-  // Ignore quoted strings and field selections. The evaluator checks the full grammar.
-  const code = expr.replace(/"(?:[^"\\]|\\.)*"/g, '""');
-  const closing: string[] = [];
-  for (const char of code) {
-    if (char === "(" || char === "[") {
-      if (closing.length === 32) throw new PolicyError(path, "Expression nesting exceeds 32.");
-      closing.push(char === "(" ? ")" : "]");
-    } else if ((char === ")" || char === "]") && closing.pop() !== char) {
-      throw new PolicyError(path, "Mismatched expression delimiter.");
-    }
-  }
-  if (closing.length) throw new PolicyError(path, "Missing expression delimiter.");
-  if ((!guard && /(?<![.\w])observedAtMs\b/.test(code.replace(/\.\s+/g, "."))) ||
-      /\bobservedAtMs\s*(?:=>|,\s*\w+\s*\)\s*=>|\)\s*=>)/.test(code)) {
-    throw new PolicyError(path, "Only guards can read the built-in observedAtMs.");
-  }
-  return expr;
-}
-
 function program(value: unknown): Policy["program"] {
   const path = "policy.program";
   const obj = record(value, path, ["dslVersion", "bindings", "requires", "outputs"]);
@@ -119,15 +99,15 @@ function program(value: unknown): Policy["program"] {
     const at = path + ".bindings." + name;
     identifier(name, at);
     if (["true", "false", "observedAtMs"].includes(name)) throw new PolicyError(at, "Reserved binding name.");
-    return [name, expression(expr, at)];
+    return [name, literal(expr, at)];
   });
   return {
     dslVersion: 1,
     bindings: Object.fromEntries(bindings),
-    requires: list(obj.requires, path + ".requires", true).map((expr, i) => expression(expr, `${path}.requires[${i}]`, true)),
+    requires: list(obj.requires, path + ".requires", true).map((expr, i) => literal(expr, `${path}.requires[${i}]`)),
     outputs: namedFields(obj.outputs, path + ".outputs", ["type", "expr"], (field, at) => ({
       type: parseAbiType(field.type, at + ".type", 4),
-      expr: expression(field.expr, at + ".expr"),
+      expr: literal(field.expr, at + ".expr"),
     })),
   };
 }
@@ -208,7 +188,7 @@ export function serializeRequest(transport: Policy["transport"]) {
   return utf8.encode(head + (valid.body ?? ""));
 }
 
-function validate(value: unknown) {
+export function preparePolicy(value: unknown) {
   const obj = record(value, "policy", ["version", "transport", "program", "time"]);
   if (obj.version !== 1) throw new PolicyError("policy.version", "Expected version 1.");
   const time = record(obj.time, "policy.time", ["maxRequestDurationMs"]);
@@ -217,23 +197,23 @@ function validate(value: unknown) {
   const policy: Policy = { version: 1, transport, program: program(obj.program), time: { maxRequestDurationMs } };
   const canonical = canonicalJson(policy);
   checkSize(utf8.encode(canonical).length, "policy");
-  return { policy, canonical };
+  return { policy, canonical, compiled: compileProgram(policy.program) };
 }
 
 /** Pass original text or bytes to check duplicate keys and numeric syntax. */
 export function parsePolicy(input: unknown): Policy {
-  return validate(typeof input === "string" || input instanceof Uint8Array ? parseDocument(input, "policy") : input).policy;
+  return preparePolicy(typeof input === "string" || input instanceof Uint8Array ? parseDocument(input, "policy") : input).policy;
 }
 
 async function sha256(bytes: Uint8Array<ArrayBuffer>) {
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
-  return "0x" + Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join("");
+  return bytesToHex(digest);
 }
 
-export async function hashPolicy(policy: Policy): Promise<string> {
-  return sha256(utf8.encode("nanofetch:policy:v1" + validate(policy).canonical));
+export async function hashPolicy(policy: Policy): Promise<Hash> {
+  return sha256(utf8.encode("nanofetch:policy:v1" + preparePolicy(policy).canonical));
 }
 
-export async function hashRequest(transport: Policy["transport"]) {
+export async function hashRequest(transport: Policy["transport"]): Promise<Hash> {
   return sha256(serializeRequest(transport));
 }

@@ -99,7 +99,6 @@ jobs:
       AUTH_RESEND_KEY: ${{ secrets.AUTH_RESEND_KEY }}
       AUTH_EMAIL_FROM: ${{ vars.AUTH_EMAIL_FROM }}
       ADMIN_API_TOKEN: ${{ secrets.ADMIN_API_TOKEN }}
-      DEMO_API_KEY: ${{ secrets.DEMO_API_KEY }}
       MPP_RECIPIENT: ${{ vars.MPP_RECIPIENT }}
       NANOFETCH_DOMAIN: ${{ vars.NANOFETCH_DOMAIN }}
     steps:

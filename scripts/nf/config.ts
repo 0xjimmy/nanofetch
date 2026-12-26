@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { getAddress, isAddress, zeroAddress, type Address, type Hash } from "viem";
 import { parseAccess, type AccessMethods, type PublicAccess } from "@nanofetch/sdk";
 import { findRepoRoot } from "./exec.ts";
 
@@ -10,21 +11,48 @@ export interface CustomPaymentAssetConfig {
   chainId: number;
   name: string;
   symbol: string;
-  address: string;
+  address: Address;
   decimals: number;
   eip712Name: string;
   eip712Version: string;
 }
+
+interface PaymentNetwork {
+  preset: PaymentPresetId;
+  chainId: number;
+  network: `eip155:${number}`;
+  name: string;
+  asset: string;
+  tokenAddress: Address;
+  decimals: number;
+  eip712Name: string;
+  eip712Version: string;
+}
+
+export const PAYMENT_NETWORK_PRESETS = {
+  "base-sepolia-usdc": {
+    preset: "base-sepolia-usdc", chainId: 84532, network: "eip155:84532", name: "Base Sepolia",
+    asset: "USDC", tokenAddress: "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+    decimals: 6, eip712Name: "USDC", eip712Version: "2",
+  },
+  "base-mainnet-usdc": {
+    preset: "base-mainnet-usdc", chainId: 8453, network: "eip155:8453", name: "Base",
+    asset: "USDC", tokenAddress: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+    decimals: 6, eip712Name: "USD Coin", eip712Version: "2",
+  },
+} as const satisfies Record<Exclude<PaymentPresetId, "custom">, PaymentNetwork>;
+
+type ConfigPrices = Record<"observation" | "historyPage", { amount: string; expiresInSeconds: number }>;
 
 export interface NanoFetchConfig {
   $schema?: string;
   schemaVersion: 1;
   deployment?: {
     name: string;
-    collector: { provider: "nitro"; image: string; sessionTtlSeconds: number };
-    verifier: { manifest: string };
+    collector: { provider: "nitro"; image: Hash; sessionTtlSeconds: number };
+    verifier: { manifest: Hash };
   };
-  tracked: { policyHash: string; intervalSeconds?: number }[];
+  tracked: { policyHash: Hash; intervalSeconds?: number }[];
   variant: {
     id: string;
     name: string;
@@ -77,21 +105,23 @@ export interface NanoFetchConfig {
   gateway: {
     corsOrigins: string[];
     allowInlinePolicies: boolean;
-    demoKey: {
-      enabled: boolean;
-      quotaLimit: number;
-    };
+    collectorUrl?: string;
+    previewCacheTtlSeconds: number;
     policyCacheTtlSeconds: number;
     maxLiveAgeSeconds: number;
     maxFutureSkewMs: number;
     deadlineSeconds: number;
     limits: Partial<Record<keyof typeof ceilings, number>>;
-    approvedSources: string[];
-    access: AccessMethods;
+    approvedSources: Hash[];
+    access: {
+      api?: AccessMethods["api"];
+      x402?: ConfigPrices;
+      mpp?: ConfigPrices;
+    };
     payments: {
       preset: PaymentPresetId;
       custom?: CustomPaymentAssetConfig;
-      recipient?: string;
+      recipient?: Address | "";
       realm?: string;
       facilitatorUrl: string;
       rpcUrl?: string;
@@ -103,9 +133,31 @@ export interface NanoFetchConfig {
     };
     contracts?: {
       chainId?: number;
-      consumerAddress?: string;
+      consumerAddress?: Address | "";
     };
   };
+}
+
+export interface GatewayConfig {
+  deployment: string;
+  corsOrigins: string[];
+  allowInlinePolicies: boolean;
+  policyCacheTtlSeconds: number;
+  previewCacheTtlSeconds: number;
+  maxLiveAgeSeconds: number;
+  maxFutureSkewMs: number;
+  deadlineSeconds: number;
+  limits: Partial<Record<keyof typeof ceilings, number>>;
+  approvedSources: Hash[];
+  tracked: NanoFetchConfig["tracked"];
+  access: PublicAccess;
+  payments: PaymentNetwork & {
+    recipient: Address | "";
+    realm: string;
+    facilitatorUrl: string;
+    rpcUrl: string;
+  };
+  collectorUrl: string;
 }
 
 export type ConfigValidationResult =
@@ -124,7 +176,10 @@ const ceilings = {
   maxRequestDurationMs: 30000, maxJsonDepth: 32, maxExpressionDepth: 32,
   maxSteps: 16384, maxArrayBytes: 1048576,
 };
-const EVM_ADDR_RE = /^0x[0-9a-fA-F]{40}$/;
+
+function validRecipient(value: unknown): value is Address | "" {
+  return value === "" || (typeof value === "string" && isAddress(value, { strict: false }) && value !== zeroAddress);
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -244,8 +299,87 @@ function validateSchedule(sources: unknown, tracked: unknown, errors: string[]) 
   }
 }
 
+export function resolvePaymentNetwork(payments: NanoFetchConfig["gateway"]["payments"]): PaymentNetwork {
+  const { preset, custom } = payments;
+  if (preset !== "custom") return { ...PAYMENT_NETWORK_PRESETS[preset] };
+  if (!custom) throw new Error("Set gateway.payments.custom for a custom network.");
+  const { chainId, name, symbol, address, decimals, eip712Name, eip712Version } = custom;
+  return {
+    preset, chainId, network: `eip155:${chainId}`, name, asset: symbol,
+    tokenAddress: getAddress(address), decimals, eip712Name, eip712Version,
+  };
+}
+
+function accessTerms(access: unknown, { asset, network }: PaymentNetwork, recipient?: Address | ""): PublicAccess {
+  if (!isRecord(access)) throw new Error("Set gateway.access to an object.");
+  const methods = { ...access };
+  for (const method of ["x402", "mpp"] as const) {
+    if (!Object.hasOwn(access, method)) continue;
+    const prices = access[method];
+    if (!isRecord(prices)) throw new Error("Set both payment prices.");
+    const terms = { ...prices };
+    for (const product of ["observation", "historyPage"] as const) {
+      const price = prices[product];
+      if (!isRecord(price) || Object.keys(price).some(key => key !== "amount" && key !== "expiresInSeconds")) {
+        throw new Error("Set only amount and expiresInSeconds for each price.");
+      }
+      terms[product] = { ...price, asset, network, ...(recipient ? { recipient } : {}) };
+    }
+    methods[method] = terms;
+  }
+  return parseAccess({ version: 1, methods });
+}
+
 export function publicAccess(config: NanoFetchConfig): PublicAccess {
-  return parseAccess({ version: 1, methods: config.gateway.access });
+  const { access, payments } = config.gateway;
+  const recipient = payments.recipient ? getAddress(payments.recipient) : "";
+  return accessTerms(access, resolvePaymentNetwork(payments), recipient);
+}
+
+function validCollectorUrl(value: string): boolean {
+  if (!value) return true;
+  if (!/^https?:\/\/[^/?#@\\\s]+(?:[/?#][^\\\s]*)?$/i.test(value) || !URL.canParse(value)) return false;
+  const url = new URL(value);
+  return !url.username && !url.password;
+}
+
+export function gatewayConfig(config: NanoFetchConfig, overrides: {
+  collectorUrl?: string;
+  recipient?: string;
+  facilitatorUrl?: string;
+  rpcUrl?: string;
+  realm?: string;
+  corsOrigins?: string[];
+} = {}): GatewayConfig {
+  const { gateway, tracked } = config;
+  const { payments } = gateway;
+  const network = resolvePaymentNetwork(payments);
+  const rawRecipient = overrides.recipient ?? payments.recipient ?? "";
+  const collectorUrl = overrides.collectorUrl ?? gateway.collectorUrl ?? "";
+  if (!validRecipient(rawRecipient)) throw new Error("Invalid payment recipient.");
+  if (!validCollectorUrl(collectorUrl)) throw new Error("Invalid collector URL.");
+  const recipient: Address | "" = rawRecipient ? getAddress(rawRecipient) : "";
+  return {
+    deployment: config.deployment?.name ?? config.variant.id,
+    corsOrigins: overrides.corsOrigins ?? gateway.corsOrigins,
+    allowInlinePolicies: gateway.allowInlinePolicies,
+    policyCacheTtlSeconds: gateway.policyCacheTtlSeconds,
+    previewCacheTtlSeconds: gateway.previewCacheTtlSeconds,
+    maxLiveAgeSeconds: gateway.maxLiveAgeSeconds,
+    maxFutureSkewMs: gateway.maxFutureSkewMs,
+    deadlineSeconds: gateway.deadlineSeconds,
+    limits: gateway.limits,
+    approvedSources: gateway.approvedSources,
+    tracked,
+    access: accessTerms(gateway.access, network, recipient),
+    payments: {
+      ...network, recipient,
+      realm: overrides.realm ?? payments.realm ?? config.variant.id,
+      facilitatorUrl: overrides.facilitatorUrl ?? payments.facilitatorUrl,
+      rpcUrl: overrides.rpcUrl ?? payments.rpcUrl ?? "",
+    },
+    collectorUrl,
+  };
 }
 
 export function validateConfig(raw: unknown): ConfigValidationResult {
@@ -425,7 +559,7 @@ export function validateConfig(raw: unknown): ConfigValidationResult {
     const gw = raw.gateway;
     checkAllowedKeys(
       gw,
-      ["corsOrigins", "allowInlinePolicies", "demoKey", "payments", "admin", "contracts", "access",
+      ["corsOrigins", "allowInlinePolicies", "previewCacheTtlSeconds", "collectorUrl", "payments", "admin", "contracts", "access",
        "policyCacheTtlSeconds", "maxLiveAgeSeconds", "maxFutureSkewMs", "deadlineSeconds", "limits", "approvedSources"],
       "gateway",
       errors,
@@ -435,12 +569,10 @@ export function validateConfig(raw: unknown): ConfigValidationResult {
     }
     requireBool(gw, "allowInlinePolicies", "gateway", errors);
 
-    if (!isRecord(gw.demoKey)) {
-      errors.push("gateway.demoKey: must be an object");
-    } else {
-      checkAllowedKeys(gw.demoKey, ["enabled", "quotaLimit"], "gateway.demoKey", errors);
-      requireBool(gw.demoKey, "enabled", "gateway.demoKey", errors);
-      requireInt(gw.demoKey, "quotaLimit", "gateway.demoKey", errors, { min: 1 });
+    requireInt(gw, "previewCacheTtlSeconds", "gateway", errors, { min: 60, max: 86400 });
+    const collectorUrl = optionalString(gw, "collectorUrl", "gateway", errors);
+    if (collectorUrl && !validCollectorUrl(collectorUrl)) {
+      errors.push("gateway.collectorUrl: use an HTTP or HTTPS URL without credentials");
     }
 
     for (const key of ["policyCacheTtlSeconds", "maxLiveAgeSeconds", "deadlineSeconds"]) {
@@ -461,12 +593,6 @@ export function validateConfig(raw: unknown): ConfigValidationResult {
     }
 
     validateSchedule(gw.approvedSources, raw.tracked, errors);
-    try {
-      parseAccess({ version: 1, methods: gw.access });
-    } catch {
-      errors.push("gateway.access: invalid quota, method or price");
-    }
-
     if (!isRecord(gw.payments)) {
       errors.push("gateway.payments: must be an object");
     } else {
@@ -490,16 +616,19 @@ export function validateConfig(raw: unknown): ConfigValidationResult {
           );
           requireInt(pay.custom, "chainId", "gateway.payments.custom", errors, { min: 1 });
           requireString(pay.custom, "name", "gateway.payments.custom", errors, { minLength: 1 });
-          requireString(pay.custom, "symbol", "gateway.payments.custom", errors, { minLength: 1 });
-          requireString(pay.custom, "address", "gateway.payments.custom", errors, { pattern: EVM_ADDR_RE });
+          requireString(pay.custom, "symbol", "gateway.payments.custom", errors, { pattern: /^[A-Za-z0-9._-]{1,32}$/ });
+          const address = requireString(pay.custom, "address", "gateway.payments.custom", errors);
+          if (address && !isAddress(address, { strict: false })) {
+            errors.push("gateway.payments.custom.address: expected an EVM address");
+          }
           requireInt(pay.custom, "decimals", "gateway.payments.custom", errors, { min: 0, max: 18 });
           requireString(pay.custom, "eip712Name", "gateway.payments.custom", errors, { minLength: 1 });
           requireString(pay.custom, "eip712Version", "gateway.payments.custom", errors, { minLength: 1 });
         }
       }
       const recipient = optionalString(pay, "recipient", "gateway.payments", errors);
-      if (recipient && !EVM_ADDR_RE.test(recipient)) {
-        errors.push("gateway.payments.recipient: must be empty or a 0x-prefixed 40-hex EVM address");
+      if (recipient && !validRecipient(recipient)) {
+        errors.push("gateway.payments.recipient: expected a nonzero EVM address");
       }
       optionalString(pay, "realm", "gateway.payments", errors);
       requireString(pay, "facilitatorUrl", "gateway.payments", errors, { allowEmpty: true });
@@ -528,7 +657,7 @@ export function validateConfig(raw: unknown): ConfigValidationResult {
           requireInt(gw.contracts, "chainId", "gateway.contracts", errors, { min: 1 });
         }
         const addr = optionalString(gw.contracts, "consumerAddress", "gateway.contracts", errors);
-        if (addr && !EVM_ADDR_RE.test(addr)) {
+        if (addr && !isAddress(addr, { strict: false })) {
           errors.push("gateway.contracts.consumerAddress: must be empty or a 0x-prefixed 40-hex EVM address");
         }
 
@@ -536,8 +665,16 @@ export function validateConfig(raw: unknown): ConfigValidationResult {
     }
   }
 
+  const config = raw as unknown as NanoFetchConfig;
+  if (isRecord(raw.gateway)) {
+    try {
+      publicAccess(config);
+    } catch {
+      errors.push("gateway.access: invalid quota, method or price");
+    }
+  }
   return errors.length === 0
-    ? { valid: true, errors: [], config: structuredClone(raw) as unknown as NanoFetchConfig }
+    ? { valid: true, errors: [], config: structuredClone(config) }
     : { valid: false, errors };
 }
 

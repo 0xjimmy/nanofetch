@@ -1,4 +1,4 @@
-import { hashPolicy, type Policy, type TrackedFeed } from "@nanofetch/sdk";
+import { canonicalJson, hashPolicy, type Policy, type TrackedFeed } from "@nanofetch/sdk";
 
 export interface CatalogEntry {
   symbol: string;
@@ -176,4 +176,9 @@ export function catalogFeeds(): Promise<TrackedFeed[]> {
     policyHash: await hashPolicy(policy), label, category, source: new URL(policy.transport.url).hostname,
     schema: policy.program.outputs.map(({ name, type }) => ({ name, type })), intervalSeconds,
   })));
+}
+
+export function approvedRequest({ method, url, body, headers }: Policy["transport"]) {
+  return previewSources.find(({ policy: { transport } }) => transport.method === method &&
+    transport.url === url && transport.body === body && canonicalJson(transport.headers ?? []) === canonicalJson(headers ?? []));
 }

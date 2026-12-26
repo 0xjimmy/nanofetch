@@ -11,7 +11,7 @@ import type { TrackedFeed } from "@nanofetch/sdk";
 export default function Catalog({ feeds }: { feeds: TrackedFeed[] }) {
   const { data, failed } = usePublicData([], loadFeeds);
   const items = data.value;
-  const latest = new Map(items.map(item => [item.feed.policyHash, item.latest]));
+  const latest = new Map(items.map(item => [item.feed.policyHash, item]));
   return <section id="catalog" class="ruled landing-band space-y-6">
     <div class="flex flex-wrap items-end justify-between gap-6">
       <h2 class="section-title">Curated feeds</h2>
@@ -21,16 +21,19 @@ export default function Catalog({ feeds }: { feeds: TrackedFeed[] }) {
     </div>
     {failed.value && <p role="status" class="muted">Feed updates are unavailable. Retrying in 10 seconds.</p>}
     <div class="catalog-table">
-      <DataTable headings={["Feed", "Category", "Source", "Value", ""]}>
+      <DataTable headings={["Feed", "Category", "Source", "Unsigned value", ""]}>
         {(items.length ? featuredFeeds(items.map(item => item.feed)) : feeds).map(feed => {
-          const row = latest.get(feed.policyHash);
+          const item = latest.get(feed.policyHash);
+          const row = item?.latest;
           return <TableRow key={feed.policyHash} class="feed-row">
             <TableCell><a class="inline-flex items-center gap-2 font-semibold hover:underline" href={"/feeds/" + feed.policyHash}>
               <FeedGlyph feed={feed} />{feed.label}
             </a></TableCell>
             <TableCell>{feed.category}</TableCell>
             <TableCell>{feed.source}</TableCell>
-            <TableCell>{row ? formatValue(feed.label, reading(row.payload, feed).value) : failed.value || items.length ? "Unavailable" : "—"}</TableCell>
+            <TableCell>{row ? <span class="feed-value inline-block" key={row.observedAtMs}>
+              {item?.stale && "Stale · "}{formatValue(feed.label, reading(row.payload, feed).value)}
+            </span> : failed.value ? "Unavailable" : item ? "No observations" : "—"}</TableCell>
             <TableCell><UseFeed feed={feed} /></TableCell>
           </TableRow>;
         })}

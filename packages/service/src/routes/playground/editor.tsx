@@ -8,8 +8,8 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
-import { appendFields, approvedRequest, changeSource, changeType, previewOutput, sourcePath, type Output, type ResponseField } from "./draft";
-import type { usePreview } from "./preview";
+import { appendFields, changeSource, changeType, type evaluateDraft, formatValue, previewTransport, suggestions, sourcePath, type Output, type ResponseField } from "./draft";
+import { usePolicyHash, type usePreview } from "./preview";
 
 type Props = {
   draft: Policy;
@@ -19,13 +19,14 @@ type Props = {
   fields: ResponseField[];
   responseError: string | undefined;
   preview: ReturnType<typeof usePreview>;
+  evaluation: (ReturnType<typeof evaluateDraft> & { at: number }) | undefined;
   onChange: (draft: Policy) => void;
   onJson: (text: string) => void;
 };
 
-export function Editor({ draft, raw, error, invalidJson, fields, responseError, preview, onChange, onJson }: Props) {
+export function Editor({ draft, raw, error, invalidJson, fields, responseError, preview, evaluation, onChange, onJson }: Props) {
   const { transport, program } = draft;
-  const approved = approvedRequest(transport);
+  const hash = usePolicyHash(draft, !!error || !program.outputs.length);
   const ids = useRef({ next: 0, map: new WeakMap<Output, number>() });
   const rowId = (output: Output) => {
     let id = ids.current.map.get(output);
@@ -36,7 +37,7 @@ export function Editor({ draft, raw, error, invalidJson, fields, responseError, 
   const changeOutputs = (outputs: Output[]) => onChange({ ...draft, program: { ...program, outputs } });
   return <>
     {invalidJson && <div class="flex flex-wrap items-center gap-2">
-      <FieldError>Policy JSON has errors. The form shows the previous draft.</FieldError>
+      <FieldError>{error} The form shows the previous draft.</FieldError>
       <Button size="sm" variant="outline" onClick={() => onChange(draft)}>Restore previous draft</Button>
     </div>}
     <TabsContent value="form">
@@ -82,7 +83,7 @@ export function Editor({ draft, raw, error, invalidJson, fields, responseError, 
     {!invalidJson && <FieldError>{error}</FieldError>}
     <FieldSet disabled={invalidJson} class="min-w-0">
       <div class="grid items-start gap-4 md:grid-cols-[minmax(0,4fr)_minmax(0,5fr)]">
-        <Response transport={approved?.policy.transport} fields={fields} preview={preview} outputs={program.outputs} error={responseError}
+        <Response transport={invalidJson ? undefined : previewTransport(transport)} fields={fields} preview={preview} outputs={program.outputs} error={responseError}
           onAdd={selected => changeOutputs(appendFields(program.outputs, selected))} />
         <section class="min-w-0 divide-y border">
           <div class="flex items-center justify-between p-3">
@@ -96,29 +97,40 @@ export function Editor({ draft, raw, error, invalidJson, fields, responseError, 
           {program.outputs.map((output, index) => {
             const id = rowId(output);
             return <OutputRow key={id} output={output} index={index} fields={fields}
+              value={evaluation?.kind === "success" ? formatValue(evaluation.values[output.name]) : undefined}
+              diagnostic={evaluation?.kind === "error" && evaluation.index === index ? evaluation.message : undefined}
               update={next => {
                 ids.current.map.set(next, id);
                 changeOutputs(program.outputs.map((item, i) => i === index ? next : item));
               }}
               remove={() => changeOutputs(program.outputs.filter((_, i) => i !== index))} />;
           })}
-          <FieldDescription class="p-3">Local previews do not check guards or signatures.</FieldDescription>
+          <div class="space-y-1 p-3">
+            <FieldError>{evaluation?.kind === "error" && evaluation.index === undefined && evaluation.message}</FieldError>
+            <FieldDescription>Unsigned preview. {evaluation && (program.requires.some(expr => /(?<![.\w])observedAtMs\b/.test(expr))
+              ? "Source guards use " + new Date(evaluation.at).toISOString() + " as the observation time."
+              : "No guard compares source time with observation time.")}</FieldDescription>
+          </div>
         </section>
       </div>
     </FieldSet>
     <FieldError>{responseError}</FieldError>
+    {hash !== undefined && <FieldDescription class="wrap-anywhere">
+      Policy hash <code>{hash || "Unavailable"}</code>
+    </FieldDescription>}
   </>;
 }
 
 const types = ["string", "bool", "uint32", "uint64", "uint128", "uint256", "int32", "int256", "bytes", "bytes32", "address"] as const satisfies readonly Output["type"][];
 
-function OutputRow({ output, index, fields, update, remove }: {
+function OutputRow({ output, index, fields, value, diagnostic, update, remove }: {
+  value: string | undefined; diagnostic: string | undefined;
   output: Output; index: number; fields: ResponseField[]; update: (output: Output) => void; remove: () => void;
 }) {
   const source = sourcePath(output);
   const empty = !output.expr.trim();
   const type = typeof output.type === "string" ? output.type : JSON.stringify(output.type);
-  const value = previewOutput(output, fields);
+  const choices = suggestions(output, fields);
   const editing = useSignal(empty);
   return <div class="space-y-2 p-3">
     <div class="flex items-center justify-between gap-2 md:hidden">
@@ -153,10 +165,13 @@ function OutputRow({ output, index, fields, update, remove }: {
       </div>
       <Field>
         <FieldLabel for={"expr-" + index}>Conversion · Expression</FieldLabel>
-        <Input id={"expr-" + index} class="font-mono text-xs" spellcheck={false} value={output.expr}
+        <Input id={"expr-" + index} class="font-mono text-xs" aria-invalid={!!diagnostic} spellcheck={false} value={output.expr}
           onInput={event => update({ ...output, expr: event.currentTarget.value })} />
+        {choices.map(choice => <Button key={choice.expr} size="sm" variant="link" class="h-auto justify-start whitespace-normal px-0 text-left wrap-anywhere"
+          onClick={() => update({ ...choice, name: output.name })}>Use {choice.expr} ({choice.type.toString()})</Button>)}
       </Field>
     </div>
+    <FieldError>{diagnostic}</FieldError>
     <div class="flex items-center justify-between gap-2">
       <output class="min-w-0 text-sm wrap-anywhere">
         <span class="block text-xs text-muted-foreground">Output preview</span>
@@ -239,12 +254,12 @@ function Response({ transport, fields, preview, outputs, error, onAdd }: {
     </Tabs>
     <div class="flex flex-wrap items-center justify-between gap-2">
       <FieldDescription role="status" class="text-xs">
-        {response.kind === "Fetched" ? <>Fetched <time dateTime={new Date(response.fetchedAtMs).toISOString()}>{new Date(response.fetchedAtMs).toLocaleString()}</time> · Cached for up to 24 hours</>
+        {response.kind === "Fetched" ? <>Fetched <time dateTime={new Date(response.fetchedAtMs).toISOString()}>{new Date(response.fetchedAtMs).toLocaleString()}</time> · Cached globally</>
           : response.kind === "Example" ? "Catalog example"
           : response.kind === "Loading" ? "Fetching sample…"
           : response.text ? "Pasted sample" : "Paste a JSON response from your API."}
       </FieldDescription>
-      {transport && response.kind !== "Loading" && response.kind !== "Fetched" &&
+      {transport && response.kind !== "Loading" &&
         <Button variant="outline" size="sm" onClick={() => preview.load(transport)}>
           {response.kind === "Failed" ? "Retry" : "Fetch response"}
         </Button>}
