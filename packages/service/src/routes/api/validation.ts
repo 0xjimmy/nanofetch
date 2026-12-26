@@ -1,13 +1,13 @@
-import { canonicalJson, type Policy } from "@nanofetch/sdk";
-import { examplePolicy } from "../../cloudflare/store.ts";
+import { isHash, type Hash } from "viem";
+import { parsePolicy, parseStrictJson, PolicyError, type ObserveRequest } from "@nanofetch/sdk";
 
 export class InvalidRequest extends Error {}
 export class PayloadTooLarge extends Error {}
 
 const MAX_OBSERVE_BODY_BYTES = 66_560;
 
-export function hash(value: unknown): string {
-  if (typeof value !== "string" || !/^0x[0-9a-f]{64}$/.test(value)) {
+export function hash(value: unknown): Hash {
+  if (typeof value !== "string" || !isHash(value) || value !== value.toLowerCase()) {
     throw new InvalidRequest("Expected a lower-case 32-byte hash.");
   }
   return value;
@@ -25,39 +25,17 @@ export function integer(value: string | null) {
   return timestamp(Number(value));
 }
 
-function record(value: unknown): value is Record<string, unknown> {
+export function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
 
-// JSON.parse checks syntax but discards duplicate keys. Inspect the original tokens as well.
-export function checkTokens(text: string) {
-  const stack: Set<string>[] = [];
-  for (const [token] of text.matchAll(/"(?:[^"\\]|\\.)*"\s*:?|[{}[\]]|-?[0-9][0-9.eE+-]*/g)) {
-    if (token === "{" || token === "[") {
-      if (stack.length >= 34) throw new InvalidRequest("Request is too deep.");
-      stack.push(new Set());
-    } else if (token === "}" || token === "]") {
-      stack.pop();
-    } else if (token.endsWith(":")) {
-      const key: string = JSON.parse(token.slice(0, -1));
-      const keys = stack.at(-1)!;
-      if (keys.has(key)) throw new InvalidRequest("Duplicate field.");
-      keys.add(key);
-    } else if (!token.startsWith('"') && /[.eE+-]/.test(token)) {
-      throw new InvalidRequest("Expected an unsigned integer.");
-    }
+export async function readJson(request: Request, limit: number) {
+  const bytes = await readBoundedBytes(request, limit);
+  try {
+    return parseStrictJson(bytes);
+  } catch {
+    throw new InvalidRequest("Expected UTF-8 JSON with unique fields.");
   }
-}
-
-// The local collector only simulates the example program on synthetic asset URLs.
-function inlinePolicy(value: unknown): Policy {
-  if (record(value) && record(value.transport) && typeof value.transport.url === "string") {
-    const url = value.transport.url;
-    const candidate = { ...examplePolicy, transport: { ...examplePolicy.transport, url } };
-    if (/^https:\/\/oracle\.example\/price\?asset=[A-Za-z0-9_-]{1,64}$/.test(url) &&
-        canonicalJson(value) === canonicalJson(candidate)) return candidate;
-  }
-  throw new InvalidRequest("Expected the mock price policy for an oracle.example asset.");
 }
 
 export async function readBoundedBytes(request: Request | Response, maxBytes: number): Promise<Uint8Array> {
@@ -87,13 +65,16 @@ export async function readBoundedBytes(request: Request | Response, maxBytes: nu
   return bytes.subarray(0, total);
 }
 
-export async function readObservation(request: Request) {
+export async function readObservation(request: Request): Promise<ObserveRequest> {
   const bytes = await readBoundedBytes(request, MAX_OBSERVE_BODY_BYTES);
   let body: unknown;
   try {
     const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-    body = JSON.parse(text);
-    checkTokens(text);
+    body = parseStrictJson(text);
+    // The policy and cutoff also forbid fractions and exponents that round to integers.
+    for (const [token] of text.matchAll(/"(?:[^"\\]|\\.)*"|-?[0-9][0-9.eE+-]*/g)) {
+      if (!token.startsWith('"') && /[.eE+-]/.test(token)) throw new InvalidRequest();
+    }
   } catch {
     throw new InvalidRequest("Expected valid JSON with unique fields and integer timestamps.");
   }
@@ -101,14 +82,16 @@ export async function readObservation(request: Request) {
     throw new InvalidRequest("Supply observedAfterMs and either policyHash or policy.");
   }
   const observedAfterMs = timestamp(body.observedAfterMs);
-  return Object.hasOwn(body, "policyHash")
-    ? { observedAfterMs, policyHash: hash(body.policyHash) }
-    : { observedAfterMs, policy: inlinePolicy(body.policy) };
+  if (Object.hasOwn(body, "policyHash")) return { observedAfterMs, policyHash: hash(body.policyHash) };
+  if (!record(body.policy)) throw new InvalidRequest("Supply a policy object.");
+  try {
+    return { observedAfterMs, policy: parsePolicy(body.policy) };
+  } catch (error) {
+    if (error instanceof PolicyError) throw new InvalidRequest(error.message);
+    throw error;
+  }
 }
 
-// The playground must hash the same policy that the mock collector accepts.
-export function parseMockPolicy(text: string) {
-  const value: unknown = JSON.parse(text);
-  checkTokens(text);
-  return inlinePolicy(value);
+export function error(status: number, code: string, message: string) {
+  return Response.json({ error: { code, message } }, { status });
 }

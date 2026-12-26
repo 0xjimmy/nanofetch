@@ -25,9 +25,11 @@ type FeedsProps = { initial: Preview[]; query: string; initialGrid?: boolean; in
 function CollectionItem({ item, grid }: { item: Preview; grid: boolean }) {
   const { feed, trend, latest } = item;
   const plot = useRef<HTMLDivElement>(null);
-  const index = useSignal(trend.length - 1);
-  const inspecting = useSignal(false);
-  const sample = inspecting.value ? trend[index.value] : undefined;
+  const index = useSignal(Math.max(0, trend.length - 1));
+  const hovered = useSignal(false);
+  const focused = useSignal(false);
+  const inspecting = hovered.value || focused.value;
+  const sample = inspecting ? trend[Math.min(index.value, trend.length - 1)] : undefined;
   const unit = feedUnit(feed.label);
   function price(value: number | null) {
     return value === null ? "Missing" : formatValue(feed.label, value);
@@ -36,17 +38,21 @@ function CollectionItem({ item, grid }: { item: Preview; grid: boolean }) {
     <FeedGlyph feed={feed} /><span class="link">{feed.label}</span>
   </a>;
   const reading = <div class="space-y-1 font-mono tabular-nums">
-    <strong class={grid ? "block break-all text-lg" : "block text-sm"}>
-      {sample ? price(sample.value) : latest ? price(feedNumber(latest, feed)) : "No value"}
+    <strong key={latest?.observedAtMs} class={"feed-value block " + (grid ? "break-all text-lg" : "text-sm")}>
+      {sample ? price(sample.value) : latest ? price(feedNumber(latest, feed)) : "—"}
     </strong>
     <div class="text-muted-foreground">
+      {!sample && item.stale && <span>Stale · </span>}
       {sample ? <ObservedTime ms={sample.time} /> : latest && <ObservedTime ms={latest.observedAtMs} />}
     </div>
   </div>;
   const chart = !trend.length ? <span class="muted">No observations</span> :
-    <div class="feed-trend min-w-28" ref={plot} data-inspecting={inspecting.value || undefined}
-      onFocusIn={() => { inspecting.value = true; }} onFocusOut={() => { inspecting.value = false; }}
-      onPointerEnter={() => { inspecting.value = true; }} onPointerLeave={() => { inspecting.value = false; }}>
+    <div class="feed-trend min-w-28" ref={plot} data-inspecting={inspecting || undefined}
+      onFocusIn={() => {
+        if (!hovered.value) index.value = trend.length - 1;
+        focused.value = true;
+      }} onFocusOut={() => { focused.value = false; }}
+      onPointerEnter={() => { hovered.value = true; }} onPointerLeave={() => { hovered.value = false; }}>
       <InspectableSparkline variant="area" values={areaHeights(trend)} index={index}
         aria-label={feed.label + " recent observations, oldest to newest"} format={(_, i) => {
           const point = trend[i]!;
@@ -56,7 +62,7 @@ function CollectionItem({ item, grid }: { item: Preview; grid: boolean }) {
 
   if (grid) return <Card class="min-w-0">
     <CardContent class="space-y-4">
-      <div class="actions justify-between">{name}<Badge variant="secondary">{unit}</Badge></div>
+      <div class="actions justify-between">{name}{unit && <Badge variant="secondary">{unit}</Badge>}</div>
       <p class="muted break-words">{feed.category} · {feed.source}</p>
       {reading}
       {chart}
@@ -66,13 +72,13 @@ function CollectionItem({ item, grid }: { item: Preview; grid: boolean }) {
 
   // The stretched row link receives mouse events over the chart. Keep its native
   // click behavior and map the pointer to the sparkline's 2–98% plot bounds.
-  return <TableRow class="feed-row" onPointerLeave={() => { inspecting.value = false; }} onPointerMove={event => {
+  return <TableRow class="feed-row" onPointerLeave={() => { hovered.value = false; }} onPointerMove={event => {
     if (!plot.current || event.pointerType !== "mouse") return;
     const box = plot.current.getBoundingClientRect();
     const x = (event.clientX - box.left) / box.width;
     const inside = x >= 0 && x <= 1 && event.clientY >= box.top && event.clientY <= box.bottom;
     batch(() => {
-      inspecting.value = inside;
+      hovered.value = inside;
       if (inside) index.value = Math.round(Math.min(1, Math.max(0, (x - .02) / .96)) * (trend.length - 1));
     });
   }}>

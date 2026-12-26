@@ -2,13 +2,34 @@
   "name": "@nanofetch/sdk",
   "private": true,
   "type": "module",
-  "exports": { ".": "./src/index.ts" },
+  "exports": {
+    ".": "./src/index.ts"
+  },
   "scripts": {
     "test": "bun test",
-    "check": "tsc --noEmit && bun test"
+    "check": "tsc --noEmit && bun test",
+    "build": "tsc -p tsconfig.build.json && node declarations.mjs",
+    "prepack": "pnpm run build"
   },
   "devDependencies": {
     "@types/bun": "1.5.0",
     "typescript": "5.9.3"
+  },
+  "version": "0.0.0",
+  "files": [
+    "dist"
+  ],
+  "publishConfig": {
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      }
+    },
+    "types": "./dist/index.d.ts",
+    "main": "./dist/index.js"
+  },
+  "dependencies": {
+    "viem": "2.58.10"
   }
 }

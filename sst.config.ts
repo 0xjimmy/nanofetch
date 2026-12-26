@@ -50,7 +50,7 @@ export default $config({
     const configPath = process.env["NANOFETCH_CONFIG"]
       ? resolve(rootDir, process.env["NANOFETCH_CONFIG"])
       : join(rootDir, "nanofetch.config.json");
-    const { loadConfig, publicAccess } = await import("./scripts/nf/config.ts");
+    const { gatewayConfig, loadConfig } = await import("./scripts/nf/config.ts");
     const { config: cfg } = loadConfig(configPath);
     const serviceOnly = process.env["NANOFETCH_SERVICE_ONLY"] === "1";
     if ($cli.command === "deploy" && !serviceOnly) {
@@ -428,11 +428,11 @@ ${bootstrap}`,
     // ---- 7. Cloudflare gateway and web app ----
     const db = new sst.cloudflare.D1("ServiceDb");
     const evidenceBucket = new sst.cloudflare.Bucket("EvidenceBucket");
+    const previewCache = new sst.cloudflare.Kv("PreviewCache");
 
     const mppSecretKey = new sst.Secret("MppSecretKey");
     const authSecret = new sst.Secret("AuthSecret");
     const authResendKey = new sst.Secret("AuthResendKey", "unset");
-    const demoApiKey = new sst.Secret("DemoApiKey", "unset");
     const adminApiToken = new sst.Secret("AdminApiToken", "unset");
 
     const { gatewayDomain } = await import("./scripts/nf/gateway-domain.ts");
@@ -463,6 +463,16 @@ ${bootstrap}`,
     const webDistDir = join(rootDir, "packages/service/dist/public");
     const hasWebDist = existsSync(join(webDistDir, "index.html"));
 
+    const corsEnv = process.env["CORS_ORIGINS"]?.trim();
+    const gateway = proxyStage.invokeUrl.apply(url => gatewayConfig(cfg, {
+      collectorUrl: cfg.gateway.collectorUrl || url,
+      recipient: process.env["MPP_RECIPIENT"]?.trim() || cfg.gateway.payments.recipient || "",
+      realm: process.env["MPP_REALM"]?.trim() || cfg.gateway.payments.realm || variantId,
+      facilitatorUrl: process.env["X402_FACILITATOR_URL"]?.trim() || cfg.gateway.payments.facilitatorUrl,
+      rpcUrl: process.env["PAYMENT_RPC_URL"]?.trim() || cfg.gateway.payments.rpcUrl || "",
+      corsOrigins: corsEnv ? corsEnv.split(",").map(value => value.trim()).filter(Boolean) : cfg.gateway.corsOrigins,
+    }));
+
     const appWorker = new sst.cloudflare.Worker("GatewayApp", {
       handler: "packages/service/src/cloudflare/worker.ts",
       url: true,
@@ -474,6 +484,7 @@ ${bootstrap}`,
       build: {
         esbuild: {
           mainFields: ["browser", "module", "main"],
+          external: ["@modelcontextprotocol/sdk/types.js"],
         },
       },
       ...(hasWebDist
@@ -486,13 +497,8 @@ ${bootstrap}`,
           }
         : {}),
       link: [
-        db,
-        evidenceBucket,
-        mppSecretKey,
-        proverToken,
         verifierToken,
         fleetControlToken,
-        demoApiKey,
         authSecret,
         authResendKey,
         adminApiToken,
@@ -501,18 +507,26 @@ ${bootstrap}`,
       transform: {
         worker: (args: WorkersScriptArgs) => {
           args.bindings = $resolve(args.bindings ?? []).apply((bindings) => [
-            ...bindings,
+            // SST makes environment values plain text unless we mark the secret bindings here.
+            ...bindings.map(binding =>
+              binding.name === "NANOFETCH_COLLECTOR_TOKEN" || binding.name === "MPP_SECRET_KEY"
+                ? { ...binding, type: "secret_text" }
+                : binding),
+            { name: "SERVICE_DB", type: "d1", databaseId: db.databaseId },
+            { name: "EVIDENCE_BUCKET", type: "r2_bucket", bucketName: evidenceBucket.name },
+            { name: "PREVIEW_CACHE", type: "kv_namespace", namespaceId: previewCache.namespaceId },
             ...(emailSetup ? [{
               name: "ADMIN_EMAIL", type: "send_email", allowedSenderAddresses: [sender],
               ...(adminEmails.trim() ? { allowedDestinationAddresses: adminEmails.split(",").map(s => s.trim().toLowerCase()).filter(Boolean) } : {}),
             }] : []),
-            { name: "NANOFETCH_ACCESS", type: "json", json: JSON.stringify(publicAccess(cfg)) },
+            { name: "NANOFETCH_GATEWAY_CONFIG", type: "json", json: $jsonStringify(gateway) },
             { name: "POOL_COORDINATOR", type: "durable_object_namespace", className: "PoolCoordinator" },
           ]);
         },
       },
       environment: {
-        NANOFETCH_PROVER_URL: proxyStage.invokeUrl,
+        NANOFETCH_COLLECTOR_TOKEN: proverToken.value,
+        MPP_SECRET_KEY: mppSecretKey.value,
         NANOFETCH_FLEET_CONTROL_URL: fleetControl ? fleetControl.url : "",
         NANOFETCH_FLEET_IDLE_SECONDS: String(process.env["NANOFETCH_FLEET_IDLE_SECONDS"]?.trim() === "0"
           ? 0
@@ -521,20 +535,20 @@ ${bootstrap}`,
         NANOFETCH_VK_SHA256: vkPin,
         NANOFETCH_MANIFEST_SHA256: manifestPin,
         NANOFETCH_CA_WINDOWS:JSON.stringify(cfg.trust.ca.windows),
-          TRUSTED_CA_HASHES: caHashes,
+        TRUSTED_CA_HASHES: caHashes,
         ADMIN_EMAILS: adminEmails,
         AUTH_EMAIL_FROM: sender,
         AUTH_URL: origin,
-        CORS_ORIGINS: process.env["CORS_ORIGINS"] ?? cfg.gateway.corsOrigins.join(","),
-        DEMO_API_KEY_QUOTA: String(cfg.gateway.demoKey.quotaLimit),
-        MPP_RECIPIENT: process.env["MPP_RECIPIENT"] ?? cfg.gateway.payments.recipient ?? "",
-        MPP_REALM: process.env["MPP_REALM"] ?? cfg.gateway.payments.realm ?? variantId,
-        X402_FACILITATOR_URL: process.env["X402_FACILITATOR_URL"] ?? cfg.gateway.payments.facilitatorUrl,
-        PAYMENT_RPC_URL: process.env["PAYMENT_RPC_URL"] ?? cfg.gateway.payments.rpcUrl ?? "",
         CONSUMER_CONTRACT_ADDRESS: process.env["CONSUMER_CONTRACT_ADDRESS"] ?? cfg.gateway.contracts?.consumerAddress ?? "",
         CONSUMER_CHAIN_ID: process.env["CONSUMER_CHAIN_ID"] ?? String(cfg.gateway.contracts?.chainId ?? 84532),
       },
     }, { dependsOn: emailSetup ? [emailSetup] : [] });
+
+    new cloudflare.WorkersCronTrigger("GatewayCronTrigger", {
+      accountId: appWorker.nodes.worker.accountId,
+      scriptName: appWorker.nodes.worker.scriptName,
+      schedules: [{ cron: "* * * * *" }],
+    });
 
     return {
       ...awsOutputs,

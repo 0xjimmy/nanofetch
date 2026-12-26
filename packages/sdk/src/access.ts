@@ -1,13 +1,15 @@
+import { isAddress, zeroAddress, type Address } from "viem";
+
 export interface ApiQuota {
   units: number;
   windowSeconds: number;
 }
 
 export interface PaymentPrice {
-  asset: "USDC";
-  network: "eip155:8453" | "eip155:84532";
+  asset: string;
+  network: `eip155:${number}`;
   amount: string;
-  recipient?: string;
+  recipient?: Address;
   expiresInSeconds: number;
 }
 
@@ -25,7 +27,6 @@ export interface PublicAccess {
   methods: AccessMethods;
 }
 
-const ZERO_ADDRESS = "0x" + "0".repeat(40);
 const MAX_UINT256 = (1n << 256n) - 1n;
 
 function fields(value: unknown, allowed: readonly string[]): Record<string, unknown> {
@@ -46,13 +47,16 @@ function positive(value: unknown): number {
 function price(value: unknown): PaymentPrice {
   const raw = fields(value, ["asset", "network", "amount", "recipient", "expiresInSeconds"]);
   const { asset, network, amount, recipient, expiresInSeconds } = raw;
-  if (asset !== "USDC" || (network !== "eip155:8453" && network !== "eip155:84532") ||
+  if (typeof asset !== "string" || !/^[A-Za-z0-9._-]{1,32}$/.test(asset) ||
+      typeof network !== "string" || !/^eip155:[1-9][0-9]*$/.test(network) ||
       typeof amount !== "string" || !/^[1-9][0-9]{0,77}$/.test(amount) || BigInt(amount) > MAX_UINT256) {
     throw new Error("Unsupported payment price.");
   }
-  const result: PaymentPrice = { asset, network, amount, expiresInSeconds: positive(expiresInSeconds) };
+  const result: PaymentPrice = {
+    asset, network: network as PaymentPrice["network"], amount, expiresInSeconds: positive(expiresInSeconds),
+  };
   if (Object.hasOwn(raw, "recipient")) {
-    if (typeof recipient !== "string" || !/^0x[a-fA-F0-9]{40}$/.test(recipient) || recipient === ZERO_ADDRESS) {
+    if (typeof recipient !== "string" || !isAddress(recipient, { strict: false }) || recipient === zeroAddress) {
       throw new Error("Invalid payment recipient.");
     }
     result.recipient = recipient;

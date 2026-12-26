@@ -183,8 +183,8 @@ actual recipient and expiry separately. Never reuse an expired authorization.
 Set `gateway.access` in [nanofetch.config.json](../nanofetch.config.json). Include at least one method.
 Omit a method to disable it. Use both `observation` and `historyPage` for each payment method.
 The CLI and SST use [loadConfig](../scripts/nf/config.ts) to validate the same file.
-SST sets the Worker JSON binding `NANOFETCH_ACCESS` to `publicAccess(config)`.
-This binding contains only the access format version and public terms.
+SST and local Wrangler set the Worker JSON binding `NANOFETCH_GATEWAY_CONFIG` from `gatewayConfig(config)`.
+The `/api/access` route publishes only the access format version and public terms from `config.access`.
 The route reports terms. It does not collect payment or enforce quotas.
 
 See [operator configuration](implementation.md#operator-configuration) for approval, schedule, and deployment settings.

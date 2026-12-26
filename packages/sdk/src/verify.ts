@@ -1,24 +1,14 @@
 import { createAbiDecoder } from "./abi.ts";
 import { hashPolicy } from "./policy.ts";
-import type { DecodedPayload, LiveLimits, ObservationResult, Policy, PublicFeedValue, SessionRecord, VerificationOutcome } from "./index.ts";
+import type { DecodedPayload, Hash, Hex, LiveLimits, ObservationResult, Policy, SessionRecord, VerificationOutcome } from "./index.ts";
 
 export { canonicalJson, hashPolicy } from "./policy.ts";
-
-export const mockKeyHash = "0x" + "ab".repeat(32);
-export const mockDeploymentId = "0x" + "cd".repeat(32);
-export const mockPublicKey = "0x" + "00".repeat(256);
-
-// A transparent echo of the mock inputs. It provides no cryptographic authentication.
-export function mockSignature(policyHash: string, result: PublicFeedValue & { startedAtMs: number }) {
-  const time = (ms: number) => ms.toString(16).padStart(16, "0");
-  return policyHash + time(result.startedAtMs) + time(result.observedAtMs) + result.payload.slice(2) + "00".repeat(16);
-}
 
 const decodePrice = createAbiDecoder([
   { name: "price", type: "uint128" }, { name: "tradeTimeMs", type: "uint64" },
 ]);
 
-export function decodePayload(payload: string): DecodedPayload {
+export function decodePayload(payload: Hex): DecodedPayload {
   const { price, tradeTimeMs: time } = decodePrice(payload);
   if (typeof price !== "bigint" || typeof time !== "bigint") throw new Error("Invalid price payload.");
   const tradeTimeMs = Number(time);
@@ -28,14 +18,11 @@ export function decodePayload(payload: string): DecodedPayload {
 }
 
 function verify<T>(
-  result: ObservationResult, session: SessionRecord, policyHash: string, decode: (payload: string) => T,
+  result: ObservationResult, session: SessionRecord, decode: (payload: Hex) => T,
   maxRequestDurationMs: number, limits?: LiveLimits,
 ): VerificationOutcome<T> {
-  const mock = session.mock === true && session.keyHash === mockKeyHash &&
-    session.deploymentId === mockDeploymentId && session.publicKey === mockPublicKey;
-  const fail = (error: string): VerificationOutcome<T> => ({ ok: false, mock, error });
-  if (!mock) return fail(session.registrationProof ? "REGISTRATION_VERIFIER_UNAVAILABLE" : "MISSING_REGISTRATION_PROOF");
-
+  const fail = (error: string): VerificationOutcome<T> => ({ ok: false, error });
+  if (result.keyHash !== session.keyHash) return fail("INVALID_KEY");
   const { startedAtMs, observedAtMs } = result;
   const { issuedAtMs, expiresAtMs } = session;
   if (![startedAtMs, observedAtMs, issuedAtMs, expiresAtMs].every(t => Number.isSafeInteger(t) && t > 0) ||
@@ -50,15 +37,14 @@ function verify<T>(
         nowMs < issuedAtMs || nowMs >= expiresAtMs ||
         observedAtMs - nowMs > maxFutureSkewMs || nowMs - observedAtMs > maxLiveAgeMs) return fail("NOT_LIVE");
   }
-  let values: T;
   try {
-    values = decode(result.payload);
+    decode(result.payload);
   } catch {
     return fail("INVALID_PAYLOAD");
   }
-  if (result.keyHash !== mockKeyHash || !/^0x[0-9a-f]{64}$/.test(policyHash) ||
-      result.signature !== mockSignature(policyHash, result)) return fail("INVALID_MOCK_RECEIPT");
-  return { ok: true, mock: true, mode: limits ? "live" : "history", values };
+  if (!session.registrationProof) return fail("MISSING_REGISTRATION_PROOF");
+  // Both Groth16 registration and BLS12-381 receipt verification are pending.
+  return fail("VERIFIER_UNAVAILABLE");
 }
 
 // Bind the schema and duration to the same policy snapshot used for the receipt hash.
@@ -73,20 +59,20 @@ export async function createPolicyVerifier(expected: Policy) {
     policyHash,
     verifyLive(result: ObservationResult, session: SessionRecord, limits: LiveLimits) {
       if (!limits) throw new Error("Live verification requires a cutoff.");
-      return verify(result, session, policyHash, decode, maxRequestDurationMs, limits);
+      return verify(result, session, decode, maxRequestDurationMs, limits);
     },
     verifyHistory(result: ObservationResult, session: SessionRecord) {
-      return verify(result, session, policyHash, decode, maxRequestDurationMs);
+      return verify(result, session, decode, maxRequestDurationMs);
     },
   };
 }
 
 // Keep the original price example available to hash-only callers.
-export function verifyLive(result: ObservationResult, session: SessionRecord, policyHash: string, limits: LiveLimits) {
+export function verifyLive(result: ObservationResult, session: SessionRecord, _policyHash: Hash, limits: LiveLimits) {
   if (!limits) throw new Error("Live verification requires a cutoff.");
-  return verify(result, session, policyHash, decodePayload, 10_000, limits);
+  return verify(result, session, decodePayload, 10_000, limits);
 }
 
-export function verifyHistory(result: ObservationResult, session: SessionRecord, policyHash: string) {
-  return verify(result, session, policyHash, decodePayload, 10_000);
+export function verifyHistory(result: ObservationResult, session: SessionRecord, _policyHash: Hash) {
+  return verify(result, session, decodePayload, 10_000);
 }

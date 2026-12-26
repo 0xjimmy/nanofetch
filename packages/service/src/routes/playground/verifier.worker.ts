@@ -1,10 +1,10 @@
-import { verifyHistory, verifyLive, type LiveLimits, type ObservationResult, type SessionRecord } from "@nanofetch/sdk";
+import { verifyHistory, verifyLive, type Hash, type LiveLimits, type ObservationResult, type SessionRecord } from "@nanofetch/sdk";
 
 export type VerifyRequest = {
   id: string;
   result: ObservationResult;
   session: SessionRecord;
-  policyHash: string;
+  policyHash: Hash;
 } & ({ mode: "live"; limits: LiveLimits } | { mode: "history" });
 
 self.onmessage = ({ data }: MessageEvent<VerifyRequest>) => {

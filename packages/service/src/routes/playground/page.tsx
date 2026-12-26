@@ -6,18 +6,18 @@ import { FeedPicker } from "@/components/feed-picker";
 import { Button } from "@/components/ui/button";
 import { Field, FieldDescription, FieldError, FieldLabel, FieldSet } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
+import { Access, type Selection } from "./access";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Stepper } from "@/components/ui/stepper";
 import { browserClient } from "@/layout";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Editor } from "./editor";
 import {
-  approvedRequest, customTemplate, feedTemplate, maximumAge, parseDraft, parseResponse,
+  approvedRequest, customTemplate, evaluateDraft, feedTemplate, maximumAge, parseDraft, parseResponse,
   validateDraft, type Template,
 } from "./draft";
-import { Integration, methods } from "./integrate";
-import { usePreview } from "./preview";
+import { Integration } from "./integrate";
+import { previewRequest, usePreview } from "./preview";
 
 const steps = ["Choose", "Configure", "Access", "Integrate"] as const;
 type Step = typeof steps[number];
@@ -33,10 +33,10 @@ export default function Playground({ feeds, initial }: Props) {
   const view = useSignal("form");
   const editorKey = useSignal(0);
   const raw = useSignal<string | undefined>(undefined);
-  const invalidJson = useSignal(false);
+  const invalidJson = useSignal("");
   const age = useSignal("60");
   const unit = useSignal("s");
-  const payment = useSignal("API key");
+  const selection = useSignal<Selection>({ payment: "API key" });
   const current = draft.value;
   const preview = usePreview(current.transport);
   const responseText = preview.state.text;
@@ -47,27 +47,34 @@ export default function Playground({ feeds, initial }: Props) {
     } catch { return { fields: [], error: "Enter valid response JSON with unique keys." }; }
   }, [responseText]);
   const ageMs = maximumAge(age.value, unit.value);
-  const error = invalidJson.value ? "Enter valid policy JSON." : validateDraft(current);
-  const approved = approvedRequest(current.transport);
-  const title = approved?.label ?? "Custom API";
-  const blocked = !!error || !ageMs || !!response.error || loading.value;
+  const error = invalidJson.value || validateDraft(current);
+  const title = approvedRequest(current.transport)?.label ?? "Custom API";
+  const sample = preview.state;
+  const evaluation = useMemo(() => {
+    if (error || response.error || !sample.text.trim()) return;
+    // The catalog's timestamped fixtures use a fixed clock.
+    const at = sample.kind === "Fetched" ? sample.fetchedAtMs : sample.kind === "Example" ? 1_800_000_000_400 : Date.now();
+    return { ...evaluateDraft(current, sample.text, at), at };
+  }, [current, sample, error, response.error]);
+  const blocked = !!error || !ageMs || !!response.error || loading.value || evaluation?.kind === "error";
 
   function change(next: Policy, text?: string) {
     batch(() => {
-      if (canonicalJson(next.transport) !== canonicalJson(draft.value.transport) || (invalidJson.value && preview.state.kind === "Loading")) {
+      if (canonicalJson(previewRequest(next.transport)) !== canonicalJson(previewRequest(draft.value.transport)) ||
+          (invalidJson.value && preview.state.kind === "Loading")) {
         preview.change(next.transport);
       }
       draft.value = next;
       raw.value = text;
-      invalidJson.value = false;
+      invalidJson.value = "";
     });
   }
 
   function editJson(text: string) {
     try { change(parseDraft(text), text); }
-    catch {
+    catch (error) {
       preview.cancel();
-      batch(() => { raw.value = text; invalidJson.value = true; });
+      batch(() => { raw.value = text; invalidJson.value = error instanceof Error ? error.message : "Enter valid policy JSON."; });
     }
   }
 
@@ -77,10 +84,10 @@ export default function Playground({ feeds, initial }: Props) {
       template.value = source;
       view.value = "form";
       editorKey.value++;
-      preview.change(source.policy.transport, true);
+      preview.change(source.policy.transport);
       draft.value = source.policy;
       raw.value = undefined;
-      invalidJson.value = false;
+      invalidJson.value = "";
       age.value = "60";
       unit.value = "s";
       search.value = "";
@@ -139,8 +146,8 @@ export default function Playground({ feeds, initial }: Props) {
         </TabsList>
         <Button variant="ghost" size="sm" disabled={loading.value} onClick={() => restore(template.value)}><RotateCcw />Reset</Button>
       </div>
-      <Editor key={editorKey.value} draft={current} raw={raw.value} invalidJson={invalidJson.value} fields={response.fields}
-        responseError={response.error} preview={preview} onChange={next => change(next)} onJson={editJson}
+      <Editor key={editorKey.value} draft={current} raw={raw.value} invalidJson={!!invalidJson.value} fields={response.fields}
+        responseError={response.error} preview={preview} evaluation={evaluation} onChange={next => change(next)} onJson={editJson}
         error={current.transport.url || raw.value !== undefined ? error : undefined} />
       <div class="flex flex-wrap items-start justify-between gap-3 border-t pt-4">
         <Field class="w-auto">
@@ -158,7 +165,7 @@ export default function Playground({ feeds, initial }: Props) {
               </SelectContent>
             </Select>
           </div>
-          <FieldDescription>Time since NanoFetch observed the response. Sample age is separate.</FieldDescription>
+          <FieldDescription>The cutoff applies to the observation. Use policy guards to limit the age of source data.</FieldDescription>
           <FieldError>{!ageMs && "Enter a positive age in whole milliseconds with a valid cutoff."}</FieldError>
         </Field>
         <Button id="builder-next" class="max-sm:w-full" disabled={blocked} onClick={() => navigate("Access")}>Continue to access</Button>
@@ -167,16 +174,10 @@ export default function Playground({ feeds, initial }: Props) {
       <Button variant="link" class="px-0" onClick={() => navigate(step.value === "Access" ? "Configure" : "Access")}><ArrowLeft />Back</Button>
       <h1>{step.value === "Access" ? "Access method" : "Integrate"}</h1>
       <p class="muted">{title} · Maximum age {age.value} {unit.value}</p>
-      {step.value === "Access" ? <>
-        <RadioGroup aria-label="Access method" value={payment}>
-          {methods.map(([method, description]) => <label key={method} class="flex cursor-pointer items-center gap-3 rounded-xs border p-4 has-checked:border-foreground">
-            <RadioGroupItem value={method} id={"method-" + method.replaceAll(" ", "-")} />
-            <span><strong>{method}</strong><span class="block text-sm text-muted-foreground">{description}</span></span>
-          </label>)}
-        </RadioGroup>
-        <Button id="builder-next" onClick={() => navigate("Integrate")}>Continue</Button>
-      </> : ageMs && <Integration policy={current} ageMs={ageMs} payment={payment.value}
-        tracked={template.value.kind === "feed" && canonicalJson(template.value.policy) === canonicalJson(current)} />}
+      {ageMs && (step.value === "Access" ? <Access previous={selection.value}
+        next={choice => { selection.value = choice; navigate("Integrate"); }} />
+        : <Integration policy={current} ageMs={ageMs} {...selection.value}
+          tracked={template.value.kind === "feed" && canonicalJson(template.value.policy) === canonicalJson(current)} />)}
     </div>}
   </section>;
 }

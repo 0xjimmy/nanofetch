@@ -1,7 +1,10 @@
 #!/usr/bin/env node
 import { execFileSync } from "node:child_process";
+import { parseArgs } from "node:util";
+import { gatewayConfig, loadConfig } from "./nf/config.ts";
+import { printJson } from "./nf/exec.ts";
 import { handleCostCommand } from "./nf/cost.ts";
-import { handleD1Command, handleKeysCommand } from "./nf/d1.ts";
+import { handleD1Command, handleFeedsCommand, handleKeysCommand } from "./nf/d1.ts";
 import { handleDeployCommand } from "./nf/deploy.ts";
 import { handleDestroyCommand } from "./nf/destroy.ts";
 import { handleDoctorCommand } from "./nf/doctor.ts";
@@ -9,29 +12,46 @@ import { handleProofCommand } from "./nf/proof.ts";
 import { handleSecretsCommand } from "./nf/secrets.ts";
 
 function printHelp(): void {
-  console.log(`NanoFetch Operations CLI (pnpm nf)
+  console.log(`NanoFetch operations
 
-Usage: pnpm nf <command> [subcommand] [options]
+pnpm nf <command> [subcommand] [options]
 
-Commands:
-  sandbox --smoke-test  Build and check the local Worker
-  doctor         Preflight checks (tools, config, AWS CLI & Wrangler auth, quotas, proof release)
-  cost           Deterministic monthly/hourly cost estimator across deployment tiers
-  proof          Create a manifest or fetch and verify the pinned release
-  secrets        Manage SST secrets for a stage (status, ensure, rotate; never prints values)
-  deploy         Deploy prover-only (AWS) or hosted (AWS + Cloudflare) stage end-to-end
-  d1 migrate     Apply Cloudflare D1 SQL migrations idempotently to a stage
-  keys           Create, list, or revoke hashed API keys in remote Cloudflare D1
-  destroy        Remove a stage and verify zero AWS/Cloudflare orphans
+  config                Check the configuration and show public access terms and tracked policies.
+  d1                    Apply migrations or reset local storage.
+  keys                  Create, list or revoke API keys.
+  feeds                 List tracked policies, or pause or resume collection.
+  sandbox --smoke-test  Build and check the local Worker.
+  doctor                Check tools, configuration, credentials, quotas and proof files.
+  cost                  Estimate hourly and monthly costs.
+  proof                 Create a manifest or fetch and verify a pinned release.
+  secrets               Check, create or rotate stage secrets.
+  deploy                Deploy a prover or the hosted service.
+  destroy               Remove a stage and check for remaining resources.
 
-Local development:
-  pnpm dev               Start the service and the EC2 stub
-  pnpm dev:prod          Start the service with the remote API
-  pnpm dev:service       Start only the service with mock data
-  pnpm dev:service:prod  Start only the service with the remote API
-  pnpm dev:ec2           Start only the EC2 stub
+Use --local or --stage <stage> with d1, keys and feeds.
+Run 'pnpm nf <command> --help' for details.
 
-Run 'pnpm nf <command> --help' for command-specific options.`);
+Local development
+
+  pnpm dev               Start Bun and the local Wrangler gateway.
+  pnpm dev:prod          Start Bun with the production API.
+  pnpm dev:service       Start Bun with an existing gateway on port 8787.
+  pnpm dev:service:prod  Start Bun with the production API.
+  Set NANOFETCH_API_ORIGIN to use a different gateway.`);
+}
+
+function showConfig(args: string[]) {
+  const { values } = parseArgs({
+    args, options: {
+      help: { type: "boolean", short: "h" }, config: { type: "string" }, json: { type: "boolean" },
+    },
+  });
+  if (values.help) {
+    console.log("pnpm nf config [--config <path>] [--json]");
+    return;
+  }
+  const { deployment, access, tracked } = gatewayConfig(loadConfig(values.config).config);
+  printJson({ deployment, access, tracked });
 }
 
 async function main(): Promise<void> {
@@ -44,6 +64,12 @@ async function main(): Promise<void> {
 
   let code = 0;
   switch (cmd) {
+    case "config":
+      showConfig(rest);
+      break;
+    case "feeds":
+      code = handleFeedsCommand(rest);
+      break;
     case "sandbox":
       if (rest.length !== 1 || rest[0] !== "--smoke-test") {
         console.error("Usage: pnpm nf sandbox --smoke-test");
@@ -69,10 +95,10 @@ async function main(): Promise<void> {
       code = await handleDeployCommand(rest);
       break;
     case "d1":
-      code = await handleD1Command(rest);
+      code = handleD1Command(rest);
       break;
     case "keys":
-      code = await handleKeysCommand(rest);
+      code = handleKeysCommand(rest);
       break;
     case "destroy":
       code = await handleDestroyCommand(rest);

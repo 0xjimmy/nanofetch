@@ -64,6 +64,19 @@
   .feed-row [data-slot="button"] { position: relative; z-index: 2; }
   .feed-trend [data-chart-reading] { display: none; }
   .feed-trend:not([data-inspecting]) [data-chart-guide] { visibility: hidden; }
+  @media (prefers-reduced-motion: no-preference) {
+    .feed-value, .observation-row { animation: feed-arrival 220ms ease-out; }
+  }
+  @media (width < 48rem) {
+    :is(#results, .catalog-table) .feed-row td:first-child {
+      white-space: normal;
+      min-width: 9rem;
+      overflow-wrap: anywhere;
+    }
+    :is(#results, .catalog-table) [data-slot="table"] :is(th, td):is(:nth-child(2), :nth-child(3)) { display: none; }
+    :is(#results, .catalog-table) [data-slot="table"] :is(th, td) { padding-inline: .5rem; }
+    #results .feed-row time { white-space: normal; }
+  }
   .feed-row:focus-within { background: var(--muted); }
   /* Keep the timestamp and reading visible. The expanded row has the other fields. */
   @container (width < 52rem) {
@@ -139,4 +152,8 @@
     transition: none;
     animation: none;
   }
+}
+
+@keyframes feed-arrival {
+  from { opacity: .5; transform: translateY(-3px); }
 }

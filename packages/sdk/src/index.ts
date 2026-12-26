@@ -1,3 +1,8 @@
+import type { Hash, Hex } from "viem";
+import type { AbiValues } from "./abi.ts";
+
+export type { AbiParameter, Address, Hash, Hex } from "viem";
+
 export interface AbiField { name: string; type: AbiType }
 
 export type AbiType =
@@ -28,32 +33,31 @@ export interface Policy {
 
 export type ObserveRequest = { observedAfterMs: number } & (
   | { policy: Policy; policyHash?: never }
-  | { policyHash: string; policy?: never }
+  | { policyHash: Hash; policy?: never }
 );
 
 export interface PublicFeedValue {
-  payload: string;
+  payload: Hex;
   observedAtMs: number;
 }
 
 export interface ObservationResult extends PublicFeedValue {
-  keyHash: string;
+  keyHash: Hash;
   startedAtMs: number;
-  signature: string;
+  signature: Hex;
 }
 
 export interface SessionRecord {
-  deploymentId: string;
-  keyHash: string;
-  publicKey: string;
+  deploymentId: Hash;
+  keyHash: Hash;
+  publicKey: Hex;
   issuedAtMs: number;
   expiresAtMs: number;
-  registrationProof?: string;
-  mock?: true;
+  registrationProof?: Hex;
 }
 
 export interface TrackedFeed {
-  policyHash: string;
+  policyHash: Hash;
   label: string;
   category: "Crypto" | "FX" | "Stocks" | "Commodities" | "Weather" | "Other";
   source: string;
@@ -76,12 +80,8 @@ export interface HistoryPage<T = ObservationResult> {
 export interface HealthResponse {
   ok: boolean;
   ready: boolean;
-  mode: string;
-  deployment: string;
-  bindings: { d1: string; r2: string; poolCoordinator: string; cron: string };
-  collector: string;
-  awsConnected: boolean;
-  teeConnected: boolean;
+  collector: "ready" | "unconfigured" | "unavailable";
+  feeds: number;
 }
 
 export interface DecodedPayload {
@@ -90,9 +90,9 @@ export interface DecodedPayload {
   tradeTimeMs: number;
 }
 
-export type VerificationOutcome<T = DecodedPayload> =
-  | { ok: true; mock: true; mode: "live" | "history"; values: T }
-  | { ok: false; mock: boolean; error: string };
+export type VerificationOutcome<T = AbiValues> =
+  | { ok: true; mode: "live" | "history"; values: T }
+  | { ok: false; error: string };
 
 export interface ErrorResponse {
   error: { code: string; message: string };
@@ -105,8 +105,16 @@ export interface LiveLimits {
   maxFutureSkewMs?: number;
 }
 
-export { abiSignature, decodeAbi, encodeAbi, type AbiSchema, type AbiValue, type AbiValues } from "./abi.ts";
+export {
+  abiSignature, createAbiDecoder, decodeAbi, encodeAbi, toViemAbiParameter,
+  type AbiSchema, type AbiValue, type AbiValues,
+} from "./abi.ts";
 export * from "./client.ts";
 export * from "./verify.ts";
 export { PolicyError, hashRequest, serializeRequest } from "./policy.ts";
 export * from "./access.ts";
+export * from "./evaluate.ts";
+export { parseResponse, parseStrictJson, ResponseNumber } from "./policy-json.ts";
+export {
+  parseX402Challenge, parseMppChallenge, parsePaymentReceipt, type X402Challenge, type MppChallenge,
+} from "./payment.ts";

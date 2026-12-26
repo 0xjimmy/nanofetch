@@ -1,161 +1,213 @@
-import { preview } from "./preview";
-import { parseAccess, hashPolicy, type ErrorResponse, type PublicFeedValue } from "@nanofetch/sdk";
-import type { GatewayStore, PageRequest } from "../../cloudflare/store.ts";
-import { hash, integer, InvalidRequest, PayloadTooLarge, readObservation } from "./validation.ts";
+import { Hono, type Context } from "hono";
+import { cors } from "hono/cors";
+import { matchedRoutes } from "hono/route";
+import {
+  canonicalJson, hashPolicy, parseObservation, parseSession, type Hash, type HealthResponse, type PublicFeedValue,
+} from "@nanofetch/sdk";
+import { createArchive, type PageRequest } from "../../cloudflare/archive.ts";
+import { admission, collect, isLive } from "../../cloudflare/collector.ts";
+import { readGatewayConfig, type GatewayConfig, type WorkerEnv } from "../../cloudflare/config.ts";
+import { purchase } from "../../cloudflare/purchases.ts";
+import { preview } from "./preview.ts";
+import { error, hash, integer, InvalidRequest, PayloadTooLarge, readObservation, record } from "./validation.ts";
 
-function error(status: number, code: string, message: string) {
-  return Response.json({ error: { code, message } } satisfies ErrorResponse, { status });
+type Api = { Bindings: WorkerEnv; Variables: { config: GatewayConfig; query: URLSearchParams } };
+
+function archive(c: Context<Api>) {
+  return createArchive(c.env.SERVICE_DB, c.env.EVIDENCE_BUCKET, c.var.config);
+}
+
+function payment(c: Context<Api>) {
+  const { SERVICE_DB: db, MPP_SECRET_KEY: mppSecretKey } = c.env;
+  return { db, config: c.var.config, request: c.req.raw, ...(mppSecretKey && { mppSecretKey }) };
+}
+
+const missing = () => error(404, "POLICY_NOT_FOUND", "Unknown policy hash.");
+
+function wrongMethod(method: string) {
+  const response = error(405, "METHOD_NOT_ALLOWED", `Use ${method}.`);
+  response.headers.set("Allow", method);
+  return response;
 }
 
 function publicValue({ payload, observedAtMs }: PublicFeedValue): PublicFeedValue {
   return { payload, observedAtMs };
 }
 
-function historyQuery(query: URLSearchParams, feedHash?: string): PageRequest {
+function historyQuery(query: URLSearchParams, feedHash?: Hash): PageRequest {
   const from = integer(query.get("from"));
   const to = integer(query.get("to"));
   const limit = query.has("limit") ? integer(query.get("limit")) : 100;
   if (from >= to || limit > 100) throw new InvalidRequest("Use from < to and a limit of 1 to 100.");
+  const cursor = query.get("cursor");
+  if (cursor !== null && !/^[0-9a-f]{64}$/.test(cursor)) throw new InvalidRequest("Invalid history cursor.");
   return {
     route: feedHash ? "public" : "paid", policyHash: feedHash ?? hash(query.get("policyHash")),
-    from, to, limit, cursor: query.get("cursor"),
+    from, to, limit, cursor,
   };
 }
 
-async function mockPayment(request: Request) {
-  const key = request.headers.get("X-API-Key");
-  const x402 = request.headers.get("Payment-Signature");
-  const auth = request.headers.get("Authorization");
-  if ([key, x402, auth].filter(Boolean).length > 1 || (auth && !/^Payment .+/.test(auth))) {
-    throw new InvalidRequest("Use one mock payment method.");
-  }
-  const method = x402 ? "x402" : auth ? "mpp" : key ? "api-key" : "mock-local";
-  const headers = new Headers({ "X-NanoFetch-Access": method });
-  if (x402) headers.set("Payment-Response", "mock-local");
-  if (auth) headers.set("Payment-Receipt", "mock-local");
-  if (key) headers.set("X-API-Key", "mock-local");
-  // Never store or reflect credentials. A payment authorization is itself a retry key.
-  const identity = JSON.stringify([method, key ?? x402 ?? auth, x402 || auth ? null :
-    request.headers.get("Idempotency-Key") ?? crypto.randomUUID()]);
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(identity));
-  return { headers, id: new Uint8Array(digest).join(".") };
-}
-
-async function route(request: Request, { pathname, searchParams }: URL, store: GatewayStore) {
-  const match = /^\/api\/(health|feeds|feeds\/summary|observe|history|(?:sessions|policies)\/([^/]+)|feeds\/([^/]+)\/(latest|history|series))$/.exec(pathname);
-  if (!match) return error(404, "NOT_FOUND", "Unknown API route.");
-  const method = pathname === "/api/observe" ? "POST" : "GET";
-  if (request.method !== method) {
-    const response = error(405, "METHOD_NOT_ALLOWED", `Use ${method}.`);
-    response.headers.set("Allow", method);
-    return response;
-  }
-
-  const paidHistory = pathname === "/api/history";
-  const allowed = match[4] === "series" ? ["from", "to", "bucket"] : paidHistory || match[4] === "history" ? ["from", "to", "limit", "cursor"] : [];
-  if (paidHistory) allowed.push("policyHash");
-  for (const name of searchParams.keys()) {
-    if (!allowed.includes(name) || searchParams.getAll(name).length !== 1) {
-      throw new InvalidRequest("Unknown or duplicate query parameter.");
-    }
-  }
-
-  const missing = () => error(404, "POLICY_NOT_FOUND", "Unknown policy hash.");
-  if (pathname === "/api/health") return Response.json(store.health);
-  if (pathname === "/api/feeds") return Response.json(store.feeds);
-  if (pathname === "/api/feeds/summary") {
-    return Response.json(store.feeds.map(feed => ({
-      feed, items: store.recent(feed.policyHash).map(publicValue),
-    })));
-  }
-  if (pathname.startsWith("/api/policies/")) {
-    const policy = store.policy(hash(match[2]));
-    return policy ? Response.json(policy) : missing();
-  }
-  if (pathname.startsWith("/api/sessions/")) {
-    const session = store.session(hash(match[2]));
-    return session ? Response.json(session) : error(404, "SESSION_NOT_FOUND", "Unknown session key.");
-  }
-  if (match[3]) {
-    const feedHash = hash(match[3]);
-    const feed = store.feeds.find(feed => feed.policyHash === feedHash);
-    if (!feed) return missing();
-    if (match[4] === "series") {
-      const from = integer(searchParams.get("from"));
-      const to = integer(searchParams.get("to"));
-      const bucket = integer(searchParams.get("bucket"));
-      if (from >= to || (to - from) / bucket > 180 || to - from > 30 * 86_400_000) {
-        throw new InvalidRequest("Use a range of up to 30 days and 180 intervals.");
-      }
-      return Response.json({ items: store.series(feed, from, to, bucket) });
-    }
-    if (match[4] === "latest") {
-      const result = store.latest(feedHash);
-      return result ? Response.json(publicValue(result)) : error(404, "NO_VALUE", "No observations yet.");
-    }
-    const page = store.history(historyQuery(searchParams, feedHash));
-    if (!page) throw new InvalidRequest("Invalid history cursor.");
-    return Response.json({ items: page.items.map(publicValue), nextCursor: page.nextCursor });
-  }
-
-  const { headers, id } = await mockPayment(request);
-  const input = paidHistory ? historyQuery(searchParams) : await readObservation(request);
-  const policyHash = input.policyHash ?? await hashPolicy(input.policy);
-  const policy = "policy" in input && input.policy ? input.policy : store.policy(policyHash);
-  if (!policy) return missing();
-  const terms = JSON.stringify([pathname, policyHash, "observedAfterMs" in input ? input.observedAfterMs : input]);
-  const previous = store.purchase(id);
-  if (previous) {
-    if (previous.terms !== terms) return error(409, "PAYMENT_CONFLICT", "This purchase has different terms.");
-    return Response.json(previous.item, { headers });
-  }
-
-  const item = "observedAfterMs" in input
-    ? store.observe(policyHash, policy, input.observedAfterMs)
-    : store.history(input);
-  if (!item) {
-    if (paidHistory) throw new InvalidRequest("Invalid history cursor.");
-    return error(504, "DEADLINE_EXCEEDED", "The mock clock cannot meet the requested cutoff.");
-  }
-  store.savePurchase(id, { terms, item });
-  return Response.json(item, { headers });
-}
-
-function accessResponse(request: Request, url: URL, access: unknown) {
-  if (request.method !== "GET") {
-    const response = error(405, "METHOD_NOT_ALLOWED", "Use GET.");
-    response.headers.set("Allow", "GET");
-    return response;
-  }
-  if (url.search) return error(400, "INVALID_REQUEST", "Access takes no parameters.");
+async function health(env: WorkerEnv, config: GatewayConfig): Promise<HealthResponse["collector"]> {
+  if (!config.collectorUrl) return "unconfigured";
   try {
-    return Response.json(parseAccess(access), { headers: { "Cache-Control": "no-store" } });
+    const coordinator = env.POOL_COORDINATOR.getByName("health:" + config.deployment);
+    const response = await coordinator.fetch("https://pool/health");
+    const status = await response.json<{ collector: string }>();
+    return response.ok && status.collector === "ready" ? "ready" : "unavailable";
   } catch {
-    return error(503, "UNAVAILABLE", "Access terms are unavailable.");
+    return "unavailable";
   }
 }
 
-export async function handleApiRequest(
-  request: Request, store: GatewayStore | Promise<GatewayStore> | undefined, access?: unknown,
-): Promise<Response> {
-  const url = new URL(request.url);
-  if (url.pathname === "/api/access") return accessResponse(request, url, access);
-  if (url.pathname === "/api/preview") {
-    const caches = globalThis.caches as (CacheStorage & { default?: Cache }) | undefined;
-    return preview(request, caches?.default);
+export function createApiApp() {
+  const app = new Hono<Api>();
+  app.onError(cause => {
+    if (cause instanceof PayloadTooLarge) return error(413, "PAYLOAD_TOO_LARGE", cause.message);
+    if (cause instanceof InvalidRequest) return error(400, "INVALID_REQUEST", cause.message);
+    return error(503, "UNAVAILABLE", "The gateway is unavailable.");
+  });
+
+  app.use("/api/*", async (c, next) => {
+    if (c.req.path === "/api/access") c.res.headers.set("Cache-Control", "no-store");
+    if (["/api/observe", "/api/history", "/api/preview"].includes(c.req.path)) {
+      c.res.headers.set("Cache-Control", "private, no-store");
+    }
+    if (c.req.path === "/api/preview") c.res.headers.set("X-Content-Type-Options", "nosniff");
+    c.set("config", readGatewayConfig(c.env.NANOFETCH_GATEWAY_CONFIG));
+    await next();
+  });
+  app.use("/api/*", cors({
+    origin: (origin, c) => {
+      const allowed = c.var.config.corsOrigins;
+      return allowed.includes("*") ? "*" : allowed.includes(origin) ? origin : null;
+    },
+    allowMethods: ["GET", "POST", "OPTIONS"],
+    allowHeaders: ["Content-Type", "Authorization", "X-API-Key", "Payment-Signature", "Idempotency-Key"],
+    exposeHeaders: ["Payment-Required", "Payment-Response", "WWW-Authenticate", "Payment-Receipt", "X-NanoFetch-Access", "X-NanoFetch-Cache"],
+  }));
+  app.use("/api/*", async (c, next) => {
+    const route = matchedRoutes(c).find(route => route.method !== "ALL");
+    if (!route) return next();
+    // Hono sends HEAD to the GET handler. Never start a purchase for HEAD.
+    if (c.req.method !== route.method) return wrongMethod(route.method);
+    const query = new URL(c.req.url).searchParams;
+    const allowed = route.path.endsWith("/series") ? ["from", "to", "bucket"]
+      : route.path.endsWith("/history") ? ["from", "to", "limit", "cursor"] : [];
+    if (route.path === "/api/history") allowed.push("policyHash");
+    for (const name of query.keys()) {
+      if (!allowed.includes(name) || query.getAll(name).length !== 1) {
+        throw new InvalidRequest("Unknown or duplicate query parameter.");
+      }
+    }
+    c.set("query", query);
+    await next();
+  });
+
+  app.get("/api/access", c => c.json(c.var.config.access));
+  app.get("/api/health", async c => {
+    const [store, collector] = await Promise.all([archive(c), health(c.env, c.var.config)]);
+    return c.json({ ok: true, ready: collector === "ready", collector, feeds: store.feeds.length } satisfies HealthResponse);
+  });
+  app.get("/api/feeds", async c => c.json((await archive(c)).feeds));
+  app.get("/api/feeds/summary", async c => {
+    const rows = await (await archive(c)).summaries();
+    return c.json(rows.map(({ feed, items }) => ({ feed, items: items.map(publicValue) })));
+  });
+  app.get("/api/feeds/:policyHash/latest", async c => {
+    const policyHash = hash(c.req.param("policyHash"));
+    const store = await archive(c);
+    if (!store.feeds.some(feed => feed.policyHash === policyHash)) return missing();
+    const result = await store.latest(policyHash);
+    return result ? c.json(publicValue(result)) : error(404, "NO_VALUE", "No observations yet.");
+  });
+  app.get("/api/feeds/:policyHash/history", async c => {
+    const input = historyQuery(c.var.query, hash(c.req.param("policyHash")));
+    const store = await archive(c);
+    if (!store.feeds.some(feed => feed.policyHash === input.policyHash)) return missing();
+    const page = await store.history(input);
+    if (!page) throw new InvalidRequest("Invalid history cursor.");
+    return c.json({ items: page.items.map(publicValue), nextCursor: page.nextCursor });
+  });
+  app.get("/api/feeds/:policyHash/series", async c => {
+    const policyHash = hash(c.req.param("policyHash"));
+    const { query } = c.var;
+    const from = integer(query.get("from"));
+    const to = integer(query.get("to"));
+    const bucket = integer(query.get("bucket"));
+    if (from >= to || (to - from) / bucket > 180 || to - from > 30 * 86_400_000) {
+      throw new InvalidRequest("Use a range of up to 30 days and 180 intervals.");
+    }
+    const store = await archive(c);
+    const feed = store.feeds.find(feed => feed.policyHash === policyHash);
+    if (!feed) return missing();
+    return c.json({ items: await store.series(feed, from, to, bucket) });
+  });
+  app.get("/api/policies/:policyHash", async c => {
+    const policy = await (await archive(c)).policy(hash(c.req.param("policyHash")));
+    return policy ? c.json(policy) : missing();
+  });
+  app.get("/api/sessions/:keyHash", async c => {
+    const session = await (await archive(c)).session(hash(c.req.param("keyHash")));
+    return session ? c.json(session) : error(404, "SESSION_NOT_FOUND", "Unknown session key.");
+  });
+  app.post("/api/preview", c => preview(c.req.raw, c.env, c.var.config));
+
+  app.get("/api/history", async c => {
+    const input = historyQuery(c.var.query);
+    const store = await archive(c);
+    if (!await store.policy(input.policyHash)) return missing();
+    return purchase({
+      ...payment(c), product: "historyPage", terms: canonicalJson(input),
+      async run() {
+        const page = await store.history(input);
+        return page ? Response.json(page) : error(400, "INVALID_REQUEST", "Invalid history cursor.");
+      },
+    });
+  });
+  app.post("/api/observe", async c => {
+    const { config } = c.var;
+    const deadlineMs = Date.now() + config.deadlineSeconds * 1000;
+    const input = await readObservation(c.req.raw);
+    if (input.policy && !config.allowInlinePolicies) return error(403, "INLINE_DISABLED", "Supply a policy hash.");
+    const store = await archive(c);
+    const policyHash = input.policyHash ?? await hashPolicy(input.policy);
+    const policy = input.policy ?? await store.policy(policyHash);
+    if (!policy) return missing();
+    const work = { policy, policyHash };
+    const denied = admission(config, work);
+    if (denied) return denied;
+    const cutoff = input.observedAfterMs;
+    // Freeze a new session with its result so settlement recovery can stage both after a restart.
+    const response = await purchase({
+      ...payment(c), product: "observation", terms: canonicalJson(["observe", policyHash, cutoff]),
+      async run() {
+        const latest = await store.latest(policyHash);
+        if (latest && latest.observedAtMs > cutoff) {
+          const session = await store.session(latest.keyHash);
+          if (session && Date.now() < deadlineMs && isLive(config, { result: latest, session }, cutoff)) {
+            return Response.json({ result: latest });
+          }
+        }
+        const item = await collect(c.env, config, work, cutoff, deadlineMs);
+        return item instanceof Response ? item : Response.json(item);
+      },
+      async stage(body, claim) {
+        const item: unknown = JSON.parse(body);
+        if (!record(item)) throw new Error("Invalid purchase outcome.");
+        if (!("session" in item)) return [];
+        return store.stage(policyHash, policy, parseObservation(item.result), parseSession(item.session), claim);
+      },
+    });
+    if (!response.ok) return response;
+    const outcome: unknown = await response.json();
+    if (!record(outcome)) throw new Error("Invalid purchase outcome.");
+    return Response.json(parseObservation(outcome.result), { headers: response.headers });
+  });
+
+  // Register fallbacks after the real handlers so unknown paths still reach notFound.
+  for (const { method, path } of app.routes.slice()) {
+    if (method !== "ALL") app.all(path, () => wrongMethod(method));
   }
-  let response: Response;
-  try {
-    response = store
-      ? await route(request, url, await store)
-      : error(503, "UNAVAILABLE", "The gateway is unavailable.");
-  } catch (cause) {
-    if (cause instanceof PayloadTooLarge) response = error(413, "PAYLOAD_TOO_LARGE", cause.message);
-    else if (cause instanceof InvalidRequest) response = error(400, "INVALID_REQUEST", cause.message);
-    else throw cause;
-  }
-  if (url.pathname === "/api/observe" || url.pathname === "/api/history") {
-    response.headers.set("Cache-Control", "private, no-store");
-  }
-  return response;
+  app.notFound(() => error(404, "NOT_FOUND", "Unknown API route."));
+  return app;
 }

@@ -22,7 +22,7 @@ function Observation({ feed, policy, row }: RowProps) {
   const { value, decoded } = decodeReading(row.payload, feed);
   const reading = formatValue(feed.label, value);
   return <>
-    <TableRow class="relative isolate" data-state={open.value ? "selected" : undefined}>
+    <TableRow class="observation-row relative isolate" data-state={open.value ? "selected" : undefined}>
       <TableCell>
         <Button variant="link" size="sm" type="button" aria-expanded={!!open.value} aria-controls={id}
           onClick={() => { open.value = !open.value; }}
@@ -54,7 +54,7 @@ function Observation({ feed, policy, row }: RowProps) {
               <div class="min-w-0 space-y-2">
                 <h3 class="eyebrow">Verification</h3>
                 <p>This public value is unsigned.</p>
-                <a href={"/playground?policyHash=" + feed.policyHash} class="link">Request a signed receipt in Builder</a>
+                <a href={"/playground?policyHash=" + feed.policyHash} class="link">Open this policy in Builder</a>
               </div>
             </div>}
           </div>
@@ -71,27 +71,33 @@ function pages(items: PublicFeedValue[]) {
 }
 
 export function Observations({ feed, policy, history, pending }: Props) {
-  const loaded = useSignal<PublicFeedValue[][]>(pages(history.items));
-  const cursor = useSignal(history.nextCursor);
+  // Keep the cursor and its original time window together while the reader inspects a row.
+  const pinned = useSignal<FeedHistory | null>(null);
+  const snapshot = pinned.value ?? history;
+  const extra = useSignal<PublicFeedValue[][]>([]);
+  const cursor = useSignal<string | null | undefined>(undefined);
+  const nextCursor = cursor.value === undefined ? snapshot.nextCursor : cursor.value;
+  const loaded = [...pages(snapshot.items), ...extra.value];
   const page = useSignal(0);
   const status = useSignal<"idle" | "loading" | "failed">("idle");
-  const rows = loaded.value[page.value];
+  const rows = loaded[page.value];
   const busy = status.value === "loading";
 
   async function next() {
     if (busy) return;
-    if (page.value + 1 < loaded.value.length) {
+    pinned.value = snapshot;
+    if (page.value + 1 < loaded.length) {
       page.value += 1;
       return;
     }
-    if (!cursor.value) return;
+    if (!nextCursor) return;
     status.value = "loading";
     try {
-      const result = await browserClient().getFeedHistory(feed.policyHash, { ...history.query, cursor: cursor.value });
+      const result = await browserClient().getFeedHistory(feed.policyHash, { ...snapshot.query, cursor: nextCursor });
       batch(() => {
         cursor.value = result.nextCursor;
         if (result.items.length) {
-          loaded.value = [...loaded.value, ...pages(result.items)];
+          extra.value = [...extra.value, ...pages(result.items)];
           page.value += 1;
         }
         status.value = "idle";
@@ -105,25 +111,37 @@ export function Observations({ feed, policy, history, pending }: Props) {
     class={"@container min-w-0 space-y-4 motion-safe:transition-opacity " + (pending ? "opacity-60" : "opacity-100")}>
     <div class="actions justify-between">
       <h2>Recent observations</h2>
-      {rows && <Pagination aria-label="Observation pages" class="mx-0 w-auto">
+      {pinned.value && snapshot.items[0]?.observedAtMs !== history.items[0]?.observedAtMs &&
+        <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => batch(() => {
+          pinned.value = null;
+          extra.value = [];
+          cursor.value = undefined;
+          page.value = 0;
+          status.value = "idle";
+        })}>Show latest</Button>}
+      {rows && (loaded.length > 1 || nextCursor) && <Pagination aria-label="Observation pages" class="mx-0 w-auto">
         <PaginationContent>
           <PaginationItem><Button type="button" variant="outline" size="sm" disabled={busy || page.value === 0}
             onClick={() => batch(() => { status.value = "idle"; page.value -= 1; })}>
             <ChevronLeft aria-hidden="true" />Previous
           </Button></PaginationItem>
           <PaginationItem class="px-2 font-mono text-xs" aria-live="polite">
-            Page {page.value + 1}{!cursor.value && " of " + loaded.value.length}
+            Page {page.value + 1}{!nextCursor && " of " + loaded.length}
           </PaginationItem>
           <PaginationItem><Button type="button" variant="outline" size="sm"
-            disabled={busy || (!cursor.value && page.value + 1 === loaded.value.length)} onClick={next}>
+            disabled={busy || (!nextCursor && page.value + 1 === loaded.length)} onClick={next}>
             {busy ? "Loading…" : "Next"}<ChevronRight aria-hidden="true" />
           </Button></PaginationItem>
         </PaginationContent>
       </Pagination>}
     </div>
     {status.value === "failed" && <Alert variant="destructive"><AlertDescription>Could not load more observations. Select Next to retry.</AlertDescription></Alert>}
-    {rows ? <DataTable headings={["Observed at", "Value", "Source", "Output"]}>
-      {rows.map((row, index) => <Observation key={row.observedAtMs + "-" + index} feed={feed} policy={policy} row={row} />)}
-    </DataTable> : <Empty><EmptyTitle>No saved observations in this range.</EmptyTitle></Empty>}
+    {rows ? <div onFocusIn={() => { pinned.value = snapshot; }} onClick={() => { pinned.value = snapshot; }}>
+      <DataTable headings={["Observed at", "Value", "Source", "Output"]}>
+        {rows.map((row, index) => <Observation
+          key={row.observedAtMs === rows[index - 1]?.observedAtMs ? row.observedAtMs + "-" + index : row.observedAtMs}
+          feed={feed} policy={policy} row={row} />)}
+      </DataTable>
+    </div> : <Empty><EmptyTitle>No saved observations in this range.</EmptyTitle></Empty>}
   </section>;
 }

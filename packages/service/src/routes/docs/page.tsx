@@ -4,7 +4,7 @@ import { CodeBlock } from "@/components/ui/code-block";
 import { TableCell, TableRow } from "@/components/ui/table";
 import { DataTable } from "@/layout";
 
-const request = `import { createNanoFetchClient, verifyLive } from "@nanofetch/sdk";
+const request = `import { createNanoFetchClient, createPolicyVerifier } from "@nanofetch/sdk";
 
 const api = createNanoFetchClient({
   baseUrl: process.env.NANOFETCH_URL!,
@@ -20,10 +20,11 @@ const result = await api.observe({
 });`;
 
 const verification = `const session = await api.getSession(result.keyHash);
-const check = verifyLive(result, session,
-  feed.policyHash, { observedAfterMs });
+const policy = await api.getPolicy(feed.policyHash);
+const verifier = await createPolicyVerifier(policy);
+const check = verifier.verifyLive(result, session, { observedAfterMs });
 if (!check.ok) throw new Error(check.error);
-console.log(result.payload);`;
+console.log(check.values);`;
 
 type Chapter = {
   path: string;
@@ -35,22 +36,21 @@ type Chapter = {
 
 export const chapters: Chapter[] = [
   {
-    path: "/docs", title: "Quickstart", heading: "Verify your first feed",
-    intro: "Request an ETH/USD observation. Inspect the receipt and check its age before you use the price.",
+    path: "/docs", title: "Quickstart", heading: "Test your first feed",
+    intro: "Request an ETH/USD observation from your gateway. The SDK cannot yet verify BLS signatures or Groth16 proofs. A payment can settle even if verification fails.",
     sections: [
       { id: "request", label: "Request a feed", body: () => <>
-        <p>Set <code>NANOFETCH_URL</code> and <code>NANOFETCH_API_KEY</code> on your server. This request accepts observations up to 60 seconds old. Check the gateway price before you run it.</p>
+        <p>On your server, set <code>NANOFETCH_URL</code> to the gateway URL. Set <code>NANOFETCH_API_KEY</code> to your API key. The request accepts observations less than 60 seconds old.</p>
         <CodeBlock label="observe.ts" language="ts" code={request} copyable={false} size="sm" wrap />
         <a class="link inline-block" href="/playground">Try the guided builder →</a>
       </> },
       { id: "payload", label: "Payload and receipt", body: () => <>
-        <p>The result contains an ABI payload, the observation times, the session key hash and a signature.
-          The gateway stores the registration proof with the session.</p>
+        <p>A signed observation contains an ABI payload, the observation times, the session key hash, and a signature.</p>
         <CodeBlock code="console.log(result);" copyable={false} />
-        <p class="muted">The local verifier checks simulated receipts only. Public feed values have no receipt.</p>
+        <p class="muted">Public feed values have no receipt.</p>
       </> },
       { id: "verification", label: "Verification", body: () => <>
-        <p>The SDK checks the receipt before <code>observe</code> returns. To repeat the check, use the same policy hash and cutoff.</p>
+        <p>The SDK currently rejects all signed results in <code>observe</code>. This example shows how to check a receipt with the original policy and cutoff.</p>
         <CodeBlock code={verification} label="verify.ts" language="ts" size="sm" wrap copyable={false} />
       </> },
       { id: "freshness", label: "Stale result warning", body: () =>
@@ -127,10 +127,12 @@ export const chapters: Chapter[] = [
   },
   {
     path: "/docs/self-hosting", title: "Self-hosting", heading: "Run NanoFetch",
-    intro: "Start with the local simulator. It requires no cloud credentials.",
+    intro: "Run the web app and check the connection to your collector.",
     sections: [
       { id: "local", label: "Local preview", body: () => <>
-        <CodeBlock mode="terminal" label="Shell" language="sh" code="pnpm dev:service" copyable={false} />
+        <CodeBlock mode="terminal" label="Shell" language="sh" code="pnpm dev" copyable={false} />
+        <p>Open <code>http://127.0.0.1:5173</code>.</p>
+        <p>Use the Builder to preview a public HTTPS response. A preview does not create an observation.</p>
         <p>Open <a class="link" href="/status">Service status</a> to check the gateway and collector.</p>
       </> },
       { id: "stack", label: "Hosted stack", body: () => <p>Review the AWS and Cloudflare resources in <code>sst.config.ts</code>. Check the deployment settings in <code>nanofetch.config.json</code>.</p> },

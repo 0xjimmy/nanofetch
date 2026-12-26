@@ -55,7 +55,7 @@ nanofetch/
 │   ├── contracts/
 │   │   ├── evm/                   Solidity verifier, registry and example consumer
 │   │   └── svm/                   Solana verifier, session registry and example consumer in Rust
-│   ├── sdk/                       @nanofetch/sdk with no runtime dependencies
+│   ├── sdk/                       @nanofetch/sdk uses viem for EVM types and Solidity ABI utilities
 │   │   └── src/
 │   │       ├── index.ts           Public types and exports
 │   │       ├── client.ts          HTTP client and response checks
@@ -67,7 +67,7 @@ nanofetch/
 │       └── src/
 │           ├── app.tsx            Hono routes and error pages
 │           ├── client.ts          Island hydration
-│           ├── cloudflare/        Worker, PoolCoordinator, and mock store
+│           ├── cloudflare/        Worker, PoolCoordinator, archive, payments, and verifier boundary
 │           ├── routes/            API handlers, pages, and playground verifier worker
 │           └── ui/                Shared layout, components, helpers, and styles
 ├── docs/examples/                 Shared review vectors
@@ -159,9 +159,10 @@ Wait for a second verified implementation before extracting more shared provider
 The [SDK](../packages/sdk/src/index.ts) uses Web APIs and Web Crypto.
 The service imports `@nanofetch/sdk` through the workspace. Keep the SDK independent of the web app and Cloudflare.
 
-The [Worker](../packages/service/src/cloudflare/worker.ts) handles `/api/*`, scheduled events, and the `PoolCoordinator` Durable Object.
-The [API routes](../packages/service/src/routes/api/index.ts) use an in-memory store for local tests.
-The local verifier checks mock receipts only. It rejects the example session because the registration proof is missing.
+The [Worker](../packages/service/src/cloudflare/worker.ts) handles `/api/*` via Hono, scheduled events, and the `PoolCoordinator` Durable Object.
+Run `pnpm dev` to start [the local app](../packages/service/README.md#run-locally).
+The [API routes](../packages/service/src/routes/api/index.ts) use D1, private R2, and Cloudflare KV (`PREVIEW_CACHE`) configured from [`nanofetch.config.json`](../nanofetch.config.json).
+Collection and cryptographic verification fail closed until the Rust Nitro collector and BLS12-381 / Groth16 verifiers are implemented.
 For hosted collection, reuse the [VPC Lambda](../packages/tee/proxy/handler.ts) for [collector dispatch](gateway.md#collector-dispatch).
 Keep proof generation in the separate prover pool.
 

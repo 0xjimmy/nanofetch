@@ -6,7 +6,22 @@ NanoFetch turns a public HTTPS response into a signed Solidity ABI value. A poli
 
 [Specification](docs/README.md) · [HTTP API](docs/api.md) · [Example policy](docs/examples/policy.json) · [Implementation tracker](https://github.com/0xjimmy/nanofetch/issues/27) · [Website](https://nanofetch.dev)
 
-**Branch status.** The `v1` branch contains the specification and implementation plan. The running service still uses the beta on `main`. Target implementation pull requests at `v1` until the [release tests](docs/implementation.md#release-tests) pass.
+**Branch status.** The `v1` branch runs the unified Hono + Preact Cloudflare Worker, D1/R2/KV/DO gateway, real API key / x402 / MPP payments, PolicyV1 engine, and SDK request layer. Nitro collection, registration proving, and BLS12-381 / Groth16 verification fail closed until implemented. The running production service stays on `main` until the [release tests](docs/implementation.md#release-tests) pass.
+
+## Run locally
+
+Use Node.js 24, Bun 1.5 and the pinned pnpm version. In the repository root, run:
+
+```sh
+pnpm install --frozen-lockfile
+pnpm dev
+```
+
+Open [the app](http://127.0.0.1:5173) or [Builder](http://127.0.0.1:5173/playground).
+Bun forwards `/api/*` to the local Wrangler Worker running the production Hono API, D1, R2, KV preview cache, and `PoolCoordinator` Durable Object from [`nanofetch.config.json`](nanofetch.config.json). Point `gateway.payments` to a testnet (e.g. Base Sepolia) or mainnet without changing code.
+
+See the [service guide](packages/service/README.md#run-locally) and [SDK examples](packages/sdk/README.md).
+The following sections describe the target production protocol.
 
 ## One proof per session
 
@@ -69,13 +84,14 @@ Only a push to `main` saves deployment artifacts. Production deployment requires
 
 | Command | Scope |
 | --- | --- |
+| `pnpm check:app` | Check the SDK, service, scripts types and a local Worker. Skip Go and SST. |
 | `pnpm check:pins` | Check exact direct versions, workspace links, overrides, and workflow tool versions. Use `workspace:*` for local packages. |
 | `pnpm check` | Check pins, run package checks, build the service, and check and test the scripts. |
 | `pnpm sst:install` then `pnpm check:infra` | Install providers and check the SST configuration types. |
 | `pnpm nf sandbox --smoke-test` | Build the service and test static files, server rendering, health, public feeds, and errors in local workerd. |
 
 `pnpm check:local` runs `pnpm check`, installs providers, checks infrastructure types, and tests the existing build.
-The Worker uses temporary ports and local mock state. It cannot establish production trust.
+The smoke test uses a temporary port and an isolated local database. It does not contact feed providers.
 
 ## Package ownership
 
