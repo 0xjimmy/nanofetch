@@ -118,11 +118,6 @@ export function maximumAge(value: string, unit: string) {
 // Preview only direct paths and integer casts. Do not evaluate arbitrary expressions or guards.
 const integerCast = /^(u?int\d+)\((?:decimal\(([^)]+)\)\s*\*\s*10\*\*(\d+)|([^()]+))\)$/;
 
-export function sourceField(output: Output, fields: ResponseField[]) {
-  const path = sourcePath(output);
-  return fields.find(field => field.path === path);
-}
-
 export function previewOutput(output: Output, fields: ResponseField[]) {
   const direct = fields.find(field => field.path === output.expr);
   if (direct) {
@@ -132,7 +127,7 @@ export function previewOutput(output: Output, fields: ResponseField[]) {
   }
   const cast = integerCast.exec(output.expr);
   if (!cast || cast[1] !== output.solType) return;
-  const value = sourceField(output, fields)?.value;
+  const value = fields.find(field => field.path === (cast[2] ?? cast[4]))?.value;
   if (value === undefined || typeof value === "boolean" || (!cast[2] && !Number.isSafeInteger(value))) return;
   const match = /^(-?)(\d+)(?:\.(\d+))?$/.exec(String(value));
   const scale = Number(cast[3] ?? 0);
@@ -168,6 +163,7 @@ export function sourcePath(output: Output) {
 }
 
 export function changeSource(output: Output, path: string): Output {
+  if (!output.expr.trim()) return changeType({ ...output, expr: path }, output.solType);
   const source = sourcePath(output);
   return source ? { ...output, expr: output.expr.replace(source, () => path) } : output;
 }
@@ -175,7 +171,7 @@ export function changeSource(output: Output, path: string): Output {
 export function changeType(output: Output, solType: Output["solType"]): Output {
   const path = sourcePath(output);
   const expr = path && typeof solType === "string" && /^u?int\d+$/.test(solType)
-    ? integerCast.test(output.expr) ? output.expr.replace(/^u?int\d+/, solType) : solType + "(" + path + ")"
+    ? output.expr === path ? solType + "(" + path + ")" : output.expr.replace(/^u?int\d+/, solType)
     : output.expr;
   return { ...output, solType, expr };
 }

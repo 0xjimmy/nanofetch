@@ -1,4 +1,5 @@
 import { useSignal } from "@preact/signals";
+import { useRef } from "preact/hooks";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import type { Policy } from "@nanofetch/sdk";
 import { Button } from "@/components/ui/button";
@@ -25,6 +26,12 @@ type Props = {
 export function Editor({ draft, raw, error, invalidJson, fields, responseError, preview, onChange, onJson }: Props) {
   const { transport, program } = draft;
   const approved = approvedRequest(transport);
+  const ids = useRef({ next: 0, map: new WeakMap<Output, number>() });
+  const rowId = (output: Output) => {
+    let id = ids.current.map.get(output);
+    if (id === undefined) ids.current.map.set(output, id = ++ids.current.next);
+    return id;
+  };
   const changeRequest = (next: Policy["transport"]) => onChange({ ...draft, transport: next });
   const changeOutputs = (outputs: Output[]) => onChange({ ...draft, program: { ...program, outputs } });
   return <>
@@ -86,9 +93,15 @@ export function Editor({ draft, raw, error, invalidJson, fields, responseError, 
               changeOutputs([...program.outputs, { name: "value" + n, solType: "string", expr: "" }]);
             }}>Add output</Button>
           </div>
-          {program.outputs.map((output, index) => <OutputRow key={index} output={output} index={index} fields={fields}
-            update={next => changeOutputs(program.outputs.map((item, i) => i === index ? next : item))}
-            remove={() => changeOutputs(program.outputs.filter((_, i) => i !== index))} />)}
+          {program.outputs.map((output, index) => {
+            const id = rowId(output);
+            return <OutputRow key={id} output={output} index={index} fields={fields}
+              update={next => {
+                ids.current.map.set(next, id);
+                changeOutputs(program.outputs.map((item, i) => i === index ? next : item));
+              }}
+              remove={() => changeOutputs(program.outputs.filter((_, i) => i !== index))} />;
+          })}
           <FieldDescription class="p-3">Local previews do not check guards or signatures.</FieldDescription>
         </section>
       </div>
@@ -97,15 +110,16 @@ export function Editor({ draft, raw, error, invalidJson, fields, responseError, 
   </>;
 }
 
-const types: Output["solType"][] = ["string", "bool", "uint32", "uint64", "uint128", "uint256", "int32", "int256", "bytes", "bytes32", "address"];
+const types = ["string", "bool", "uint32", "uint64", "uint128", "uint256", "int32", "int256", "bytes", "bytes32", "address"] as const satisfies readonly Output["solType"][];
 
 function OutputRow({ output, index, fields, update, remove }: {
   output: Output; index: number; fields: ResponseField[]; update: (output: Output) => void; remove: () => void;
 }) {
   const source = sourcePath(output);
+  const empty = !output.expr.trim();
   const type = typeof output.solType === "string" ? output.solType : JSON.stringify(output.solType);
   const value = previewOutput(output, fields);
-  const editing = useSignal(!output.expr);
+  const editing = useSignal(empty);
   return <div class="space-y-2 p-3">
     <div class="flex items-center justify-between gap-2 md:hidden">
       <span class="min-w-0 truncate font-mono text-sm" title={source}>{output.name || "Unnamed"} · {type}</span>
@@ -116,11 +130,9 @@ function OutputRow({ output, index, fields, update, remove }: {
       <div class="grid grid-cols-2 gap-2 lg:grid-cols-3">
         <Field class="min-w-0 max-lg:col-span-2">
           <FieldLabel id={"source-" + index}>Source</FieldLabel>
-          <Select disabled={!fields.length || (!!output.expr && !source)} value={source ?? ""} onValueChange={path => {
-            const field = fields.find(item => item.path === path);
-            if (field) update(output.expr ? changeSource(output, path) : changeType({ ...output, expr: path }, output.solType));
-          }}>
-            <SelectTrigger aria-labelledby={"source-" + index}><SelectValue placeholder={source ?? (output.expr ? "Expression" : "Select field")} /></SelectTrigger>
+          <Select disabled={!fields.length || (!empty && !source)} value={source ?? ""}
+            onValueChange={path => update(changeSource(output, path))}>
+            <SelectTrigger aria-labelledby={"source-" + index}><SelectValue placeholder={source ?? (empty ? "Select field" : "Expression")} /></SelectTrigger>
             <SelectContent>{fields.map(item => <SelectItem key={item.path} value={item.path}>{item.path}</SelectItem>)}</SelectContent>
           </Select>
         </Field>
@@ -135,7 +147,7 @@ function OutputRow({ output, index, fields, update, remove }: {
             if (match) update(changeType(output, match));
           }}>
             <SelectTrigger aria-labelledby={"type-" + index}><SelectValue placeholder={type} /></SelectTrigger>
-            <SelectContent>{types.map(item => <SelectItem key={String(item)} value={String(item)}>{String(item)}</SelectItem>)}</SelectContent>
+            <SelectContent>{types.map(item => <SelectItem key={item} value={item}>{item}</SelectItem>)}</SelectContent>
           </Select>
         </Field>
       </div>
@@ -150,7 +162,7 @@ function OutputRow({ output, index, fields, update, remove }: {
         <span class="block text-xs text-muted-foreground">Output preview</span>
         <strong class="font-mono">{value ?? "Preview unavailable"}</strong>
       </output>
-      <Button size="sm" variant="ghost" aria-label={"Remove output " + output.name} onClick={remove}>Remove</Button>
+      <Button size="sm" variant="ghost" aria-label={"Remove output " + (output.name || index + 1)} onClick={remove}>Remove</Button>
     </div>
   </div>;
 }
@@ -164,7 +176,9 @@ function Response({ transport, fields, preview, outputs, error, onAdd }: {
   const query = useSignal("");
   const selected = useSignal<string[]>([]);
   const paths = new Set(outputs.map(sourcePath));
-  const filtered = fields.filter(field => field.path.toLowerCase().includes(query.value.trim().toLowerCase()));
+  const chosen = new Set(selected.value);
+  const term = query.value.trim().toLowerCase();
+  const filtered = term ? fields.filter(field => field.path.toLowerCase().includes(term)) : fields;
   function list(multiple: boolean) {
     return <div class="min-w-0 space-y-2">
       <Input type="search" aria-label="Search response fields" placeholder="Search fields" value={query.value}
@@ -173,12 +187,12 @@ function Response({ transport, fields, preview, outputs, error, onAdd }: {
         {!filtered.length && <FieldDescription>{fields.length ? "No matching fields." : response.kind === "Loading" ? "Loading…" : "Paste JSON to select fields."}</FieldDescription>}
         {filtered.map(field => {
           const added = paths.has(field.path);
-          const checked = selected.value.includes(field.path);
+          const checked = chosen.has(field.path);
           const label = <span class="grid min-w-0 flex-1 grid-cols-2 gap-2 font-mono text-xs wrap-anywhere">
             <span>{field.path}</span><span class="text-muted-foreground">{JSON.stringify(field.value)}</span>
           </span>;
           return multiple ? <label key={field.path} class="flex min-h-11 cursor-pointer items-center gap-2 py-2">
-            <input type="checkbox" disabled={added} checked={added || checked}
+            <input type="checkbox" data-slot="checkbox" disabled={added} checked={added || checked}
               onChange={() => { selected.value = checked ? selected.value.filter(path => path !== field.path) : [...selected.value, field.path]; }} />
             {label}
           </label> : <div key={field.path} class="flex min-h-11 items-center gap-2 py-1">
@@ -210,7 +224,7 @@ function Response({ transport, fields, preview, outputs, error, onAdd }: {
               <DialogDescription>Checked fields include existing outputs.</DialogDescription>
               {list(true)}
               <DialogClose disabled={!selected.value.length} onClick={() => {
-                onAdd(fields.filter(field => selected.value.includes(field.path)));
+                onAdd(fields.filter(field => chosen.has(field.path)));
               }}>Add selected ({selected.value.length})</DialogClose>
             </DialogContent>
           </Dialog>

@@ -22,6 +22,10 @@ test("changing a source keeps the name, decimal conversion and cast", () => {
   const changed = changeSource(original, "$.bid");
   expect(changed).toEqual({ ...original, expr: "uint128(decimal($.bid) * 10**8)" });
   expect(changeType(changed, "int256").expr).toBe("int256(decimal($.bid) * 10**8)");
+  expect(changeType(changed, "string")).toEqual({ ...changed, solType: "string" });
+  expect(changeType({ name: "count", solType: "string", expr: "$.count" }, "uint64").expr).toBe("uint64($.count)");
+  expect(changeSource({ name: "value1", solType: "uint128", expr: "   " }, "$.bid").expr).toBe("uint128($.bid)");
+  expect(changeSource({ name: "value1", solType: "string", expr: "" }, "$.symbol").expr).toBe("$.symbol");
   expect(previewOutput(changed, parseResponse('{"bid":"1.2345"}'))).toBe("123450000");
   const custom = { ...original, expr: "uint128($.a + $.b)" };
   expect(sourcePath(custom)).toBeUndefined();
