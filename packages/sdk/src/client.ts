@@ -165,16 +165,21 @@ async function readPolicy(response: Response) {
   if (!reader) throw new PolicyError("policy", "Missing response body.");
   const bytes = new Uint8Array(maxPolicyBytes);
   let size = 0;
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) return parsePolicy(bytes.subarray(0, size));
-    if (size + value.length > maxPolicyBytes) {
-      await reader.cancel();
-      throw new PolicyError("policy", "Response exceeds 65,536 bytes.");
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (size + value.length > maxPolicyBytes) {
+        await reader.cancel();
+        throw new PolicyError("policy", "Response exceeds 65,536 bytes.");
+      }
+      bytes.set(value, size);
+      size += value.length;
     }
-    bytes.set(value, size);
-    size += value.length;
+  } finally {
+    reader.releaseLock();
   }
+  return parsePolicy(bytes.subarray(0, size));
 }
 
 export function createNanoFetchClient({ baseUrl, apiKey, requestFetch = fetch }: {

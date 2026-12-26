@@ -24,6 +24,9 @@ function list(value: unknown, path: string, allowEmpty = false): unknown[] {
   if (!Array.isArray(value) || (!allowEmpty && !value.length) || Object.keys(value).length !== value.length) {
     throw new PolicyError(path, allowEmpty ? "Expected an array." : "Expected a nonempty array.");
   }
+  for (let i = 0; i < value.length; i++) {
+    if (!Object.hasOwn(value, i)) throw new PolicyError(path, "Expected a dense array.");
+  }
   return value;
 }
 
@@ -188,6 +191,7 @@ function request(value: unknown, duration: number) {
   }
   const bodyPath = transportPath + ".body";
   if (method === "POST") {
+    if (!Object.hasOwn(t, "body")) throw new PolicyError(bodyPath, "Missing field.");
     const body = literal(t.body, bodyPath);
     if (body !== canonicalJson(parseDocument(body, bodyPath))) throw new PolicyError(bodyPath, "Use canonical JSON.");
     transport.body = body;
@@ -197,11 +201,12 @@ function request(value: unknown, duration: number) {
   }
   const head = lines.join("\r\n") + "\r\n\r\n";
   if (head.length > 16_384) throw new PolicyError(transportPath, "Request headers and framing exceed 16,384 bytes.");
-  return { transport, wire: utf8.encode(head + (transport.body ?? "")) };
+  return { transport, head };
 }
 
 export function serializeRequest(transport: Policy["transport"]) {
-  return request(transport, 30_000).wire;
+  const { transport: valid, head } = request(transport, 30_000);
+  return utf8.encode(head + (valid.body ?? ""));
 }
 
 function validate(value: unknown) {

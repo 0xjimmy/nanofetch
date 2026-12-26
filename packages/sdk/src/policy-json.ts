@@ -1,5 +1,6 @@
 export const maxPolicyBytes = 65_536;
 export const utf8 = new TextEncoder();
+const utf8Decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 export class PolicyError extends Error {
   readonly path: string;
@@ -28,9 +29,11 @@ export function text(value: unknown, path: string): string {
 
 // Sort UTF-16 keys directly. JSON.stringify on a sorted object reorders integer keys.
 export function canonicalJson(value: unknown): string {
-  if (Array.isArray(value)) return "[" + value.map(canonicalJson).join(",") + "]";
+  if (Array.isArray(value)) return "[" + value.map(item => item === undefined ? "null" : canonicalJson(item)).join(",") + "]";
   if (value && typeof value === "object") {
-    const entries = Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+    const entries = Object.entries(value)
+      .filter(([, item]) => item !== undefined)
+      .sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
     return "{" + entries.map(([key, item]) => JSON.stringify(key) + ":" + canonicalJson(item)).join(",") + "}";
   }
   return JSON.stringify(value);
@@ -45,7 +48,7 @@ export function parseDocument(input: string | Uint8Array, root: string): unknown
     checkSize(utf8.encode(source).length, root);
   } else {
     try {
-      source = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(input);
+      source = utf8Decoder.decode(input);
     } catch {
       throw new PolicyError(root, "Use valid UTF-8.");
     }
@@ -91,6 +94,7 @@ export function parseDocument(input: string | Uint8Array, root: string): unknown
     }
     if (first.startsWith('"')) return text(JSON.parse(first), path);
     if (first === "true" || first === "false") return first === "true";
+    if (!/^\d/.test(first)) throw new PolicyError(path, "Expected a JSON value.", pos);
     const number = Number(first);
     if (!Number.isSafeInteger(number) || /[\d.eE]/.test(source.charAt(pos))) {
       throw new PolicyError(path, "Use a safe nonnegative integer without fractions or exponents.", pos);
