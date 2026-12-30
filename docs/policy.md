@@ -288,7 +288,7 @@ If no row qualifies, the fold returns zero and the guard rejects the observation
 - Count both expressions, the index operation and one visit for the selected element.
   Charge each `find_index` visit and test against the same [budgets](#bounded-array-operations), including tests after the first match.
 
-**Example.** The [Hyperliquid feed](../packages/policies/feeds/hyperliquid-perp-btc-mark.json) uses two arrays in the same order.
+**Example.** This Hyperliquid example uses two arrays in the same order.
 This sample places BTC second.
 
 ```json

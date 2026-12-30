@@ -1,6 +1,4 @@
-import type { DeploymentTier, NanoFetchConfig } from "./config.ts";
 import { findRepoRoot, runCapture } from "./exec.ts";
-import { loadManifest, type DeploymentManifest } from "./manifest.ts";
 
 interface PulumiResource {
   type?: string;
@@ -47,53 +45,9 @@ export function readStageOutputs(stage: string, sstEnv: NodeJS.ProcessEnv): Reco
   if (!res.ok) {
     throw new Error(`Could not read SST state outputs for stage '${stage}'.`);
   }
-  return parseSstStateOutputs(res.stdout);
-}
-
-export function manifestFromOutputs(
-  cfg: NanoFetchConfig,
-  stage: string,
-  outputs: Record<string, string>,
-): DeploymentManifest {
-  return {
-    variantId: outputs["variantId"] || cfg.variant.id,
-    stage,
-    tier: (outputs["tier"] as DeploymentTier) || cfg.tier,
-    region: outputs["region"] || cfg.aws.region,
-    deployedAt: new Date().toISOString(),
-    appUrl: outputs["appUrl"],
-    workerUrl: outputs["workerUrl"],
-    proverProxyUrl: outputs["proverProxyUrl"] ?? "",
-    fleetControlUrl: outputs["fleetControlUrl"],
-    verifierUrl: outputs["verifierUrl"],
-    instanceId: outputs["instanceId"] ?? "",
-    instancePrivateIp: outputs["instancePrivateIp"] ?? "",
-    artifactBucket: outputs["artifactBucket"] ?? "",
-    roleName: outputs["roleName"] ?? "",
-    instanceProfileName: outputs["instanceProfileName"] ?? "",
-    d1Id: outputs["d1Id"],
-    r2Bucket: outputs["r2Bucket"],
-    trust: {
-      caDate: cfg.trust.ca.date,
-      caSha256: cfg.trust.ca.sha256,
-      vkSha256: cfg.trust.proofRelease.vkSha256,
-      manifestSha256: cfg.trust.proofRelease.manifestSha256,
-    },
-  };
-}
-
-export function resolveStageManifest(
-  cfg: NanoFetchConfig,
-  stage: string,
-  sstEnv: NodeJS.ProcessEnv,
-): DeploymentManifest | undefined {
-  const local = loadManifest(cfg.variant.id, stage);
-  if (local?.proverProxyUrl) return local;
   try {
-    const outputs = readStageOutputs(stage, sstEnv);
-    if (!outputs["proverProxyUrl"] && !outputs["appUrl"]) return local;
-    return manifestFromOutputs(cfg, stage, outputs);
+    return parseSstStateOutputs(res.stdout);
   } catch {
-    return local;
+    throw new Error("Invalid SST state export.");
   }
 }

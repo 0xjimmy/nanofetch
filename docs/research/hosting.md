@@ -14,16 +14,15 @@ Check [Nitro support](https://docs.aws.amazon.com/enclaves/latest/user/nitro-enc
 [CPU allocation](https://docs.aws.amazon.com/enclaves/latest/user/cmd-nitro-run-enclave.html) for each host.
 Use this split only with one thread per core. Test `c8a.xlarge` if the smaller hosts miss the latency or throughput target.
 
-The [beta stack](../../sst.config.ts), [host packages](../../packages/tee/build/bootstrap-host.sh)
-and [image build](../../packages/tee/build/start-host.sh) target x86.
-The [schema](../../nanofetch.config.schema.json) and [CLI](../../scripts/nf/config.ts) require two enclave CPUs.
-The one-core trial needs architecture-aware validation. Arm also needs a matching AMI, binaries and enclave image.
+The [loader](../../scripts/nf/config.ts) checks the architecture and reserves one full core for the parent.
+The [stack](../../sst.config.ts) checks the reservation against the EC2 instance type and selects the AMI.
+Use matching binaries and an enclave image for the collector architecture.
 Release each image with its own measurements and verifier pins. Keep the signing secret only in enclave memory.
 
 ### IPv4 and IPv6
 
 Follow the [collector network rules](../architecture.md#collector-network). Keep public IPv4 for outbound connections.
-On 19 December 2026, the 18 [configured feeds](../../packages/policies/feeds) used four hosts.
+On 19 December 2026, the 18 configured feeds used four hosts.
 Local, Google and Cloudflare DNS checks returned IPv4 addresses and no IPv6 addresses for all four.
 
 - `api.binance.com`

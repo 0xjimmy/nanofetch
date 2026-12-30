@@ -2,531 +2,60 @@
 
 import type { WorkersScriptArgs } from "./.sst/platform/node_modules/@pulumi/cloudflare/index.js";
 
-function positiveInt(name: string, fallback: number, max = Number.MAX_SAFE_INTEGER): number {
-  const text = process.env[name]?.trim();
-  if (!text) return fallback;
-  const value = Number(text);
-  if (!/^[0-9]+$/.test(text) || !Number.isSafeInteger(value) || value < 1 || value > max) {
-    throw new Error(`${name} must be a positive integer up to ${max}`);
-  }
-  return value;
-}
+import type { NanoFetchConfig } from "./scripts/nf/config.ts";
 
 export default $config({
   app(input) {
-    const appName = process.env["NANOFETCH_VARIANT_ID"]?.trim() || "nanofetch";
-    const tier = process.env["NANOFETCH_TIER"]?.trim() || "hosted";
-    const awsRegion = process.env["AWS_REGION"]?.trim();
+    const region = process.env.AWS_REGION?.trim();
     return {
-      name: appName,
+      name: process.env.NANOFETCH_VARIANT_ID?.trim() || "nanofetch",
       home: "aws",
       providers: {
-        aws: { version: "7.20.0", ...(awsRegion ? { region: awsRegion as aws.Region } : {}) },
-        ...(tier === "prover-only" ? {} : { cloudflare: "6.15.0", command: "1.0.1" }),
+        aws: { version: "7.20.0", ...(region ? { region: region as aws.Region } : {}) },
+        cloudflare: "6.15.0", command: "1.0.1",
       },
       removal: input?.stage === "production" ? "retain" : "remove",
     };
   },
   async run() {
-    const { existsSync, readFileSync } = await import("node:fs");
-    const { isIPv4 } = await import("node:net");
-    const { join, relative, resolve } = await import("node:path");
-    const { nitroHostPolicy, selectNitroAvailabilityZone } = await import("./scripts/nf/ec2-placement.ts");
-    const parseOptionalCidr = (raw: string | undefined): string | undefined => {
-      const cidr = raw?.trim();
-      if (!cidr || cidr === "none") return undefined;
-      const [ip = "", prefix] = cidr.split("/");
-      const bits = Number(prefix);
-      if (!isIPv4(ip) || !Number.isInteger(bits) || bits < 1 || bits > 32 || cidr !== `${ip}/${bits}`) {
-        throw new Error("NANOFETCH_ALLOWED_CIDR must be a canonical IPv4 CIDR such as 203.0.113.10/32 or 'none'");
-      }
-      const address = ip.split(".").reduce((n, octet) => n * 256 + Number(octet), 0);
-      if (address % 2 ** (32 - bits) !== 0) {
-        throw new Error("NANOFETCH_ALLOWED_CIDR must use the network address");
-      }
-      return cidr;
-    };
-    const rootDir = $cli.paths.root;
-    const configPath = process.env["NANOFETCH_CONFIG"]
-      ? resolve(rootDir, process.env["NANOFETCH_CONFIG"])
-      : join(rootDir, "nanofetch.config.json");
     const { gatewayConfig, loadConfig, validateDeploymentStage } = await import("./scripts/nf/config.ts");
-    const { config: cfg } = loadConfig(configPath);
-    const serviceOnly = process.env["NANOFETCH_SERVICE_ONLY"] === "1";
-    if (!cfg.deployment && $cli.command === "deploy" && !serviceOnly) {
-      const { fetchOrLocateProofRelease } = await import("./scripts/nf/proof.ts");
-      const release = await fetchOrLocateProofRelease(cfg, { localOnly: true });
-      if (!release.ok) throw new Error(release.errors.join(" "));
-    }
+    const { gatewayDomain } = await import("./scripts/nf/gateway-domain.ts");
+    const { config: cfg } = loadConfig();
     const stage = $app.stage;
-    const hostPolicy = nitroHostPolicy(stage, cfg.aws.fleet.idleSeconds, ((m) => m === "spot" || m === "on-demand" ? m : cfg.aws.fleet.market)(process.env["NANOFETCH_HOST_MARKET"]?.trim()));
     const variantId = cfg.variant.id;
-    const tier = (process.env["NANOFETCH_TIER"]?.trim() || cfg.tier) as typeof cfg.tier;
-    const tags = { Project: variantId, Stage: stage, ManagedBy: "sst" };
-    const boundary = process.env["AWS_RUNTIME_PERMISSIONS_BOUNDARY"]?.trim();
-    const roleScope = boundary ? { path: "/" + variantId + "-" + stage + "/", permissionsBoundary: boundary } : {};
-    // Shared internal & operator secrets (one set across AWS and Cloudflare!)
-    const proverToken = new sst.Secret("ProverToken");
-    const fleetControlToken = new sst.Secret("FleetControlToken");
-    const verifierToken = new sst.Secret("VerifierToken");
-
-    validateDeploymentStage(cfg, stage, tier);
-    if (cfg.deployment && (serviceOnly || process.env.NANOFETCH_DOMAIN || process.env.NANOFETCH_ALLOWED_CIDR || process.env.NANOFETCH_HOST_MARKET)) {
-      throw new Error("V1 requires an isolated full stack without domain, ingress or market overrides.");
-    }
-    const pool = cfg.deployment
-      ? await (await import("./infra/nitro.ts")).nitroPool(cfg, proverToken, fleetControlToken, verifierToken, roleScope)
-      : await betaPool();
-    const awsOutputs = pool.outputs;
-
-    async function betaPool() {
-    const hostTags = { ...tags, Role: "nitro-prover" };
-    const region = aws.getRegionOutput().name;
-
-    const parentPort = positiveInt("NANOFETCH_PARENT_PORT", cfg.aws.parentPort, 65535);
-    const enclaveCpus = positiveInt("NANOFETCH_ENCLAVE_CPUS", cfg.aws.enclaveCpus);
-    const enclaveMemoryMib = positiveInt("NANOFETCH_ENCLAVE_MEMORY_MIB", cfg.aws.enclaveMemoryMib);
-    const proofMaxAgeMs = positiveInt("NANOFETCH_PROOF_MAX_AGE_MS", cfg.aws.proofMaxAgeMs);
-    const instanceType = process.env["NANOFETCH_INSTANCE_TYPE"]?.trim() || cfg.aws.instanceType;
-    const allowedCidr = parseOptionalCidr(process.env["NANOFETCH_ALLOWED_CIDR"]);
-    const fleetEnabled = process.env["NANOFETCH_FLEET_ENABLED"] !== undefined
-      ? process.env["NANOFETCH_FLEET_ENABLED"] === "1"
-      : cfg.aws.fleet.enabled;
-    const verifierMode = (process.env["NANOFETCH_VERIFIER_MODE"]?.trim() || cfg.aws.verifier.mode) as "aws-lambda" | "external";
-
-    const { names: availableZones } = await aws.getAvailabilityZones({
-      state: "available",
-      filters: [{ name: "zone-type", values: ["availability-zone"] }],
-    });
-    const offeredZones = availableZones.length === 0 ? [] : (await aws.ec2.getInstanceTypeOfferings({
-      locationType: "availability-zone",
-      filters: [
-        { name: "instance-type", values: [instanceType] },
-        { name: "location", values: availableZones },
-      ],
-    })).locations;
-    const defaultZone = selectNitroAvailabilityZone(instanceType, offeredZones);
-
-    const caHashes = Array.from(new Set([
-      cfg.trust.ca.sha256,
-      ...(cfg.trust.ca.additionalTrustedHashes ?? []),
-      ...(process.env["TRUSTED_CA_HASHES"]?.split(",").map((s) => s.trim()).filter(Boolean) ?? []),
-    ])).join(",");
-    const vkPin = cfg.trust.proofRelease.vkSha256;
-    const manifestPin = cfg.trust.proofRelease.manifestSha256;
-
-    // ---- 1. AWS Artifact Bucket & IAM for Nitro EC2 ----
-    const bucket = new aws.s3.Bucket("ArtifactBucket", {
-      bucketPrefix: (variantId + "-" + stage + "-").slice(0, 37),
-      forceDestroy: stage !== "production",
-      tags: { ...tags, Role: "artifacts" },
-    });
-    new aws.s3.BucketPublicAccessBlock("ArtifactBucketPublicAccessBlock", {
-      bucket: bucket.id,
-      blockPublicAcls: true,
-      blockPublicPolicy: true,
-      ignorePublicAcls: true,
-      restrictPublicBuckets: true,
-    });
-    new aws.s3.BucketServerSideEncryptionConfiguration("ArtifactBucketSse", {
-      bucket: bucket.id,
-      rules: [{ applyServerSideEncryptionByDefault: { sseAlgorithm: "AES256" } }],
-    });
-
-    const role = new aws.iam.Role("NitroHostRole", {
-      ...roleScope,
-      assumeRolePolicy: JSON.stringify({
-        Version: "2012-10-17",
-        Statement: [{ Effect: "Allow", Principal: { Service: "ec2.amazonaws.com" }, Action: "sts:AssumeRole" }],
-      }),
-      tags: hostTags,
-    });
-    const artifactRead = new aws.iam.RolePolicy("NitroHostArtifactReadPolicy", {
-      role: role.id,
-      policy: $jsonStringify({
-        Version: "2012-10-17",
-        Statement: [
-          { Effect: "Allow", Action: ["s3:GetObject"], Resource: [$interpolate`${bucket.arn}/*`] },
-          { Effect: "Allow", Action: ["s3:ListBucket"], Resource: [bucket.arn] },
-        ],
-      }),
-    });
-    const ssm = new aws.iam.RolePolicy("NitroHostSsmSessionPolicy", {
-      role: role.id,
-      policy: JSON.stringify({
-        Version: "2012-10-17",
-        Statement: [{
-          Effect: "Allow",
-          Action: [
-            "ssm:DescribeAssociation", "ssm:DescribeDocument", "ssm:GetDocument",
-            "ssm:ListAssociations", "ssm:ListInstanceAssociations",
-            "ssm:UpdateAssociationStatus", "ssm:UpdateInstanceAssociationStatus",
-            "ssm:UpdateInstanceInformation",
-            "ssmmessages:CreateControlChannel", "ssmmessages:CreateDataChannel",
-            "ssmmessages:OpenControlChannel", "ssmmessages:OpenDataChannel",
-            "ec2messages:AcknowledgeMessage", "ec2messages:DeleteMessage",
-            "ec2messages:FailMessage", "ec2messages:GetEndpoint",
-            "ec2messages:GetMessages", "ec2messages:SendReply",
-          ],
-          Resource: "*",
-        }],
-      }),
-    });
-    const profile = new aws.iam.InstanceProfile("NitroHostInstanceProfile", {
-      role: role.name,
-      ...(roleScope.path ? { path: roleScope.path } : {}),
-      tags: hostTags,
-    });
-
-    // ---- 2. AWS VPC & Zero-Public-Ingress Security Groups ----
-    const vpc = new aws.ec2.Vpc("NitroVpc", {
-      cidrBlock: "10.42.0.0/16",
-      enableDnsHostnames: true,
-      enableDnsSupport: true,
-      tags: { ...tags, Name: `${variantId}-${stage}-vpc` },
-    });
-    const igw = new aws.ec2.InternetGateway("NitroIgw", {
-      vpcId: vpc.id,
-      tags: { ...tags, Name: `${variantId}-${stage}-igw` },
-    });
-    const subnetCidr = "10.42.1.0/24";
-    const existingSubnets = aws.ec2.getSubnetsOutput({
-      filters: [
-        { name: "vpc-id", values: [vpc.id] },
-        { name: "cidr-block", values: [subnetCidr] },
-      ],
-    });
-    const availabilityZone = existingSubnets.ids.apply(async ([id]) => {
-      if (!id) return defaultZone;
-      const existing = await aws.ec2.getSubnet({ id });
-      return selectNitroAvailabilityZone(instanceType, offeredZones, existing.availabilityZone);
-    });
-    // Release the CIDR when this subnet is replaced, even in production.
-    const subnet = new aws.ec2.Subnet("NitroPublicSubnet", {
-      vpcId: vpc.id,
-      cidrBlock: subnetCidr,
-      availabilityZone,
-      mapPublicIpOnLaunch: true,
-      tags: { ...tags, Name: `${variantId}-${stage}-public-a` },
-    }, { deleteBeforeReplace: true, retainOnDelete: false });
-    const routes = new aws.ec2.RouteTable("NitroPublicRouteTable", {
-      vpcId: vpc.id,
-      routes: [{ cidrBlock: "0.0.0.0/0", gatewayId: igw.id }],
-      tags: { ...tags, Name: `${variantId}-${stage}-public-rt` },
-    });
-    const route = new aws.ec2.RouteTableAssociation("NitroPublicRouteAssoc", {
-      subnetId: subnet.id,
-      routeTableId: routes.id,
-    });
-
-    // Security group for the VPC-attached NitroProverProxy Lambda (egress only to VPC CIDR)
-    const proxySg = new aws.ec2.SecurityGroup("NitroProxySg", {
-      vpcId: vpc.id,
-      description: `${variantId} VPC streaming proxy Lambda (${stage})`,
-      egress: [{
-        description: "Private VPC HTTP to Nitro parent",
-        protocol: "tcp",
-        fromPort: parentPort,
-        toPort: parentPort,
-        cidrBlocks: ["10.42.0.0/16"],
-      }],
-      tags: { ...tags, Name: `${variantId}-${stage}-proxy-sg` },
-    });
-
-    const hostIngress: aws.types.input.ec2.SecurityGroupIngress[] = [
-      {
-        description: "Nitro parent API from VPC streaming proxy Lambda only",
-        protocol: "tcp",
-        fromPort: parentPort,
-        toPort: parentPort,
-        securityGroups: [proxySg.id],
-      },
-      ...(allowedCidr ? [{
-        description: "Optional direct caller access for local debugging",
-        protocol: "tcp",
-        fromPort: parentPort,
-        toPort: parentPort,
-        cidrBlocks: [allowedCidr],
-      }] : []),
-    ];
-
-    const firewall = new aws.ec2.SecurityGroup("NitroHostSg", {
-      vpcId: vpc.id,
-      description: `${variantId} Nitro parent (${stage})`,
-      ingress: hostIngress,
-      egress: [{
-        description: "Outbound IPv4 traffic (HTTPS upstream feeds, DNS, AWS SSM/S3, AL2023 repos)",
-        protocol: "-1",
-        fromPort: 0,
-        toPort: 0,
-        cidrBlocks: ["0.0.0.0/0"],
-      }],
-      tags: { ...tags, Name: `${variantId}-${stage}-nitro-sg` },
-    });
-
-    // ---- 3. AWS Nitro EC2 Host ----
-    const ami = aws.ssm.getParameterOutput({
-      name: "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64",
-    });
-    const bootstrap = readFileSync(join(rootDir, "packages/tee/build/bootstrap-host.sh"), "utf8");
-    const launch = hostPolicy.market === "spot" ? new aws.ec2.LaunchTemplate("NitroSpotLaunch", {
-      instanceMarketOptions: { marketType: "spot", spotOptions: { spotInstanceType: "persistent", instanceInterruptionBehavior: "stop" } },
-      tagSpecifications: [{ resourceType: "spot-instances-request", tags: hostTags }],
-      tags: hostTags,
-    }) : undefined;
-    const host = new aws.ec2.Instance("NitroHost", {
-      ami: ami.value,
-      instanceType,
-      subnetId: subnet.id,
-      vpcSecurityGroupIds: [firewall.id],
-      iamInstanceProfile: profile.name,
-      associatePublicIpAddress: true,
-      ...(launch ? { launchTemplate: { id: launch.id, version: launch.latestVersion.apply(String) } } : {}),
-      enclaveOptions: { enabled: true },
-      metadataOptions: { httpEndpoint: "enabled", httpTokens: "required" },
-      volumeTags: tags,
-      rootBlockDevice: { volumeType: "gp3", volumeSize: 30, encrypted: true, deleteOnTermination: true },
-      userData: $interpolate`#!/usr/bin/env bash
-NANOFETCH_ARTIFACT_BUCKET=${bucket.bucket}
-NANOFETCH_PARENT_PORT=${parentPort}
-NANOFETCH_ENCLAVE_CPUS=${enclaveCpus}
-NANOFETCH_ENCLAVE_MEMORY_MIB=${enclaveMemoryMib}
-${bootstrap}`,
-      userDataReplaceOnChange: true,
-      tags: { ...hostTags, Name: `${variantId}-${stage}-nitro` },
-    }, {
-      dependsOn: [route, artifactRead, ssm],
-      replaceOnChanges: ["launchTemplate"],
-    });
-
-    // ---- 4. AWS VPC Streaming Prover Proxy Lambda (replaces CF Tunnel & EIP) ----
-    const proverProxy = new sst.aws.Function("NitroProverProxy", {
-      transform: { role: roleScope },
-      handler: "packages/tee/proxy/handler.handler",
-      streaming: true,
-      runtime: "nodejs24.x",
-      memory: "256 MB",
-      timeout: "10 minutes",
-      vpc: {
-        securityGroups: [proxySg.id],
-        privateSubnets: [subnet.id],
-      },
-      environment: {
-        NANOFETCH_PROVER_PRIVATE_IP: host.privateIp,
-        NANOFETCH_PARENT_PORT: String(parentPort),
-        NANOFETCH_PROVER_TOKEN: proverToken.value,
-      },
-    });
-
-    // A regional REST API invokes the VPC function through Lambda's streaming API.
-    const proxyApiBody = $jsonStringify({
-      openapi: "3.0.1",
-      info: { title: `${variantId}-${stage}-prover`, version: "1" },
-      paths: Object.fromEntries([["/health", "get"], ["/observe", "post"]].map(([path, method]) => [
-        path!, {
-          [method!]: {
-            responses: { "200": { description: "Prover response" } },
-            "x-amazon-apigateway-integration": {
-              type: "aws_proxy", httpMethod: "POST",
-              uri: proverProxy.nodes.function.responseStreamingInvokeArn,
-              responseTransferMode: "STREAM", timeoutInMillis: 600000,
-            },
-          },
-        },
-      ])),
-    });
-    const proxyApi = new aws.apigateway.RestApi("NitroProxyApi", {
-      body: proxyApiBody, endpointConfiguration: { types: "REGIONAL" }, tags,
-    });
-    const proxyPermission = new aws.lambda.Permission("NitroProxyApiInvoke", {
-      action: "lambda:InvokeFunction", function: proverProxy.name,
-      principal: "apigateway.amazonaws.com", sourceArn: $interpolate`${proxyApi.executionArn}/*/*/*`,
-    });
-    const proxyDeployment = new aws.apigateway.Deployment("NitroProxyDeployment", {
-      restApi: proxyApi.id, triggers: { specification: proxyApiBody },
-    }, { dependsOn: [proxyPermission] });
-    const proxyStage = new aws.apigateway.Stage("NitroProxyStage", {
-      restApi: proxyApi.id, deployment: proxyDeployment.id, stageName: "api", tags,
-    });
-
-    // ---- 5. AWS On-Demand Fleet Controller Lambda ----
-    const fleetControl = fleetEnabled ? new sst.aws.Function("NitroFleetControl", {
-      transform: { role: roleScope },
-      handler: "packages/tee/fleet/control.handler",
-      runtime: "nodejs24.x",
-      timeout: "15 seconds",
-      url: { authorization: "none", cors: false },
-      environment: {
-        NANOFETCH_INSTANCE_ID: host.id,
-        NANOFETCH_FLEET_CONTROL_TOKEN: fleetControlToken.value,
-      },
-      permissions: [
-        { actions: ["ec2:DescribeInstances"], resources: ["*"], conditions: [{ test: "StringEquals", variable: "aws:RequestedRegion", values: [region] }] },
-        { actions: ["ec2:StartInstances", "ec2:StopInstances"], resources: [host.arn] },
-      ],
-    }) : undefined;
-
-    // ---- 6. AWS Stateless Native proof Verifier Lambda (Independent of EC2) ----
-    let verifierLambda: sst.aws.Function | undefined;
-    if (verifierMode === "aws-lambda") {
-      const proofReleaseDir = resolve(
-        rootDir,
-        process.env["NANOFETCH_PROOF_RELEASE"]?.trim() || cfg.trust.proofRelease.localDir || "packages/circuits/target/release",
-      );
-      const requiredVerifierFiles = ["nitro-proof", "observation.vk", "manifest.json"];
-      const missingFiles = requiredVerifierFiles.filter((file) => !existsSync(join(proofReleaseDir, file)));
-      if (missingFiles.length > 0 && !$dev && $cli.command !== "remove" && !serviceOnly) {
-        throw new Error(
-          `Missing proof release artifacts in ${proofReleaseDir}: ${missingFiles.join(", ")}. Run 'pnpm nf proof fetch' first.`,
-        );
-      }
-      const copyFiles = missingFiles.length === 0
-        ? [
-            ...requiredVerifierFiles.map((file) => ({
-              from: relative(rootDir, join(proofReleaseDir, file)),
-              to: `proof/${file}`,
-            })),
-            {
-              from: relative(rootDir, resolve(rootDir, cfg.trust.measurementsPath)),
-              to: "measurements.json",
-            },
-          ]
-        : [];
-      verifierLambda = new sst.aws.Function("NitroProofVerifier", {
-        transform: { role: roleScope },
-        handler: "packages/tee/verifier-lambda/handler.handler",
-        runtime: "nodejs24.x",
-        architecture: "x86_64",
-        memory: "1769 MB",
-        timeout: "30 seconds",
-        url: { authorization: "none", cors: false },
-        copyFiles,
-        environment: {
-          NANOFETCH_VERIFIER_TOKEN: verifierToken.value,
-          NANOFETCH_VK_SHA256: vkPin,
-          NANOFETCH_MANIFEST_SHA256: manifestPin,
-          NANOFETCH_CA_WINDOWS:JSON.stringify(cfg.trust.ca.windows),
-          TRUSTED_CA_HASHES: caHashes,
-          NANOFETCH_PROOF_MAX_AGE_MS: String(proofMaxAgeMs),
-        },
-      });
-    }
-
-    const verifierUrl = verifierLambda
-      ? verifierLambda.url
-      : (process.env["NANOFETCH_VERIFIER_URL"]?.trim() || cfg.aws.verifier.externalUrl || "");
-
-    const awsOutputs = {
-      stage,
-      tier,
-      region,
-      variantId,
-      instanceId: host.id,
-      instancePrivateIp: host.privateIp,
-      proverProxyUrl: proxyStage.invokeUrl,
-      ...(fleetControl ? { fleetControlUrl: fleetControl.url } : {}),
-      verifierUrl,
-      artifactBucket: bucket.bucket,
-      roleName: role.name,
-      instanceProfileName: profile.name,
-    };
-
-    return { outputs: { ...awsOutputs, collectorUrl: proxyStage.invokeUrl }, bindings: {
-      NANOFETCH_FLEET_CONTROL_URL: fleetControl ? fleetControl.url : "",
-      NANOFETCH_FLEET_IDLE_SECONDS: String(process.env["NANOFETCH_FLEET_IDLE_SECONDS"]?.trim() === "0"
-        ? 0 : positiveInt("NANOFETCH_FLEET_IDLE_SECONDS", hostPolicy.idleSeconds)),
-      NANOFETCH_VERIFIER_URL: verifierUrl,
-      NANOFETCH_VK_SHA256: vkPin,
-      NANOFETCH_MANIFEST_SHA256: manifestPin,
-      NANOFETCH_CA_WINDOWS: JSON.stringify(cfg.trust.ca.windows),
-      TRUSTED_CA_HASHES: caHashes,
-    } };
-    }
-
-    if (tier === "prover-only") {
-      return awsOutputs;
-    }
-
-    // ---- 7. Cloudflare gateway and web app ----
+    validateDeploymentStage(cfg, stage);
+    const pool = cfg.deployment ? await nitroPool(cfg) : undefined;
+    const collectorUrl = pool?.outputs.collectorUrl ?? $util.output(cfg.gateway.collectorUrl || "");
     const db = new sst.cloudflare.D1("ServiceDb");
     const evidenceBucket = new sst.cloudflare.Bucket("EvidenceBucket");
     const previewCache = new sst.cloudflare.Kv("PreviewCache");
-
-    const mppSecretKey = new sst.Secret("MppSecretKey");
-    const authSecret = new sst.Secret("AuthSecret");
-    const authResendKey = new sst.Secret("AuthResendKey", "unset");
-    const adminApiToken = new sst.Secret("AdminApiToken", "unset");
-
-    const { gatewayDomain } = await import("./scripts/nf/gateway-domain.ts");
     const { binding, origin, sender } = gatewayDomain(stage, cfg, process.env);
-    const adminEmails = process.env["ADMIN_EMAILS"]?.trim() || cfg.gateway.admin.emails.join(",");
-
-    const cloudflareEmail = cfg.gateway.admin.emailDelivery === "cloudflare";
-    let emailSetup: command.local.Command | undefined;
-    if (cloudflareEmail && sender) {
-      if (!/^[^\s<>@]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(sender)) {
-        throw new Error("Cloudflare Email Sending requires a plain sender address in AUTH_EMAIL_FROM or gateway.admin.emailFrom.");
-      }
+    const adminEmails = process.env.ADMIN_EMAILS?.trim() || cfg.gateway.admin.emails.join(",");
+    const sendEmail = cfg.gateway.admin.emailDelivery === "cloudflare" && sender;
+    if (sendEmail && !/^[^\s<>@]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(sender)) {
+      throw new Error("Cloudflare Email Sending requires a plain sender address.");
     }
-    // An isolated stage can use an existing sender, but must never alter shared DNS.
-    if (!cfg.deployment && cloudflareEmail && sender) {
-      // A service-only deploy targets GatewayApp and can skip AdminEmailDomain.
-      if ($cli.command === "deploy" && sender.toLowerCase().endsWith("@nanofetch.dev")) {
-        const { execFileSync } = await import("node:child_process");
-        execFileSync("bash", ["scripts/nf/ensure-email-domain.sh"], {
-          cwd: rootDir, env: { ...process.env, SENDER_DOMAIN: "nanofetch.dev" },
-        });
-      }
-      emailSetup = new command.local.Command("AdminEmailDomain", {
-        create: 'bash scripts/nf/ensure-email-domain.sh',
-        dir: rootDir,
-        environment: { SENDER_DOMAIN: sender.split("@")[1]! },
-        triggers: [sender.split("@")[1]],
-      });
-    }
-
-    const webDistDir = join(rootDir, "packages/service/dist/public");
-    const hasWebDist = existsSync(join(webDistDir, "index.html"));
-
-    const corsEnv = process.env["CORS_ORIGINS"]?.trim();
-    const gateway = awsOutputs.collectorUrl.apply(url => gatewayConfig(cfg, {
-      collectorUrl: cfg.gateway.collectorUrl || url,
-      recipient: process.env["MPP_RECIPIENT"]?.trim() || cfg.gateway.payments.recipient || "",
-      realm: process.env["MPP_REALM"]?.trim() || cfg.gateway.payments.realm || variantId,
-      facilitatorUrl: process.env["X402_FACILITATOR_URL"]?.trim() || cfg.gateway.payments.facilitatorUrl,
-      rpcUrl: process.env["PAYMENT_RPC_URL"]?.trim() || cfg.gateway.payments.rpcUrl || "",
+    const domain = sender.split("@")[1];
+    const emailSetup = sendEmail && !pool ? new command.local.Command("AdminEmailDomain", {
+      create: "bash scripts/nf/ensure-email-domain.sh", dir: $cli.paths.root,
+      environment: { SENDER_DOMAIN: domain! }, triggers: [domain],
+    }) : undefined;
+    const corsEnv = process.env.CORS_ORIGINS?.trim();
+    const gateway = collectorUrl.apply(url => gatewayConfig(cfg, {
+      collectorUrl: url,
+      recipient: process.env.MPP_RECIPIENT?.trim() || cfg.gateway.payments.recipient || "",
+      realm: process.env.MPP_REALM?.trim() || cfg.gateway.payments.realm || variantId,
+      facilitatorUrl: process.env.X402_FACILITATOR_URL?.trim() || cfg.gateway.payments.facilitatorUrl,
+      rpcUrl: process.env.PAYMENT_RPC_URL?.trim() || cfg.gateway.payments.rpcUrl || "",
       corsOrigins: corsEnv ? corsEnv.split(",").map(value => value.trim()).filter(Boolean) : cfg.gateway.corsOrigins,
     }));
-
     const appWorker = new sst.cloudflare.Worker("GatewayApp", {
-      handler: "packages/service/src/cloudflare/worker.ts",
-      url: true,
+      handler: "packages/service/src/cloudflare/worker.ts", url: true,
       ...(binding ? { domain: binding } : {}),
-      compatibility: {
-        date: cfg.cloudflare.compatibilityDate,
-        flags: ["nodejs_compat", "fetch_redirect_error"],
-      },
-      build: {
-        esbuild: {
-          mainFields: ["browser", "module", "main"],
-          external: ["@modelcontextprotocol/sdk/types.js"],
-        },
-      },
-      ...(hasWebDist
-        ? {
-            assets: {
-              directory: "packages/service/dist/public",
-              notFoundHandling: "none",
-              runWorkerFirst: ["/api/*"],
-            },
-          }
-        : {}),
-      link: [
-        ...(cfg.deployment ? [] : [verifierToken, fleetControlToken]),
-        authSecret,
-        authResendKey,
-        adminApiToken,
-      ],
+      compatibility: { date: cfg.cloudflare.compatibilityDate, flags: ["nodejs_compat", "fetch_redirect_error"] },
+      build: { esbuild: { mainFields: ["browser", "module", "main"], external: ["@modelcontextprotocol/sdk/types.js"] } },
+      assets: { directory: "packages/service/dist/public", notFoundHandling: "none", runWorkerFirst: ["/api/*"] },
+      link: [new sst.Secret("AuthSecret"), new sst.Secret("AuthResendKey", "unset")],
       migrations: [{ tag: "pool-coordinator", newSqliteClasses: ["PoolCoordinator"] }],
       transform: {
         worker: (args: WorkersScriptArgs) => {
@@ -542,7 +71,7 @@ ${bootstrap}`,
             { name: "SERVICE_DB", type: "d1", databaseId: db.databaseId },
             { name: "EVIDENCE_BUCKET", type: "r2_bucket", bucketName: evidenceBucket.name },
             { name: "PREVIEW_CACHE", type: "kv_namespace", namespaceId: previewCache.namespaceId },
-            ...(cloudflareEmail && sender ? [{
+            ...(sendEmail ? [{
               name: "ADMIN_EMAIL", type: "send_email", allowedSenderAddresses: [sender],
               ...(adminEmails.trim() ? { allowedDestinationAddresses: adminEmails.split(",").map(s => s.trim().toLowerCase()).filter(Boolean) } : {}),
             }] : []),
@@ -552,29 +81,226 @@ ${bootstrap}`,
         },
       },
       environment: {
-        NANOFETCH_COLLECTOR_TOKEN: proverToken.value,
-        MPP_SECRET_KEY: mppSecretKey.value,
-        ...pool.bindings,
-        ADMIN_EMAILS: adminEmails,
-        AUTH_EMAIL_FROM: sender,
-        AUTH_URL: origin,
-        CONSUMER_CONTRACT_ADDRESS: process.env["CONSUMER_CONTRACT_ADDRESS"] ?? cfg.gateway.contracts?.consumerAddress ?? "",
-        CONSUMER_CHAIN_ID: process.env["CONSUMER_CHAIN_ID"] ?? String(cfg.gateway.contracts?.chainId ?? 84532),
+        MPP_SECRET_KEY: new sst.Secret("MppSecretKey").value,
+        ...pool?.bindings,
+        ADMIN_EMAILS: adminEmails, AUTH_EMAIL_FROM: sender, AUTH_URL: origin,
       },
     }, { dependsOn: emailSetup ? [emailSetup] : [] });
-
     new cloudflare.WorkersCronTrigger("GatewayCronTrigger", {
-      accountId: appWorker.nodes.worker.accountId,
-      scriptName: appWorker.nodes.worker.scriptName,
+      accountId: appWorker.nodes.worker.accountId, scriptName: appWorker.nodes.worker.scriptName,
       schedules: [{ cron: "* * * * *" }],
     });
-
-    return {
-      ...awsOutputs,
-      appUrl: origin || appWorker.url,
-      workerUrl: origin || appWorker.url,
-      d1Id: db.databaseId,
-      r2Bucket: evidenceBucket.name,
-    };
+    return { stage, variantId, ...pool?.outputs, workerUrl: origin || appWorker.url,
+      d1Id: db.databaseId, r2Bucket: evidenceBucket.name };
   },
 });
+
+async function nitroPool(cfg: NanoFetchConfig) {
+  const { createHmac } = await import("node:crypto");
+  const { readFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { verifyRelease } = await import("./scripts/nf/release.ts");
+  const release = await verifyRelease(cfg);
+  const { deployment, manifestDigest, files } = release;
+  const { collector, prover } = deployment;
+  const collectorToken = new sst.Secret("ProverToken");
+  const fleetToken = new sst.Secret("FleetControlToken");
+  const master = new sst.Secret("VerifierToken");
+  const stage = $app.stage;
+  const project = cfg.variant.id;
+  const boundary = process.env.AWS_RUNTIME_PERMISSIONS_BOUNDARY?.trim();
+  const roleScope = boundary ? { path: "/" + project + "-" + stage + "/", permissionsBoundary: boundary } : {};
+  const tags = { Project: project, Stage: stage, ManagedBy: "sst" };
+  const machine = await aws.ec2.getInstanceType({ instanceType: cfg.aws.instanceType });
+  if (machine.nitroEnclavesSupport !== "supported" || !machine.supportedArchitectures.includes(collector.architecture) ||
+      cfg.aws.enclaveCpus % machine.defaultThreadsPerCore || cfg.aws.enclaveCpus >= machine.defaultVcpus ||
+      cfg.aws.enclaveMemoryMib > machine.memorySize - 1024) {
+    throw new Error("EC2 does not support the configured enclave reservation.");
+  }
+  const secrets = $util.all([master.value, collectorToken.value, fleetToken.value]).apply(values => {
+    if (values.some(value => !/^[0-9a-f]{64}$/.test(value)) || new Set(values).size !== 3) {
+      throw new Error("Use three distinct 32-byte stage secrets.");
+    }
+    return values;
+  });
+  const derive = (label: string) => secrets.apply(([secret]) =>
+    createHmac("sha256", secret).update(`${project}/${stage}/${label}`).digest("hex"));
+  const ticket = derive("ticket");
+  const proverToken = derive("prover");
+  const bucket = new aws.s3.Bucket("ReleaseBucket", { forceDestroy: true, tags });
+  new aws.s3.BucketPublicAccessBlock("ReleasePrivate", {
+    bucket: bucket.id, blockPublicAcls: true, ignorePublicAcls: true, blockPublicPolicy: true, restrictPublicBuckets: true,
+  });
+  const vpc = new aws.ec2.Vpc("CollectorVpc", { cidrBlock: "10.42.0.0/16", enableDnsHostnames: true, tags });
+  const gateway = new aws.ec2.InternetGateway("Egress", { vpcId: vpc.id, tags });
+  const zones = await Promise.all([cfg.aws.instanceType, prover.instanceType].map(async type =>
+    (await aws.ec2.getInstanceTypeOfferings({
+      locationType: "availability-zone", filters: [{ name: "instance-type", values: [type] }],
+    })).locations));
+  const zone = zones[0]!.sort().find(z => zones[1]!.includes(z));
+  if (!zone) throw new Error("No common collector and prover availability zone.");
+  const subnet = new aws.ec2.Subnet("Hosts", {
+    vpcId: vpc.id, cidrBlock: "10.42.1.0/24", availabilityZone: zone, tags,
+  });
+  const routes = new aws.ec2.RouteTable("Outbound", {
+    vpcId: vpc.id, routes: [{ cidrBlock: "0.0.0.0/0", gatewayId: gateway.id }], tags,
+  });
+  const route = new aws.ec2.RouteTableAssociation("HostRoute", { subnetId: subnet.id, routeTableId: routes.id });
+  // Reserve the host subnet for the two fixed addresses. Lambda ENIs need no internet route.
+  const proxySubnet = new aws.ec2.Subnet("ProxySubnet", {
+    vpcId: vpc.id, cidrBlock: "10.42.2.0/24", availabilityZone: zone, tags,
+  });
+  const proxyGroup = new aws.ec2.SecurityGroup("ProxyOnly", {
+    vpcId: vpc.id, tags, egress: [
+      { protocol: "tcp", fromPort: 8080, toPort: 8081, cidrBlocks: ["10.42.1.0/24"] },
+    ],
+  });
+  function host(name: "Collector" | "Prover", port: number, token: $util.Output<string>, names: string[]) {
+    const sg = new aws.ec2.SecurityGroup(name + "Firewall", {
+      vpcId: vpc.id, tags,
+      ingress: [{ protocol: "tcp", fromPort: port, toPort: port, securityGroups: [proxyGroup.id] }],
+      egress: [{ protocol: "tcp", fromPort: 443, toPort: 443, cidrBlocks: ["0.0.0.0/0"] }],
+    });
+    const parameter = new aws.ssm.Parameter(name + "Credential", {
+      type: "SecureString", value: token, tags,
+    });
+    const role = new aws.iam.Role(name + "Role", {
+      ...roleScope, tags, assumeRolePolicy: JSON.stringify({ Version: "2012-10-17", Statement: [
+        { Effect: "Allow", Action: "sts:AssumeRole", Principal: { Service: "ec2.amazonaws.com" } },
+      ] }),
+    });
+    const prefix = name + "/" + manifestDigest;
+    const access = new aws.iam.RolePolicy(name + "Access", {
+      role: role.id, policy: $jsonStringify({ Version: "2012-10-17", Statement: [
+        { Effect: "Allow", Action: "s3:GetObject", Resource: $interpolate`${bucket.arn}/${prefix}/*` },
+        { Effect: "Allow", Action: "ssm:GetParameter", Resource: parameter.arn },
+      ] }),
+    });
+    const profile = new aws.iam.InstanceProfile(name + "Profile", { role: role.name, tags });
+    const checks: string[] = [];
+    const objects = names.map((file, index) => {
+      const data = files.get(file);
+      checks.push((data?.sha256 ?? manifestDigest.slice(2)) + "  " + file);
+      return new aws.s3.BucketObjectv2(name + "File" + index, {
+        bucket: bucket.id, key: prefix + "/" + file,
+        ...(data ? { source: $asset(data.path), sourceHash: data.sha256 } : { content: release.canonical.toString() }),
+      });
+    });
+    const script = readFileSync(join($cli.paths.root, "packages/tee/deploy/host.sh"), "utf8");
+    const userData = $interpolate`#!/bin/bash
+set -euo pipefail
+export AWS_DEFAULT_REGION=${aws.getRegionOutput().name}
+role=${name}
+${name === "Prover" ? "runner=" + prover.runner : ""}
+source_uri=s3://${bucket.bucket}/${prefix}
+parameter=${parameter.name}
+# Credential version ${parameter.version}
+cpus=${cfg.aws.enclaveCpus}
+memory=${cfg.aws.enclaveMemoryMib}
+manifest=${manifestDigest}
+checks='${checks.join("\n")}'
+${script}`;
+    return { sg, role, profile, userData, dependsOn: [route, access, ...objects] };
+  }
+
+  const parent = host("Collector", 8080, collectorToken.value, ["collector.eif", "nanofetch-parent"]);
+  const runner = host("Prover", 8081, proverToken, ["manifest.json", "nitro-prover", "registration.r1cs",
+    files.has("registration.pk.raw") ? "registration.pk.raw" : "registration.pk", "registration.vk", "compact.key"]);
+  const ami = (arch: string) => aws.ssm.getParameterOutput({
+    name: "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-" + arch,
+  }).value;
+  const metadataOptions = { httpEndpoint: "enabled", httpTokens: "required", httpPutResponseHopLimit: 1 };
+  const spot = cfg.aws.market === "spot" ? new aws.ec2.LaunchTemplate("CollectorSpot", {
+    instanceMarketOptions: {
+      marketType: "spot", spotOptions: { spotInstanceType: "persistent", instanceInterruptionBehavior: "stop" },
+    },
+    tagSpecifications: [{ resourceType: "spot-instances-request", tags: { ...tags, Role: "collector" } }],
+    tags,
+  }) : undefined;
+  const instance = new aws.ec2.Instance("Collector", {
+    ...(spot ? { launchTemplate: { id: spot.id, version: spot.latestVersion.apply(String) } } : {}),
+    ami: ami(collector.architecture), instanceType: cfg.aws.instanceType, subnetId: subnet.id,
+    vpcSecurityGroupIds: [parent.sg.id], iamInstanceProfile: parent.profile.name,
+    associatePublicIpAddress: true, privateIp: "10.42.1.10", enclaveOptions: { enabled: true }, metadataOptions,
+    rootBlockDevice: { volumeSize: 16, volumeType: "gp3", encrypted: true, deleteOnTermination: true },
+    userData: parent.userData, userDataReplaceOnChange: true, tags: { ...tags, Role: "collector" }, volumeTags: tags,
+  }, { dependsOn: parent.dependsOn, deleteBeforeReplace: true, replaceOnChanges: ["launchTemplate"] });
+  const template = new aws.ec2.LaunchTemplate("TemporaryProver", {
+    imageId: prover.runner === "gnark-icicle" ? aws.ssm.getParameterOutput({
+      name: "/aws/service/deeplearning/ami/x86_64/base-oss-nvidia-driver-gpu-amazon-linux-2023/latest/ami-id",
+    }).value : ami("x86_64"),
+    instanceType: prover.instanceType, metadataOptions, tags,
+    iamInstanceProfile: { name: runner.profile.name }, instanceInitiatedShutdownBehavior: "terminate",
+    networkInterfaces: [{ deviceIndex: 0, subnetId: subnet.id, securityGroups: [runner.sg.id],
+      privateIpAddress: "10.42.1.20", associatePublicIpAddress: "true", deleteOnTermination: "true" }],
+    blockDeviceMappings: [{ deviceName: "/dev/xvda", ebs: { encrypted: "true", volumeSize: 100,
+      volumeType: "gp3", deleteOnTermination: "true" } }],
+    userData: runner.userData.apply(data => Buffer.from(data).toString("base64")),
+  }, { dependsOn: runner.dependsOn });
+  const common = { TICKET_SECRET: ticket, MANIFEST_DIGEST: manifestDigest };
+  const proxy = new sst.aws.Function("CollectorProxy", {
+    handler: "packages/tee/proxy/handler.handler", runtime: "nodejs24.x", timeout: "28 seconds", memory: "256 MB",
+    transform: { role: roleScope }, vpc: { securityGroups: [proxyGroup.id], privateSubnets: [proxySubnet.id] },
+    environment: { ...common, COLLECTOR_TOKEN: collectorToken.value, COLLECTOR_IP: instance.privateIp, PROVER_TOKEN: proverToken },
+  });
+  const body = $jsonStringify({
+    openapi: "3.0.1", info: { title: project + "-" + stage, version: "1" },
+    paths: Object.fromEntries(["/health", "/observe", "/prover/health", "/prover/prove"].map(path => [path, {
+      [path.endsWith("health") ? "get" : "post"]: {
+        responses: { "200": { description: "Private host response" } },
+        "x-amazon-apigateway-integration": { type: "aws_proxy", httpMethod: "POST", uri: proxy.nodes.function.invokeArn },
+      },
+    }])),
+  });
+  const api = new aws.apigateway.RestApi("CollectorApi", { body, endpointConfiguration: { types: "REGIONAL" }, tags });
+  const invoke = new aws.lambda.Permission("InvokeProxy", {
+    action: "lambda:InvokeFunction", function: proxy.name, principal: "apigateway.amazonaws.com",
+    sourceArn: $interpolate`${api.executionArn}/*/*/*`,
+  });
+  const version = new aws.apigateway.Deployment("CollectorVersion", {
+    restApi: api.id, triggers: { specification: body },
+  }, { dependsOn: [invoke] });
+  const apiStage = new aws.apigateway.Stage("CollectorStage", {
+    restApi: api.id, deployment: version.id, stageName: "api", tags,
+  });
+  const fleet = new sst.aws.Function("ProverFleet", {
+    handler: "packages/tee/fleet/handler.handler", runtime: "nodejs24.x", timeout: "15 seconds", url: true,
+    transform: { role: roleScope },
+    environment: { ...common, FLEET_TOKEN: fleetToken.value, STAGE: stage, PROJECT: project,
+      LAUNCH_TEMPLATE_ID: template.id, LAUNCH_TEMPLATE_VERSION: template.latestVersion.apply(String), SUBNET_ID: subnet.id },
+    permissions: [
+      { actions: ["ec2:DescribeInstances"], resources: ["*"] },
+      { actions: ["iam:PassRole"], resources: [runner.role.arn] },
+      { actions: ["ec2:RunInstances"], resources: [template.arn] },
+      { actions: ["ec2:RunInstances"], resources: ["*"], conditions: [{ test: "ArnEquals", variable: "ec2:LaunchTemplate", values: [template.arn] }] },
+      { actions: ["ec2:CreateTags"], resources: ["*"], conditions: [{ test: "StringEquals", variable: "ec2:CreateAction", values: ["RunInstances"] }] },
+      { actions: ["ec2:TerminateInstances"], resources: ["*"], conditions: Object.entries({ Project: project, Stage: stage, Role: "temporary-prover" }).map(([tag, value]) => ({
+        test: "StringEquals", variable: "ec2:ResourceTag/" + tag, values: [value],
+      })) },
+    ],
+  });
+  const sweep = new aws.cloudwatch.EventRule("SweepProvers", { scheduleExpression: "rate(1 minute)", tags });
+  new aws.lambda.Permission("InvokeSweep", { action: "lambda:InvokeFunction", function: fleet.name,
+    principal: "events.amazonaws.com", sourceArn: sweep.arn });
+  new aws.cloudwatch.EventTarget("SweepTarget", { rule: sweep.name, arn: fleet.arn });
+
+  // Use ASCII chunks below the 5 KB limit per Worker environment variable.
+  const parts = Buffer.from(JSON.stringify(release.verifier)).toString("base64").match(/.{1,4096}/g)!;
+  if (parts.length > 24) throw new Error("Verifier settings exceed the Worker binding budget.");
+  return {
+    outputs: { manifestDigest, instanceId: instance.id, collectorUrl: apiStage.invokeUrl,
+      artifactBucket: bucket.bucket, roleName: parent.role.name, instanceProfileName: parent.profile.name },
+    bindings: {
+      NANOFETCH_COLLECTOR_TOKEN: collectorToken.value,
+      ...(deployment.autoRegister.length ? { NANOFETCH_REGISTRIES: JSON.stringify(deployment.autoRegister) } : {}),
+      NANOFETCH_VERIFIER_PARTS: String(parts.length),
+      ...Object.fromEntries(parts.map((part, i) => ["NANOFETCH_VERIFIER_PART_" + i, part])),
+      NANOFETCH_FLEET_TOKEN: fleetToken.value,
+      NANOFETCH_POOL_CONFIG: $jsonStringify({
+        manifestDigest, deploymentId: release.deploymentId, releaseTag: release.releaseTag, caHash: release.caHash,
+        ttlSeconds: collector.sessionTtlSeconds, renewBeforeSeconds: deployment.renewBeforeSeconds,
+        market: prover.market, onDemandFallback: prover.onDemandFallback, fleetUrl: fleet.url, sharingGroup: deployment.name,
+      }),
+    },
+  };
+}

@@ -25,13 +25,13 @@ Verify the authority, signature, artifact bytes, derived deployment ID, interval
 Apply the [release requirements](../implementation.md#verifier-manifest), including code, upgrade and execution limits.
 Scope caches by manifest digest and key hash. Keep registry confirmations specific to the chain and registry.
 
-The [experiments](../../packages/research) have no production imports or release keys.
+The [experiments](https://github.com/0xjimmy/nanofetch/tree/388937959e2f8a9721704b3cb8d99a382a7d4440/packages/research) have no production imports or release keys.
 A new provider, scheme or suite needs a separate release tag, deployment ID, feed IDs and verifier set.
 Use separate setup material, artifact paths, test vectors and storage. Never load a verifier named by a result.
 
 ## Reproduce the historical comparison
 
-Run the commands at the repository root with the [workspace tools](../../README.md#check-the-workspace).
+Run the commands in this guide at [revision `3889379`](https://github.com/0xjimmy/nanofetch/tree/388937959e2f8a9721704b3cb8d99a382a7d4440) with the [workspace tools](../../README.md#check-the-workspace).
 
 ```sh
 pnpm install --frozen-lockfile
@@ -61,7 +61,7 @@ Empty cells indicate missing data. Never add separate medians to estimate end-to
    Exclude a candidate on any incorrect result. Save rejected cases separately.
 3. Start with the [CPU and GPU hosts](hosting.md#prover-selection). Record worker count, affinity, driver, transfers, device use and CPU fallback.
    Record solve and proof timers separately. Measure cold key loading with both encodings.
-4. Save one JSON file per candidate. Use the exact [metadata fields](../../packages/research/bench-proving/matrix.ts).
+4. Save one JSON file per candidate. Use the exact [metadata fields](https://github.com/0xjimmy/nanofetch/blob/388937959e2f8a9721704b3cb8d99a382a7d4440/packages/research/bench-proving/matrix.ts).
    Include the digest of the candidate artifact index. Use `none` for absent wrappers and zero for absent key or device bytes.
    Report total proof bytes including wrappers, peak memory and measured verifier costs. Record any extra disclosure separately.
 5. Run the comparison with the candidate files.
@@ -90,7 +90,7 @@ Budget the renewal margin for launch, retry, verification, publication and confi
 
 ## Compare receipt signatures
 
-On 30 December 2026 the [signature program](../../packages/research/signatures.ts) used the same 32-byte
+On 30 December 2026 the [signature program](https://github.com/0xjimmy/nanofetch/blob/388937959e2f8a9721704b3cb8d99a382a7d4440/packages/research/signatures.ts) used the same 32-byte
 [example message](../examples/observation.json) in Node 24.18.0 and Chrome 159 on Linux x86-64.
 Each sample generates a disposable key, signs once, verifies and checks rejection of a changed message.
 The hybrid requires both checks on the same message. The trial omits the binding of both keys to a new credential.
@@ -125,8 +125,8 @@ Keep all alternatives out of V1 pending tests inside Nitro, in Wasm and on both 
 
 ## Compare Confidential Space with Nitro
 
-The [trial](../../packages/research/confidential-space.ts) checks a Google Cloud Attestation OIDC token for a TDX workload.
-The [tests](../../scripts/research.test.ts) sign tokens with a disposable RSA key. No Google workload ran.
+The [trial](https://github.com/0xjimmy/nanofetch/blob/388937959e2f8a9721704b3cb8d99a382a7d4440/packages/research/confidential-space.ts) checks a Google Cloud Attestation OIDC token for a TDX workload.
+The [tests](https://github.com/0xjimmy/nanofetch/blob/388937959e2f8a9721704b3cb8d99a382a7d4440/scripts/research.test.ts) sign tokens with a disposable RSA key. No Google workload ran.
 See Google's [token claims](https://docs.cloud.google.com/confidential-computing/confidential-space/docs/reference/token-claims)
 and [token validation procedure](https://docs.cloud.google.com/confidential-computing/confidential-space/docs/connect-external-resources).
 

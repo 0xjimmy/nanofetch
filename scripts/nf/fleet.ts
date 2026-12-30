@@ -15,7 +15,7 @@ export async function handleFleetCommand(argv: string[]) {
   });
   const [action] = positionals;
   if (values.help) {
-    console.log("pnpm nf fleet <status|start|stop> --stage v1-<name> --config <path> [--yes] [--json]\n" +
+    console.log("pnpm nf fleet <status|start|stop> --stage <name> --config <path> [--yes] [--json]\n" +
       "Start and stop require --yes. Start leaves the collector running. Stop also releases temporary provers.");
     return 0;
   }
@@ -49,13 +49,11 @@ export async function handleFleetCommand(argv: string[]) {
         throw new Error("Collector health check failed.");
       }
     } catch (error) {
-      hosts.stopCollectors();
-      hosts.terminateProvers();
+      hosts.shutdown();
       throw error;
     }
   } else if (action === "stop") {
-    hosts.stopCollectors();
-    hosts.terminateProvers();
+    hosts.shutdown();
   }
   printJson({ ok: true, stage, ...hosts.status() });
   return 0;

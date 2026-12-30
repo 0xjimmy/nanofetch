@@ -7,14 +7,6 @@ on:
         description: "SST stage name to tear down"
         required: true
         type: string
-      tier:
-        description: "Deployment tier of the stage"
-        required: true
-        default: "hosted"
-        type: choice
-        options:
-          - hosted
-          - prover-only
       confirm_production:
         description: "Only required for stage 'production': enter '<variant-id>-production' (e.g. nanofetch-production)"
         required: false
@@ -74,6 +66,5 @@ jobs:
       - name: Destroy stage & verify zero orphans
         env:
           STAGE: ${{ inputs.stage }}
-          TIER: ${{ inputs.tier }}
           CONFIRM: ${{ inputs.confirm_production }}
-        run: pnpm nf destroy --stage "$STAGE" --tier "$TIER" --confirm-production="$CONFIRM" --yes --json
+        run: pnpm nf destroy --stage "$STAGE" --confirm-production="$CONFIRM" --yes --json

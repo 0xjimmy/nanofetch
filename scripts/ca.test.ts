@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { rootCertificates } from "node:tls";
-import { fetchCaBundle } from "../scripts/ca.ts";
+import { fetchCaBundle } from "./nf/ca.ts";
 
 test("fetches and validates the exact CA bytes on each call", async (t) => {
   const root = rootCertificates[0];

@@ -1,17 +1,20 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
+import { canonicalJson } from "@nanofetch/sdk";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import schema from "../nanofetch.config.schema.json" with { type: "json" };
 import { gatewayConfig, loadConfig, requireDeployment, validateConfig, validateDeploymentStage, type NanoFetchConfig } from "./nf/config.ts";
 import { fleetCost } from "./nf/cost.ts";
 import { withLocalBinPath } from "./nf/exec.ts";
 import { collectorHealthy, stageHosts } from "./nf/ops.ts";
+import { verifyRelease } from "./nf/release.ts";
 
-const beta = loadConfig("nanofetch.config.json").config;
+const worker = loadConfig("nanofetch.config.json").config;
 const pin = (byte: string) => `0x${byte.repeat(32)}` as const;
 const deployment = {
   name: "nitro-review",
@@ -19,31 +22,64 @@ const deployment = {
   verifier: { manifest: pin("cc"), releaseAuthority: pin("dd"), directory: ".tmp/test-missing-release" },
   prover: { runner: "gnark-cpu", instanceType: "c8a.8xlarge", market: "spot" },
 } satisfies NonNullable<NanoFetchConfig["deployment"]>;
-const cfg = { ...beta, deployment, aws: { ...beta.aws, instanceType: "c6g.large", enclaveCpus: 1 } };
+const cfg = { ...worker, deployment };
 const stage = "v1-review";
 const instance = "i-0123456789abcdef0";
 const identity = { replicaId: instance, releaseTag: pin("ab"), caHash: pin("ac") };
 const endpoint = "https://abc123.execute-api.us-east-1.amazonaws.com/api";
 
-test("V1 requires complete release inputs and applies defaults without changing beta", () => {
-  const legacy = { ...beta, deployment: {
-    name: "legacy", collector: { provider: "nitro", image: pin("aa"), sessionTtlSeconds: 86400 },
-    verifier: { manifest: pin("cc") },
-  } } satisfies NanoFetchConfig;
-  assert.equal(validateConfig(legacy).valid, true);
-  assert.throws(() => requireDeployment(legacy));
-  assert.throws(() => requireDeployment(beta));
+test("the Worker needs no deployment and Nitro requires all pins and a prover", () => {
+  assert.throws(() => requireDeployment(worker));
+  const raw = new Ajv2020({ formats: { uri: true } }).compile(schema);
+  assert.ok(raw(worker));
+  assert.ok(raw(cfg));
+  for (const path of ["collector.architecture", "collector.parent", "verifier.directory", "verifier.releaseAuthority", "prover"]) {
+    const incomplete = structuredClone(cfg);
+    const [key, field] = path.split(".");
+    const target = field ? Reflect.get(incomplete.deployment, key) : incomplete.deployment;
+    Reflect.deleteProperty(target, field ?? key);
+    assert.equal(raw(incomplete), false, path);
+    assert.equal(validateConfig(incomplete).valid, false, path);
+  }
+  const { market, ...aws } = cfg.aws;
+  const result = validateConfig({ ...worker, aws });
+  assert.ok(result.valid);
+  assert.equal(result.config.aws.market, "spot");
   assert.deepEqual(requireDeployment(cfg), {
     ...deployment, prover: { ...deployment.prover, onDemandFallback: true }, autoRegister: [], renewBeforeSeconds: 900,
   });
   assert.equal(requireDeployment({ ...cfg, deployment: {
     ...deployment, prover: { ...deployment.prover, onDemandFallback: false },
   } }).prover.onDemandFallback, false);
-  assert.deepEqual(gatewayConfig(beta).limits, beta.gateway.limits);
+  assert.deepEqual(gatewayConfig(worker).limits, worker.gateway.limits);
   assert.deepEqual(gatewayConfig(cfg).limits, { timeoutMs: 24000, maxRequestDurationMs: 24000 });
   const limits = { timeoutMs: 1500, maxRequestDurationMs: 25000, maxSteps: 100 };
   assert.deepEqual(gatewayConfig({ ...cfg, gateway: { ...cfg.gateway, limits } }).limits,
     { ...limits, maxRequestDurationMs: 24000 });
+});
+
+test("a valid signature cannot authorize debug PCRs or a retired CA", async t => {
+  const directory = mkdtempSync(join(tmpdir(), "nf-pins-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const releaseAuthority = `0x${publicKey.export({ format: "der", type: "spki" }).subarray(-32).toString("hex")}` as const;
+  const ca = structuredClone(cfg.trust.ca);
+  ca.windows[ca.sha256].retireAtMs = 1;
+  const pcr = "0x" + "ab".repeat(48);
+  for (const debug of ["pcr0", "pcr1", "pcr2", ""]) {
+    const pcrs = { pcr0: pcr, pcr1: pcr, pcr2: pcr, ...(debug && { [debug]: "0x" + "00".repeat(48) }) };
+    const bytes = Buffer.from(canonicalJson({ manifestVersion: 1, releaseAuthority, collector: {
+      pcrs, rootDerSha256: "0x641a0321a3e244efe456463195d606317ed7cdcc3c1756e09893f3c68f79bb5b",
+      imageSha256: deployment.collector.image, caBundleSha256: "0x" + ca.sha256,
+      releaseTag: pin("11"), deploymentId: pin("22"), maxSessionTtlSeconds: 86400,
+    } }));
+    writeFileSync(join(directory, "manifest.json"), bytes);
+    writeFileSync(join(directory, "manifest.sig"), sign(null, bytes, privateKey));
+    const manifest = `0x${createHash("sha256").update(bytes).digest("hex")}` as const;
+    const verifier = { directory, manifest, releaseAuthority };
+    await assert.rejects(verifyRelease({ ...cfg, trust: { ca }, deployment: { ...deployment, verifier } }),
+      debug ? /debug-mode/ : /Collector pins/);
+  }
 });
 
 test("prover runners require matching instance types", () => {
@@ -76,10 +112,9 @@ test("collector reservations leave a full core for the parent", () => {
   assert.throws(placement("x86_64", "c6i.xlarge", 4));
   assert.throws(placement("arm64", "c6g.large", 1, 4096));
   assert.throws(placement("arm64", "c6g.large", 1, 513));
-  assert.equal(validateConfig({ ...beta, aws: cfg.aws }).valid, false);
 });
 
-test("V1 rejects invalid pins, timing, overrides, unsupported runners and mixed stages", () => {
+test("V1 rejects invalid pins, timing, overrides and unsupported runners", () => {
   for (const patch of [
     { collector: { ...deployment.collector, parent: pin("00") } },
     { verifier: { ...deployment.verifier, directory: "https://example.org" } },
@@ -90,15 +125,14 @@ test("V1 rejects invalid pins, timing, overrides, unsupported runners and mixed 
     { renewBeforeSeconds: 60 }, { renewBeforeSeconds: 86400 },
   ]) assert.equal(validateConfig({ ...cfg, deployment: { ...deployment, ...patch } }).valid, false);
   assert.throws(() => requireDeployment({ ...cfg, tier: "sandbox" }));
-  assert.throws(() => requireDeployment({ ...cfg, aws: { ...cfg.aws, parentPort: 80 } }));
   assert.throws(() => requireDeployment({ ...cfg, gateway: { ...cfg.gateway, collectorUrl: "https://example.org" } }));
-  for (const name of ["production", "main", "v1", "v1-", "test", "v1-*"]) {
-    assert.throws(() => validateDeploymentStage(cfg, name, "hosted"));
+  for (const name of ["production", "main", "v1-review", "test", "a".repeat(32)]) {
+    validateDeploymentStage(cfg, name);
+    validateDeploymentStage(worker, name);
   }
-  validateDeploymentStage(cfg, stage, "hosted");
-  assert.throws(() => validateDeploymentStage(cfg, stage, "prover-only"));
-  assert.throws(() => validateDeploymentStage(beta, stage, "hosted"));
-  validateDeploymentStage(beta, "staging", "hosted");
+  for (const name of ["", "Test", "1stage", "a".repeat(33), "test-*"]) {
+    assert.throws(() => validateDeploymentStage(cfg, name));
+  }
 });
 
 test("registry targets require a private publisher and exact distinct addresses", () => {
@@ -158,7 +192,10 @@ case "${tool} $*" in
   "sst secret list "*) echo ProverToken=efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef;;
   "sst secret set "*) cat >/dev/null;;
   "sst deploy "*) if [ "$FAIL" = deploy ]; then echo test-only >&2; exit 1; fi;;
-  "sst state export "*) echo '{"latest":{"resources":[{"type":"pulumi:pulumi:Stack","outputs":{"stage":"${stage}","variantId":"nanofetch","artifactBucket":"test-bucket","manifestDigest":"${deployment.verifier.manifest}","workerUrl":"https://test.workers.dev","d1Id":"db","collectorUrl":"${endpoint}","instanceId":"${instance}"}}]}}';;
+  "sst state export "*) if [ "$WORKER" = 1 ]; then
+    echo '{"latest":{"resources":[{"type":"pulumi:pulumi:Stack","outputs":{"stage":"${stage}","variantId":"nanofetch","workerUrl":"https://test.workers.dev","d1Id":"db"}}]}}'
+    exit 0
+  fi; echo '{"latest":{"resources":[{"type":"pulumi:pulumi:Stack","outputs":{"stage":"${stage}","variantId":"nanofetch","artifactBucket":"test-bucket","manifestDigest":"${deployment.verifier.manifest}","workerUrl":"https://test.workers.dev","d1Id":"db","collectorUrl":"${endpoint}","instanceId":"${instance}"}}]}}';;
   "aws s3api head-bucket "*) echo 404 >&2; exit 1;;
   *"Name=tag:Role,Values=temporary-prover"*) echo "$HOSTS";;
   *"Name=tag:Role,Values=collector"*"tags:Tags"*) echo "\${COLLECTORS:-$HOSTS}";;
@@ -188,7 +225,7 @@ function hosts(role: string, owner = stage) {
 
 test("deploy and destroy stop on provider failure before mutations", t => {
   const { cli } = fixture(t);
-  for (const args of [["deploy"], ["deploy", "--stop-after-verify", "--service-only"], ["destroy"]]) {
+  for (const args of [["deploy", "--no-stop-after-verify"], ["destroy"]]) {
     const result = cli(args);
     assert.equal(result.code, 1);
     assert.equal(result.calls, "");
@@ -202,6 +239,17 @@ test("deploy and destroy stop on provider failure before mutations", t => {
   }
 });
 
+test("secret rotation writes only the selected value through stdin", t => {
+  const { cli } = fixture(t);
+  const result = cli(["secrets", "rotate", "AuthSecret"], { AUTH_SECRET: "test-only" });
+  assert.equal(result.code, 0, result.output);
+  assert.deepEqual(result.calls.match(/sst secret set .*/g), ["sst secret set AuthSecret --stage " + stage]);
+  assert.doesNotMatch(result.calls, /test-only/);
+  const invalid = cli(["secrets", "rotate", "FleetControlToken"], { FLEET_CONTROL_TOKEN: "test-only" });
+  assert.equal(invalid.code, 1);
+  assert.doesNotMatch(invalid.calls, /sst secret set/);
+});
+
 test("doctor rejects ingress and missing local V1 releases", t => {
   const { cli } = fixture(t);
   const ingress = cli(["doctor"], { NANOFETCH_ALLOWED_CIDR: "203.0.113.10/32" });
@@ -213,7 +261,6 @@ test("doctor rejects ingress and missing local V1 releases", t => {
   const result = cli(["doctor"]);
   assert.equal(result.code, 1);
   assert.match(result.output, /v1-release/);
-  assert.doesNotMatch(result.output, /proof-release/);
 });
 
 test("cleanup checks all tags, stops collectors and terminates only stage provers before removal", t => {
@@ -244,12 +291,27 @@ const deployFixture = `
       source: 'export async function verifyRelease() { return ${JSON.stringify(identity)}; }' };
   }});
   globalThis.fetch = async (url, init) => {
+    if (String(url) === "https://test.workers.dev/api/health") {
+      return Response.json({ ok: true, ready: false, collector: "unconfigured", feeds: 0 });
+    }
     if (url.href !== "${endpoint}/health" || init.headers.Authorization !== "Bearer ${"ef".repeat(32)}") {
       return new Response(null, { status: 401 });
     }
     return Response.json({ ...${JSON.stringify(identity)}, ok: true, ready: true, protocolVersion: 2 });
   };
 `;
+
+test("Worker deployment checks credentials, migrates D1 and skips all EC2 operations", t => {
+  const { cli, env } = fixture(t);
+  writeFileSync(env.NANOFETCH_CONFIG, JSON.stringify(worker));
+  for (const args of [["deploy"], ["destroy", "--yes"]]) {
+    const result = cli(args, { TEST_RELEASE: "1", WORKER: "1" });
+    assert.equal(result.code, 0, result.output);
+    assert.match(result.calls, /aws sts get-caller-identity[\s\S]*wrangler whoami/);
+    assert.match(result.calls, args[0] === "deploy" ? /sst deploy[\s\S]*wrangler d1 migrations apply/ : /sst remove/);
+    assert.doesNotMatch(result.calls, /aws ec2|service-quotas|FleetControlToken|VerifierToken/);
+  }
+});
 
 test("doctor checks G/VT Spot and fallback quotas separately from the collector", t => {
   const { cli, env } = fixture(t);
@@ -269,6 +331,7 @@ test("V1 builds, migrates and checks health, and also stops the collector after 
   const env = { TEST_RELEASE: "1", HOSTS: "[]", COLLECTORS: hosts("collector") };
   const quota = cli(args, { ...env, FAIL: "quota" });
   assert.equal(quota.code, 2);
+  assert.deepEqual(quota.calls.match(/L-[A-F0-9]{8}/g), ["L-34B43A08", "L-1216C47A"]);
   assert.match(quota.output, /34 spot vCPUs/);
   assert.match(quota.output, /32 on-demand vCPUs/);
   assert.doesNotMatch(quota.calls, /sst deploy|sst secret set|aws ec2|wrangler d1|pnpm /);
@@ -280,7 +343,7 @@ test("V1 builds, migrates and checks health, and also stops the collector after 
   assert.match(failed.output, /sst-deploy/);
   assert.match(failed.calls, /sst deploy .*\naws ec2 describe-instances .*\naws ec2 stop-instances .*\naws ec2 wait instance-stopped/);
   assert.doesNotMatch(failed.calls, /wrangler d1/);
-  const deployed = cli(args, env);
+  const deployed = cli(["deploy"], env);
   assert.equal(deployed.code, 0, deployed.output);
   assert.match(deployed.calls, /pnpm --dir packages\/service run build[\s\S]*sst secret list[\s\S]*sst deploy[\s\S]*wrangler d1 migrations apply/);
   assert.match(deployed.calls, /aws ec2 wait instance-running.*\naws ec2 stop-instances.*\naws ec2 wait instance-stopped/);

@@ -4,7 +4,7 @@ import {
   DescribeInstancesCommand, EC2Client, RunInstancesCommand, TerminateInstancesCommand, type Instance,
 } from "@aws-sdk/client-ec2";
 import { verifyTicket } from "./service.ts";
-import { createFleet } from "./v1.ts";
+import { createFleet } from "./handler.ts";
 
 const jobId = "a".repeat(64);
 const manifestDigest = "0x" + "b".repeat(64);

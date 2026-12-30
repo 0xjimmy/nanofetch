@@ -226,12 +226,8 @@ mod tests {
     #[test]
     fn reject_changed_roots_and_out_of_interval_certificates() {
         use base64::{Engine, engine::general_purpose::STANDARD};
-        let fixture: serde_json::Value =
-            serde_json::from_slice(include_bytes!("../verify/testdata/nitro-v2.json")).unwrap();
-        let doc = STANDARD
-            .decode(fixture["attestationDoc"].as_str().unwrap())
-            .unwrap();
-        let mut d = minicbor::Decoder::new(&doc);
+        let doc = include_bytes!("../tests/vectors/nitro.cose");
+        let mut d = minicbor::Decoder::new(doc);
         d.array().unwrap();
         d.bytes().unwrap();
         d.map().unwrap();

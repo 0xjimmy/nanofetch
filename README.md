@@ -6,7 +6,8 @@ NanoFetch turns a public HTTPS response into a signed Solidity ABI value. A poli
 
 [Specification](docs/README.md) · [HTTP API](docs/api.md) · [Example policy](docs/examples/policy.json) · [Implementation tracker](https://github.com/0xjimmy/nanofetch/issues/27) · [Website](https://nanofetch.dev)
 
-**Branch status.** The `v1` branch runs the unified Hono + Preact Cloudflare Worker, D1/R2/KV/DO gateway, real API key / x402 / MPP payments, PolicyV1 engine, and SDK request layer. Nitro collection, registration proving, and BLS12-381 / Groth16 verification fail closed until implemented. The running production service stays on `main` until the [release tests](docs/implementation.md#release-tests) pass.
+The default [configuration](nanofetch.config.json) runs the Worker without a Nitro fleet.
+Live collection requires a [signed release](docs/nitro-operations.md). Keep production on `main` until both chains pass the [release tests](docs/implementation.md#release-tests).
 
 ## Run locally
 
@@ -95,12 +96,15 @@ The smoke test uses a temporary port and an isolated local database. It does not
 
 ## Package ownership
 
-The [workspace](pnpm-workspace.yaml) lists current packages. The [proposed file tree](docs/implementation.md#proposed-file-tree) shows the planned layout.
-
-| Current package | Planned changes |
+| Path | Responsibility |
 | --- | --- |
-| `packages/tee` | Keep the beta Go enclave and parent until the Rust replacements pass their tests. |
-| `packages/policies` | Keep the beta feed files and roots. Check the feeds with `pnpm --dir packages/policies verify`. |
-| `packages/circuits` | Keep the beta observation circuit and consumers. [#34](https://github.com/0xjimmy/nanofetch/issues/34) owns the registration circuit in `packages/circuit`. |
-| `packages/circuits/consumers` | [#35](https://github.com/0xjimmy/nanofetch/issues/35) owns the planned EVM and Solana code in `packages/contracts`. |
-| `packages/sdk` and `packages/service` | The Worker and web app use the SDK through a workspace link. |
+| [Collector](packages/tee) | The Rust enclave signs observations. The EC2 parent relays requests. |
+| [Circuit](packages/circuits) | Go and gnark prove Nitro session registration. |
+| [Contracts](packages/contracts) | The EVM and Solana registries check registration and receipts. |
+| [SDK](packages/sdk) | Clients check sessions, policies, and receipts. |
+| [Service](packages/service) | The Worker serves the API, web app, and [feed catalog](packages/service/src/catalog.ts). |
+| [Operations CLI](scripts/nf.ts) | Operators check settings, deploy stages, and control the fleet. |
+
+The [SST stack](sst.config.ts) creates the Worker, D1, R2, KV, the coordinator, and a cron trigger.
+SST stores stage state in AWS. Add a complete `deployment` section to include the Nitro collector, temporary prover, and Lambdas.
+Follow the [Nitro operations guide](docs/nitro-operations.md) to check the release and remove the test stage.

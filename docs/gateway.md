@@ -74,7 +74,7 @@ Use the [hosted collector network](architecture.md#collector-network) for intern
 The Worker calls the regional API Gateway endpoint over HTTPS with a service bearer token.
 Keep buyer credentials and payment headers at the Worker.
 
-- Use the [V1 proxy](../packages/tee/proxy/v1.ts). Allow only `GET /health` and `POST /observe` on the parent.
+- Use the [V1 proxy](../packages/tee/proxy/handler.ts). Allow only `GET /health` and `POST /observe` on the parent.
   The Lambda uses HTTP inside the VPC. Both the proxy and the parent must check the service token.
   Reject missing or invalid credentials before forwarding the request.
 - Use internal `POST /observe` for the [collector commands](implementation.md#interfaces) `boot`, `activate`, `collect` and `retire`.

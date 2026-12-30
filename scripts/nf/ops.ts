@@ -6,7 +6,7 @@ type Role = "collector" | "temporary-prover";
 type Host = { id: string; state: string };
 
 export function stageHosts(cfg: NanoFetchConfig, stage: string, env: NodeJS.ProcessEnv) {
-  validateDeploymentStage(cfg, stage, cfg.tier);
+  validateDeploymentStage(cfg, stage, cfg.tier, env);
   if (!cfg.deployment) throw new Error("Missing V1 deployment.");
   const project = cfg.variant.id;
   let started: string | undefined;
@@ -35,6 +35,13 @@ export function stageHosts(cfg: NanoFetchConfig, stage: string, env: NodeJS.Proc
   }
 
   return {
+    shutdown() {
+      try {
+        this.stopCollectors();
+      } finally {
+        this.terminateProvers();
+      }
+    },
     status() {
       return { collectors: inventory("collector"), provers: inventory("temporary-prover") };
     },

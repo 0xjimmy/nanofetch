@@ -11,11 +11,6 @@ export interface CommandResult {
   ok: boolean;
 }
 
-export interface ParsedArgs {
-  positionals: string[];
-  flags: Map<string, string | boolean>;
-}
-
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = resolve(HERE, "../..");
 
@@ -41,58 +36,6 @@ export function withLocalBinPath(baseEnv: NodeJS.ProcessEnv = process.env): Node
     ...baseEnv,
     PATH: [...additions, ...parts].join(":"),
   };
-}
-
-export function parseArgs(argv: readonly string[]): ParsedArgs {
-  const positionals: string[] = [];
-  const flags = new Map<string, string | boolean>();
-
-  for (let i = 0; i < argv.length; i++) {
-    const token = argv[i]!;
-    if (token === "--") {
-      positionals.push(...argv.slice(i + 1));
-      break;
-    }
-    if (token.startsWith("--")) {
-      const body = token.slice(2);
-      const eqIdx = body.indexOf("=");
-      if (eqIdx !== -1) {
-        flags.set(body.slice(0, eqIdx), body.slice(eqIdx + 1));
-      } else {
-        const next = argv[i + 1];
-        if (next !== undefined && !next.startsWith("-")) {
-          flags.set(body, next);
-          i++;
-        } else {
-          flags.set(body, true);
-        }
-      }
-      continue;
-    }
-    if (token === "-h") {
-      flags.set("help", true);
-      continue;
-    }
-    positionals.push(token);
-  }
-
-  return { positionals, flags };
-}
-
-export function flagString(flags: Map<string, string | boolean>, name: string): string | undefined {
-  const value = flags.get(name);
-  return typeof value === "string" ? value : undefined;
-}
-
-export function flagBool(flags: Map<string, string | boolean>, name: string, fallback = false): boolean {
-  const value = flags.get(name);
-  if (typeof value === "boolean") return value;
-  if (typeof value === "string") {
-    const lower = value.toLowerCase();
-    if (lower === "true" || lower === "1" || lower === "yes") return true;
-    if (lower === "false" || lower === "0" || lower === "no") return false;
-  }
-  return fallback;
 }
 
 export function runCapture(

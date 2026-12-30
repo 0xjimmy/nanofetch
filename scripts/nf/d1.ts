@@ -2,10 +2,9 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { checkCloudflareAuth, requireProviderAuth } from "./auth.ts";
+import { requireProviderAuth } from "./auth.ts";
 import { isValidStageName, loadConfig, validateDeploymentStage } from "./config.ts";
 import { commandFailureDetail, findRepoRoot, printJson, runCapture, withLocalBinPath } from "./exec.ts";
-import { loadManifest } from "./manifest.ts";
 import { buildSstEnv } from "./secrets.ts";
 import { readStageOutputs } from "./state.ts";
 
@@ -106,7 +105,7 @@ function argumentsFor(argv: readonly string[]) {
     args: [...argv], allowPositionals: true,
     options: {
       help: { type: "boolean", short: "h" }, json: { type: "boolean" },
-      local: { type: "boolean" }, stage: { type: "string" }, "d1-id": { type: "string" },
+      local: { type: "boolean" }, stage: { type: "string" },
       config: { type: "string" }, yes: { type: "boolean" },
       label: { type: "string" }, id: { type: "string" }, "key-hash": { type: "string" },
       "policy-hash": { type: "string" },
@@ -204,7 +203,6 @@ function runCommand(command: keyof typeof help, argv: readonly string[]): number
     if (flags.help || !action) {
       console.log(`${help[command]}
 
-  --d1-id <uuid>    Override the remote database ID in the stage manifest.
   --config <path>   Use a different NanoFetch configuration file.
   --json            Write JSON output.`);
       return flags.help ? 0 : 1;
@@ -213,40 +211,27 @@ function runCommand(command: keyof typeof help, argv: readonly string[]): number
       throw new Error("Unexpected argument.");
     }
     if (flags.local) {
-      if (flags.stage !== undefined || flags["d1-id"] !== undefined) throw new Error("Use --local without --stage or --d1-id.");
+      if (flags.stage !== undefined) throw new Error("Use --local without --stage.");
     } else if (!flags.stage || !isValidStageName(flags.stage) || action === "reset") {
       throw new Error(action === "reset" ? "Reset requires --local --yes." : "Specify --local or a valid --stage <stage>.");
     }
     let target: Target = { persistTo: state };
     if (!flags.local && flags.stage) {
-      const { config } = loadConfig(flags.config);
+      const { config, path } = loadConfig(flags.config);
       validateDeploymentStage(config, flags.stage, config.tier);
-      if (config.deployment && flags["d1-id"]) throw new Error("Use the V1 database from the SST stage outputs.");
-      if (config.deployment) {
-        const auth = requireProviderAuth("hosted", { awsRegion: config.aws.region });
-        if (!auth.ok) {
-          const error = "Authenticate with AWS and Cloudflare to read the V1 database binding.";
-          if (flags.json) printJson({ ok: false, error });
-          else console.error(error);
-          return 2;
-        }
-        const env = buildSstEnv(config, "hosted", auth.env);
-        const outputs = readStageOutputs(flags.stage, env);
-        if (outputs.stage !== flags.stage || outputs.variantId !== config.variant.id || !outputs.d1Id) {
-          throw new Error("Missing or mismatched V1 database binding.");
-        }
-        target = { stage: flags.stage, d1Id: outputs.d1Id, cfEnv: env };
-      } else {
-        const auth = checkCloudflareAuth();
-        if (!auth.ok) {
-          if (flags.json) printJson({ ok: false, error: auth.error, remediation: auth.remediation });
-          else console.error([auth.error, ...auth.remediation ?? []].join("\n"));
-          return 2;
-        }
-        const d1Id = flags["d1-id"] ?? loadManifest(config.variant.id, flags.stage)?.d1Id;
-        if (!d1Id) throw new Error("Provide --d1-id <uuid> or deploy the stage first.");
-        target = { stage: flags.stage, d1Id, cfEnv: { ...process.env, ...auth.env } };
+      const auth = requireProviderAuth({ awsRegion: config.aws.region });
+      if (!auth.ok) {
+        const error = "Authenticate with AWS and Cloudflare to read the database binding.";
+        if (flags.json) printJson({ ok: false, error });
+        else console.error(error);
+        return 2;
       }
+      const env = buildSstEnv(config, auth.env, { NANOFETCH_CONFIG: path });
+      const outputs = readStageOutputs(flags.stage, env);
+      if (outputs.stage !== flags.stage || outputs.variantId !== config.variant.id || !outputs.d1Id) {
+        throw new Error("Missing or mismatched database binding.");
+      }
+      target = { stage: flags.stage, d1Id: outputs.d1Id, cfEnv: env };
     }
     if (command === "d1") migrate(target, action, flags);
     else if (command === "keys") keys(target, action, flags, value);

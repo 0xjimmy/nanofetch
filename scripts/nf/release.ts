@@ -1,9 +1,15 @@
 import { createHash, createPublicKey, verify } from "node:crypto";
+import { createReadStream } from "node:fs";
 import { lstat, readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import * as sdk from "@nanofetch/sdk";
 import { requireDeployment, type NanoFetchConfig } from "./config.ts";
-import { fileDigest } from "./proof.ts";
+
+export async function fileDigest(path: string) {
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(path)) hash.update(chunk);
+  return hash.digest("hex");
+}
 
 const required = ["registration.r1cs", "registration.pk", "registration.vk", "compact.key", "Verifier.sol", "nitro-prover"];
 const allowed = new Set([...required, "registration.pk.raw", "vk.json", "ceremony.json"]);

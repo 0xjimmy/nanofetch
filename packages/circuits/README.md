@@ -103,4 +103,4 @@ Compare available accelerator runners on the same relation and witnesses.
 
 Before promotion, attach the independent audit and setup replay. Run the [release tests](../../docs/implementation.md#release-tests).
 Replay identical bytes on both chains and in Rust, Node and the browser. Record fees, compute, transaction sizes and latency.
-Rehearse rotation, interruption, history, rollback and migration. The beta consumers in this directory do not qualify V1.
+Rehearse rotation, interruption, history, rollback and migration.
