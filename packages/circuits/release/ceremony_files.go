@@ -184,13 +184,13 @@ func checkChallengeLength(r io.Reader) error {
 	return nil
 }
 
-func writeCeremonyFile(path string, value io.WriterTo) error {
+func writeCeremonyFile(path string, write func(io.Writer) (int64, error)) error {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
 	if err != nil {
 		return err
 	}
 	w := bufio.NewWriterSize(f, 1<<20)
-	_, err = value.WriteTo(w)
+	_, err = write(w)
 	if err := errors.Join(err, w.Flush(), f.Close()); err != nil {
 		os.Remove(path)
 		return err

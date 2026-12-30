@@ -4,6 +4,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
+import { Ajv2020 } from "ajv/dist/2020.js";
+import schema from "../nanofetch.config.schema.json" with { type: "json" };
 import { gatewayConfig, loadConfig, requireDeployment, validateConfig, validateDeploymentStage, type NanoFetchConfig } from "./nf/config.ts";
 import { fleetCost } from "./nf/cost.ts";
 import { withLocalBinPath } from "./nf/exec.ts";
@@ -42,6 +44,22 @@ test("V1 requires complete release inputs and applies defaults without changing 
   const limits = { timeoutMs: 1500, maxRequestDurationMs: 25000, maxSteps: 100 };
   assert.deepEqual(gatewayConfig({ ...cfg, gateway: { ...cfg.gateway, limits } }).limits,
     { ...limits, maxRequestDurationMs: 24000 });
+});
+
+test("prover runners require matching instance types", () => {
+  const validate = new Ajv2020().compile(schema.properties.deployment.properties.prover);
+  function check(runner: string, instanceType: string, expected: boolean) {
+    const prover = { ...deployment.prover, runner, instanceType };
+    assert.equal(validate(prover), expected);
+    assert.equal(validateConfig({ ...cfg, deployment: { ...deployment, prover } }).valid, expected);
+  }
+  check("gnark-cpu", "c8a.8xlarge", true);
+  check("gnark-icicle", "g6.xlarge", true);
+  check("gnark-icicle", "g5.48xlarge", true);
+  check("gnark-cpu", "g6.xlarge", false);
+  check("gnark-icicle", "c8a.8xlarge", false);
+  check("gnark-icicle", "g6.32xlarge", false);
+  check("gpu", "g6.xlarge", false);
 });
 
 test("collector reservations leave a full core for the parent", () => {

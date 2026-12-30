@@ -2,6 +2,7 @@
 package release
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/sha256"
 	_ "embed"
@@ -186,7 +187,7 @@ func parseManifest(f io.Reader, pin string, out *jsontext.Value) (*Manifest, err
 	return &m, nil
 }
 
-func readPinned(dir, name, pin string, obj io.ReaderFrom) error {
+func readPinned(dir, name, pin string, read func(io.Reader) (int64, error)) error {
 	f, err := os.Open(filepath.Join(dir, name))
 	if err != nil {
 		return err
@@ -200,14 +201,14 @@ func readPinned(dir, name, pin string, obj io.ReaderFrom) error {
 	if statement.Hex(h.Sum(nil)) != pin {
 		return fmt.Errorf("%s digest mismatch", name)
 	}
-	if obj == nil {
+	if read == nil {
 		return nil
 	}
 	if _, err = f.Seek(0, 0); err != nil {
 		return err
 	}
 	h.Reset()
-	n, err := obj.ReadFrom(io.TeeReader(f, h))
+	n, err := read(io.TeeReader(bufio.NewReaderSize(f, 4<<20), h))
 	if err != nil {
 		return err
 	}
@@ -228,24 +229,25 @@ func (m *Manifest) CheckFiles(dir string) error {
 
 func (m *Manifest) LoadVK(dir string) (groth16.VerifyingKey, error) {
 	vk := groth16.NewVerifyingKey(ecc.BLS12_381)
-	return vk, readPinned(dir, "registration.vk", m.Proof.Artifacts["registration.vk"], vk)
+	return vk, readPinned(dir, "registration.vk", m.Proof.Artifacts["registration.vk"], vk.ReadFrom)
 }
 
 func (m *Manifest) LoadProver(dir string) (constraint.ConstraintSystem, groth16.ProvingKey, error) {
 	system := groth16.NewCS(ecc.BLS12_381)
 	pins := m.Proof.Artifacts
-	if err := readPinned(dir, "registration.r1cs", pins["registration.r1cs"], system); err != nil {
+	if err := readPinned(dir, "registration.r1cs", pins["registration.r1cs"], system.ReadFrom); err != nil {
 		return nil, nil, err
 	}
 	if system.GetNbConstraints() != m.Proof.Constraints {
 		return nil, nil, errors.New("circuit size mismatch")
 	}
-	name := "registration.pk"
-	if pins["registration.pk.raw"] != "" {
-		name += ".raw"
-	}
 	pk := groth16.NewProvingKey(ecc.BLS12_381)
-	if err := readPinned(dir, name, pins[name], pk); err != nil {
+	name, read := "registration.pk", pk.ReadFrom
+	// Only the separately pinned raw key can skip subgroup checks.
+	if pins["registration.pk.raw"] != "" {
+		name, read = "registration.pk.raw", pk.UnsafeReadFrom
+	}
+	if err := readPinned(dir, name, pins[name], read); err != nil {
 		return nil, nil, err
 	}
 	return system, pk, nil

@@ -97,7 +97,7 @@ func TestRegistrationCeremony(t *testing.T) {
 		return save("ceremony.json", raw)
 	}
 	s := smallR1CS(t)
-	if err := writeCeremonyFile(path("registration.r1cs"), s); err != nil {
+	if err := writeCeremonyFile(path("registration.r1cs"), s.WriteTo); err != nil {
 		t.Fatal(err)
 	}
 	spec := Transcript{
@@ -123,24 +123,48 @@ func TestRegistrationCeremony(t *testing.T) {
 	if err := Finalize(dir, pin, path("out")); err != nil {
 		t.Fatal(err)
 	}
-	var pk g16.ProvingKey
-	var vk g16.VerifyingKey
-	if _, err := pk.ReadFrom(bytes.NewReader(read("out/registration.pk"))); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := vk.ReadFrom(bytes.NewReader(read("out/registration.vk"))); err != nil {
-		t.Fatal(err)
-	}
-	proveWithKeys(t, s, &pk, &vk)
 	if err := Finalize(dir, pin, path("again")); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"registration.r1cs", "registration.pk", "registration.vk", "ceremony.json", "Verifier.sol", "compact.key", "vk.json"} {
+	for _, name := range []string{"registration.r1cs", "registration.pk", "registration.pk.raw", "registration.vk", "ceremony.json", "Verifier.sol", "compact.key", "vk.json"} {
 		data := read("out/" + name)
 		if len(data) == 0 || !bytes.Equal(data, read("again/"+name)) {
 			t.Fatalf("unstable %s", name)
 		}
 	}
+	var m Manifest
+	m.Proof.Constraints = s.GetNbConstraints()
+	pins := make(map[string]string)
+	m.Proof.Artifacts = pins
+	for _, name := range []string{"registration.r1cs", "registration.vk", "registration.pk", "registration.pk.raw"} {
+		pins[name] = "0x" + ceremonyDigest(read("out/"+name))
+	}
+	vk, err := m.LoadVK(path("out"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawKey := read("out/registration.pk.raw")
+	checkProver := func() {
+		t.Helper()
+		system, pk, err := m.LoadProver(path("out"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var encoded bytes.Buffer
+		if _, err := pk.WriteRawTo(&encoded); err != nil || !bytes.Equal(encoded.Bytes(), rawKey) {
+			t.Fatal("raw proving key does not match the ceremony output", err)
+		}
+		proveWithKeys(t, system.(*cs.R1CS), pk, vk)
+	}
+	checkProver()
+	tampered := bytes.Clone(rawKey)
+	tampered[0] ^= 1
+	save("out/registration.pk.raw", tampered)
+	if _, _, err := m.LoadProver(path("out")); err == nil || err.Error() != "registration.pk.raw digest mismatch" {
+		t.Fatalf("expected raw key digest mismatch, got %v", err)
+	}
+	delete(pins, "registration.pk.raw")
+	checkProver()
 	reject := func(pin string) {
 		t.Helper()
 		if err := Finalize(dir, pin, path("bad")); err == nil {

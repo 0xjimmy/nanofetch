@@ -18,4 +18,4 @@ done
 export GOTOOLCHAIN=go1.26.8 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOAMD64=v1
 go build -mod=readonly -buildvcs=false -trimpath -ldflags='-s -w' -o "$release_dir/nitro-prover" ./cmd/prover
 cd "$release_dir"
-sha256sum ceremony.json registration.{r1cs,pk,vk} compact.key vk.json Verifier.sol nitro-prover
+sha256sum ceremony.json registration.{r1cs,pk,pk.raw,vk} compact.key vk.json Verifier.sol nitro-prover

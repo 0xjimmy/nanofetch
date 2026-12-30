@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -91,5 +92,37 @@ func TestCanonicalExport(t *testing.T) {
 	}
 	if err = ExportManifest(dir, bytes.NewReader(raw), &canonical); err == nil {
 		t.Fatal("accepted changed file")
+	}
+}
+
+func TestReadPinnedAuthenticatesBothPasses(t *testing.T) {
+	dir := t.TempDir()
+	const name = "registration.pk.raw"
+	path := filepath.Join(dir, name)
+	data := []byte("key")
+	pin := "0x" + ceremonyDigest(data)
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := readPinned(dir, name, pin, func(r io.Reader) (int64, error) {
+		n, err := io.Copy(io.Discard, r)
+		return n - 1, err
+	}); err == nil {
+		t.Fatal("accepted a short decode")
+	}
+	if err := readPinned(dir, name, pin, func(r io.Reader) (int64, error) {
+		data[0] ^= 1
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		return io.Copy(io.Discard, r)
+	}); err == nil {
+		t.Fatal("accepted a change between passes")
+	}
+	if err := readPinned(dir, name, pin, func(io.Reader) (int64, error) {
+		t.Fatal("decoded before checking the pin")
+		return 0, nil
+	}); err == nil {
+		t.Fatal("accepted an incorrect pin")
 	}
 }

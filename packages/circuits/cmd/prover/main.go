@@ -137,6 +137,7 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
+	defer p.Close()
 	s := &server{manifest: m, digest: *pin, token: sha256.Sum256([]byte("Bearer " + token)), prover: p}
 	if cmd == "prove" {
 		raw, err := input()

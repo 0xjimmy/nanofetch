@@ -105,11 +105,14 @@
           "additionalProperties": false,
           "required": ["runner", "instanceType", "market"],
           "properties": {
-            "runner": {"const": "gnark-cpu"},
-            "instanceType": {"type": "string", "pattern": "^[cmr][678][ai]\\.(2|4|8|12|16|24|32|48)xlarge$"},
+            "runner": {"enum": ["gnark-cpu", "gnark-icicle"]},
+            "instanceType": {"type": "string"},
             "market": {"enum": ["spot", "on-demand"]},
             "onDemandFallback": {"type": "boolean", "description": "Defaults to true for Spot."}
-          }
+          },
+          "if": {"properties": {"runner": {"const": "gnark-icicle"}}},
+          "then": {"properties": {"instanceType": {"type": "string", "pattern": "^g[56]\\.(xlarge|(2|4|8|12|16|24|48)xlarge)$"}}},
+          "else": {"properties": {"instanceType": {"type": "string", "pattern": "^[cmr][678][ai]\\.(2|4|8|12|16|24|32|48)xlarge$"}}}
         },
         "autoRegister": {
           "type": "array", "uniqueItems": true, "maxItems": 8, "default": [],

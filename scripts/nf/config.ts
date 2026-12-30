@@ -51,7 +51,7 @@ export interface NanoFetchConfig {
     };
     verifier: { manifest: Hash; directory?: string; releaseAuthority?: Hash };
     prover?: {
-      runner: "gnark-cpu";
+      runner: "gnark-cpu" | "gnark-icicle";
       instanceType: string;
       market: "spot" | "on-demand";
       onDemandFallback?: boolean;
@@ -413,8 +413,9 @@ export function validateConfig(raw: unknown): ConfigValidationResult {
         if (!isRecord(d.prover)) errors.push("deployment.prover: expected an object");
         else {
           checkAllowedKeys(d.prover, ["runner", "instanceType", "market", "onDemandFallback"], "deployment.prover", errors);
-          if (d.prover.runner !== "gnark-cpu") errors.push("deployment.prover.runner: expected gnark-cpu");
-          requireString(d.prover, "instanceType", "deployment.prover", errors, { pattern: PROVER_TYPE });
+          const runner = requireString(d.prover, "runner", "deployment.prover", errors, { pattern: /^gnark-(cpu|icicle)$/ });
+          const pattern = runner === "gnark-icicle" ? GPU_PROVER_TYPE : CPU_PROVER_TYPE;
+          requireString(d.prover, "instanceType", "deployment.prover", errors, { pattern });
           requireString(d.prover, "market", "deployment.prover", errors, { pattern: /^(spot|on-demand)$/ });
           if (d.prover.onDemandFallback !== undefined) requireBool(d.prover, "onDemandFallback", "deployment.prover", errors);
         }
@@ -714,7 +715,8 @@ export function isValidStageName(stage: string): boolean {
 }
 
 // The released prover runs on x86-64. The collector uses its own AMI and CPU layout.
-const PROVER_TYPE = /^[cmr][678][ai]\.(?:2|4|8|12|16|24|32|48)xlarge$/;
+const CPU_PROVER_TYPE = /^[cmr][678][ai]\.(?:2|4|8|12|16|24|32|48)xlarge$/;
+const GPU_PROVER_TYPE = /^g[56]\.(?:xlarge|(?:2|4|8|12|16|24|48)xlarge)$/;
 const COLLECTOR_TYPE = /^(c6g|c7g|c8g|c8a|c6i|c7i|m6i)\.(large|xlarge|2xlarge|4xlarge|8xlarge)$/;
 
 export function instanceVcpus(type: string): number {

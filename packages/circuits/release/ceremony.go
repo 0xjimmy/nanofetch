@@ -231,7 +231,7 @@ func runCeremony(dir, pin, out string, step ceremonyStep) error {
 	}
 	if step == contributeFirst {
 		first.Contribute()
-		return writeCeremonyFile(out, first)
+		return writeCeremonyFile(out, first.WriteTo)
 	}
 	beacon, _ := digestBytes(t.Phase1Beacon)
 	commons := first.Seal(beacon)
@@ -249,7 +249,7 @@ func runCeremony(dir, pin, out string, step ceremonyStep) error {
 	}
 	if step == contributeSecond {
 		last.Contribute()
-		return writeCeremonyFile(out, last)
+		return writeCeremonyFile(out, last.WriteTo)
 	}
 	beacon, _ = digestBytes(t.Phase2Beacon)
 	pk, vk := last.Seal(&commons, &evals, beacon)
@@ -268,10 +268,13 @@ func runCeremony(dir, pin, out string, step ceremonyStep) error {
 	if err := copyCircuit(root, t.Circuit, tmp); err != nil {
 		return err
 	}
-	if err := writeCeremonyFile(filepath.Join(tmp, "registration.pk"), pk); err != nil {
+	if err := writeCeremonyFile(filepath.Join(tmp, "registration.pk"), pk.WriteTo); err != nil {
 		return err
 	}
-	if err := writeCeremonyFile(filepath.Join(tmp, "registration.vk"), vk); err != nil {
+	if err := writeCeremonyFile(filepath.Join(tmp, "registration.pk.raw"), pk.WriteRawTo); err != nil {
+		return err
+	}
+	if err := writeCeremonyFile(filepath.Join(tmp, "registration.vk"), vk.WriteTo); err != nil {
 		return err
 	}
 	if err := proof.Export(tmp, vk); err != nil {

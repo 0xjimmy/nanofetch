@@ -14,8 +14,8 @@ import (
 
 // Reuse the same evidence for matched runs. Measure the first attempt separately.
 func benchmark(s *server, vk groth16.VerifyingKey, count int, load time.Duration) error {
-	if count < 100 || count > 100000 {
-		return errors.New("expected 100..100000 warm attempts")
+	if count < 1 || count > 100000 {
+		return errors.New("expected 1..100000 warm attempts")
 	}
 	raw, err := input()
 	if err != nil {

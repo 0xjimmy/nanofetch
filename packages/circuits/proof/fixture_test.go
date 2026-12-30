@@ -163,6 +163,7 @@ func TestDisposableProof(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer p.Close()
 	s := session(t, "session-valid.json")
 	limbs := statement.Limbs(s.SessionID)
 	x := new(big.Int).Sub(limbs[0], big.NewInt(1))

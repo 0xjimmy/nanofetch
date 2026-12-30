@@ -18,6 +18,7 @@ import (
 )
 
 type Prover struct {
+	backendState
 	system *cs.R1CS
 	pk     *g16.ProvingKey
 	vk     *g16.VerifyingKey
@@ -48,7 +49,18 @@ func NewProver(system constraint.ConstraintSystem, proving groth16.ProvingKey, v
 	if len(pk.CommitmentKeys[0].Basis) != n || len(pk.CommitmentKeys[0].BasisExpSigma) != n {
 		return nil, errors.New("registration commitment key mismatch")
 	}
-	return &Prover{r, pk, vk}, nil
+	p := &Prover{system: r, pk: pk, vk: vk}
+	if err := p.initBackend(); err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+func proverOptions() []backend.ProverOption {
+	return []backend.ProverOption{
+		backend.WithStatisticalZeroKnowledge(),
+		backend.WithProverHashToFieldFunction(sha3.NewLegacyKeccak256()),
+	}
 }
 
 // Prove releases only proofs that verify after serialization.
@@ -77,7 +89,7 @@ func (p *Prover) prove(w witness.Witness) ([]byte, error) {
 		}
 		copy(id[16*i:], b[16:])
 	}
-	proof, err := g16.Prove(p.system, p.pk, w, backend.WithStatisticalZeroKnowledge(), backend.WithProverHashToFieldFunction(sha3.NewLegacyKeccak256()))
+	proof, err := p.proveBackend(w)
 	if err != nil {
 		return nil, err
 	}

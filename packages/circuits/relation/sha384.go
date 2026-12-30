@@ -17,45 +17,38 @@ func constantWord(value uint64) (word bitWord) {
 }
 
 type sha384Tables struct {
-	xor, maj, ch logderivlookup.Table
+	xor, maj logderivlookup.Table
 }
 
 // All copies of the reader share these tables, including the certificate cursors.
 func (t *sha384Tables) init(api frontend.API) {
-	t.xor, t.maj, t.ch = logderivlookup.New(api), logderivlookup.New(api), logderivlookup.New(api)
+	t.xor, t.maj = logderivlookup.New(api), logderivlookup.New(api)
 	for idx := range 4096 {
-		var xor, maj, ch int
+		var xor, maj int
 		for j := range 6 {
 			d := (idx >> (2 * j)) & 3
 			xor |= (d & 1) << j
 			maj |= (d >> 1) << j
 		}
-		for j := range 4 {
-			d := (idx >> (3 * j)) & 7
-			e, f, g := d>>2, (d>>1)&1, d&1
-			ch |= ((e & f) | ((1 - e) & g)) << j
-		}
 		t.xor.Insert(xor)
 		t.maj.Insert(maj)
-		t.ch.Insert(ch)
 	}
 }
 
-// Each 12-bit index packs six bit sums or four ordered bit triples.
+// Each 12-bit index packs six base-4 bit sums (x + y + z in [0, 3]).
 // The table returns one bit per digit, with the low bit first.
-func lookupWord(api frontend.API, table logderivlookup.Table, digitBits int, digits [64]v) v {
-	width := 12 / digitBits
-	chunks := make([]v, (64+width-1)/width)
+func lookupWord(api frontend.API, table logderivlookup.Table, digits [64]v) v {
+	chunks := make([]v, 11)
 	for k := range chunks {
 		var chunk v = 0
-		for j := range min(width, 64-k*width) {
-			chunk = api.Add(chunk, api.Mul(digits[k*width+j], 1<<(digitBits*j)))
+		for j := range min(6, 64-k*6) {
+			chunk = api.Add(chunk, api.Mul(digits[k*6+j], 1<<(2*j)))
 		}
 		chunks[k] = chunk
 	}
 	var word v = 0
 	for k, out := range table.Lookup(chunks...) {
-		word = api.Add(word, api.Mul(out, uint64(1)<<(width*k)))
+		word = api.Add(word, api.Mul(out, uint64(1)<<(6*k)))
 	}
 	return word
 }
@@ -69,16 +62,17 @@ func sigma(api frontend.API, tbl *sha384Tables, word bitWord, a, b, c int, shift
 		}
 		sums[i] = api.Add(word[(i+a)%64], word[(i+b)%64], z)
 	}
-	return lookupWord(api, tbl.xor, 2, sums)
+	return lookupWord(api, tbl.xor, sums)
 }
 
 func chooseAndMajority(api frontend.API, tbl *sha384Tables, a, b, c, e, f, g bitWord) (v, v) {
-	var triples, sums [64]v
-	for i := range triples {
-		triples[i] = api.Add(api.Mul(4, e[i]), api.Mul(2, f[i]), g[i])
+	var choose bitWord
+	var sums [64]v
+	for i := range sums {
+		choose[i] = api.Select(e[i], f[i], g[i])
 		sums[i] = api.Add(a[i], b[i], c[i])
 	}
-	return lookupWord(api, tbl.ch, 3, triples), lookupWord(api, tbl.maj, 2, sums)
+	return api.FromBinary(choose[:]...), lookupWord(api, tbl.maj, sums)
 }
 
 // Each caller bounds the unsigned sum before discarding its carry bits.
