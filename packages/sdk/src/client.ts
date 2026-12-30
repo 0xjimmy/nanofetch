@@ -3,6 +3,7 @@ import { parseAccess } from "./access.ts";
 import { NanoFetchError, purchase, send, type PaymentAdapter, type RequestFetch } from "./payment.ts";
 import { parseFeedSchema, parsePolicy } from "./policy.ts";
 import { maxPolicyBytes, parseStrictJson, PolicyError } from "./policy-json.ts";
+import type { VerifierTrust } from "./sessions.ts";
 import { createPolicyVerifier } from "./verify.ts";
 import type {
   HealthResponse, HistoryPage, HistoryQuery, ObservationResult,
@@ -67,8 +68,11 @@ function asPositiveInt(value: unknown, label: string, max = Number.MAX_SAFE_INTE
   return value;
 }
 
-function asHex(value: unknown, label: string): Hex {
-  if (!isHex(value, { even: true }) || value === "0x" || value !== value.toLowerCase()) throw new Error(`Invalid ${label}.`);
+function asHex(value: unknown, label: string, maxBytes = 65_536): Hex {
+  if (typeof value !== "string" || value.length > maxBytes * 2 + 2 ||
+      !isHex(value, { even: true }) || value === "0x" || value !== value.toLowerCase()) {
+    throw new Error(`Invalid ${label}.`);
+  }
   return value;
 }
 
@@ -122,7 +126,7 @@ export function parseObservation(value: unknown): ObservationResult {
     keyHash: asHash(obj.keyHash, "result.keyHash"),
     startedAtMs: asPositiveInt(obj.startedAtMs, "result.startedAtMs"),
     observedAtMs: asPositiveInt(obj.observedAtMs, "result.observedAtMs"),
-    signature: asHex(obj.signature, "result.signature"),
+    signature: asHex(obj.signature, "result.signature", 128),
   };
 }
 
@@ -130,10 +134,10 @@ export function parseSession(value: unknown): SessionRecord {
   const obj = asRecord(value, "session record", [
     "deploymentId", "keyHash", "publicKey", "issuedAtMs", "expiresAtMs", "registrationProof",
   ]);
-  const registrationProof = obj.registrationProof === undefined ? undefined : asHex(obj.registrationProof, "session.registrationProof");
+  const registrationProof = obj.registrationProof === undefined ? undefined : asHex(obj.registrationProof, "session.registrationProof", 576);
   const issuedAtMs = asPositiveInt(obj.issuedAtMs, "session.issuedAtMs");
   const expiresAtMs = asPositiveInt(obj.expiresAtMs, "session.expiresAtMs");
-  const publicKey = asHex(obj.publicKey, "session.publicKey");
+  const publicKey = asHex(obj.publicKey, "session.publicKey", 256);
   if (issuedAtMs >= expiresAtMs || publicKey.length !== 514) throw new Error("Invalid session record.");
   return {
     deploymentId: asHash(obj.deploymentId, "session.deploymentId"),
@@ -208,12 +212,14 @@ async function readPolicy(response: Response) {
 
 export interface ClientOptions {
   baseUrl: string;
+  trust?: VerifierTrust;
+  historyTrust?: VerifierTrust;
   apiKey?: string;
   payment?: PaymentAdapter;
   requestFetch?: RequestFetch;
 }
 
-export function createNanoFetchClient({ baseUrl, apiKey, payment, requestFetch = fetch }: ClientOptions) {
+export function createNanoFetchClient({ baseUrl, apiKey, payment, requestFetch = fetch, trust, historyTrust = trust }: ClientOptions) {
   if (apiKey !== undefined && payment) throw new Error("Select one payment method.");
   const adapter: PaymentAdapter | undefined = apiKey === undefined ? payment : { method: "api", authorize: () => apiKey };
   const endpoint = (path: string) => new URL("/api/" + path, baseUrl).href;
@@ -228,9 +234,13 @@ export function createNanoFetchClient({ baseUrl, apiKey, payment, requestFetch =
     return session;
   }
 
-  async function resolvePolicy(hash: Hash) {
+  function resolve(keyHash: Hash, context: VerifierTrust | undefined) {
+    return context ? context.resolveSession(keyHash, getSession) : getSession(keyHash);
+  }
+
+  async function resolvePolicy(hash: Hash, context = trust) {
     const policy = await readPolicy(await send(requestFetch, endpoint("policies/" + asHash(hash))));
-    const verifier = await createPolicyVerifier(policy);
+    const verifier = await createPolicyVerifier(policy, context);
     if (verifier.policyHash !== hash) throw new Error("Policy hash mismatch.");
     return { policy, verifier };
   }
@@ -247,10 +257,11 @@ export function createNanoFetchClient({ baseUrl, apiKey, payment, requestFetch =
     const request = { idempotencyKey, url: endpoint("observe"), product: "observation", body: JSON.stringify(body) } as const;
     async function execute() {
       const verifier = body.policyHash === undefined
-        ? await createPolicyVerifier(body.policy)
+        ? await createPolicyVerifier(body.policy, trust)
         : (await resolvePolicy(body.policyHash)).verifier;
       const result = parseObservation(await readApiResponse(await purchase(requestFetch, request, adapter)));
-      const verification = verifier.verifyLive(result, await getSession(result.keyHash), { observedAfterMs });
+      const session = await resolve(result.keyHash, trust);
+      const verification = verifier.verifyLive(result, session, { observedAfterMs });
       if (!verification.ok) throw new Error(verification.error);
       return result;
     }
@@ -265,13 +276,11 @@ export function createNanoFetchClient({ baseUrl, apiKey, payment, requestFetch =
     async function execute() {
       const page = read(await readApiResponse(await purchase(requestFetch, request, adapter)));
       if (!page.items.length) return page;
-      const { verifier } = await resolvePolicy(policyHash);
-      const sessions = new Map<Hash, SessionRecord>();
+      const { verifier } = await resolvePolicy(policyHash, historyTrust);
       for (const result of page.items) {
-        const session = sessions.get(result.keyHash) ?? await getSession(result.keyHash);
+        const session = await resolve(result.keyHash, historyTrust);
         const verification = verifier.verifyHistory(result, session);
         if (!verification.ok) throw new Error(verification.error);
-        sessions.set(result.keyHash, session);
       }
       return page;
     }

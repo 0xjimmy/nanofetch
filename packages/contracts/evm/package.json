@@ -1,0 +1,18 @@
+{
+  "name": "@nanofetch/evm",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test --test-concurrency=1 test/*.test.mjs"
+  },
+  "devDependencies": {
+    "@ethereumjs/block": "10.2.0",
+    "@ethereumjs/common": "10.2.0",
+    "@ethereumjs/tx": "10.2.0",
+    "@ethereumjs/util": "10.2.0",
+    "@ethereumjs/vm": "10.2.0",
+    "@noble/curves": "2.0.1",
+    "ethers": "6.16.0",
+    "solc": "0.8.30"
+  }
+}
