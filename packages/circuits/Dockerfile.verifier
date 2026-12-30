@@ -1,6 +1,5 @@
 FROM scratch
 ARG PROOF_RELEASE_DIR=packages/circuits/target/release
-COPY ${PROOF_RELEASE_DIR}/nitro-proof /nitro-proof
-COPY ${PROOF_RELEASE_DIR}/observation.vk /observation.vk
-COPY packages/tee/measurements.json /measurements.json
-ENTRYPOINT ["/nitro-proof","verify","--vk","/observation.vk","--measurements","/measurements.json"]
+COPY ${PROOF_RELEASE_DIR}/nitro-prover /nitro-prover
+COPY ${PROOF_RELEASE_DIR}/registration.vk ${PROOF_RELEASE_DIR}/manifest.json /release/
+ENTRYPOINT ["/nitro-prover","verify","--dir","/release"]

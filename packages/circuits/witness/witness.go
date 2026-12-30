@@ -1,65 +1,64 @@
-// Package witness prepares private inputs and the public envelope from Nitro evidence.
+// Package witness builds a V1 registration witness from verified boot evidence.
 package witness
 
 import (
 	"bytes"
-	"encoding/binary"
-	"fmt"
+	"errors"
+
+	"github.com/0xjimmy/nanofetch/packages/circuits/nitro"
 	"github.com/0xjimmy/nanofetch/packages/circuits/relation"
 	"github.com/0xjimmy/nanofetch/packages/circuits/statement"
-	"github.com/0xjimmy/nanofetch/packages/tee/protocol"
-	"github.com/0xjimmy/nanofetch/packages/tee/verifier"
 	"github.com/consensys/gnark/std/math/uints"
 )
 
-func assign(dst []uints.U8, src []byte) {
-	for i := range dst {
-		var v byte
-		if i < len(src) {
-			v = src[i]
-		}
-		dst[i] = uints.NewU8(v)
-	}
+type BootInput struct {
+	AttestationDoc, PublicKey        []byte
+	ReleaseTag, CaHash, DeploymentID [32]byte
+	TTLSeconds, MaxSessionTTLSeconds uint32
 }
-func Build(raw protocol.ObserveSuccess) (*relation.Circuit, *statement.Envelope, error) {
-	if raw.EvidenceKind != protocol.EvidenceKind {
-		return nil, nil, fmt.Errorf("unexpected Nitro evidence kind")
+
+func Build(in BootInput) (*relation.Circuit, *statement.Session, error) {
+	if in.TTLSeconds == 0 || in.TTLSeconds > in.MaxSessionTTLSeconds {
+		return nil, nil, errors.New("invalid session lifetime")
 	}
-	root, rootHash, err := protocol.ParseAWSNitroRoot()
+	key, err := statement.KeyHash(in.PublicKey)
 	if err != nil {
 		return nil, nil, err
 	}
-	att, err := protocol.VerifyAttestationDoc(raw.AttestationDoc, root)
+	att, err := nitro.Verify(in.AttestationDoc)
 	if err != nil {
 		return nil, nil, err
 	}
-	p := raw.CanonicalPayload
-	digest := protocol.ObservationDigest(p)
-	if !bytes.Equal(att.UserData, digest[:]) {
-		return nil, nil, fmt.Errorf("observation digest mismatch")
+	return bind(in, key, att)
+}
+
+func bind(in BootInput, key [32]byte, att *nitro.Attestation) (*relation.Circuit, *statement.Session, error) {
+	if statement.Boot(in.ReleaseTag, in.CaHash, key, in.TTLSeconds) != att.UserData {
+		return nil, nil, errors.New("boot digest mismatch")
 	}
-	public, err := statement.FromCanonical(p, att.TimestampMs)
-	if err != nil {
-		return nil, nil, err
+	deployment := statement.Deployment(in.ReleaseTag, att.RootHash, att.PCRs, in.CaHash)
+	if deployment != in.DeploymentID {
+		return nil, nil, errors.New("deployment mismatch")
 	}
-	parts, err := verifier.ExtractNitroParts(raw.AttestationDoc)
-	if err != nil {
-		return nil, nil, err
+	duration := uint64(in.TTLSeconds) * 1000
+	if att.TimestampMs == 0 || att.TimestampMs > statement.MaxTime-duration {
+		return nil, nil, errors.New("invalid session time")
 	}
-	if len(parts.SignedMessage) > relation.MaxMessage || len(parts.Certs) != 5 {
-		return nil, nil, fmt.Errorf("unsupported Nitro document size or chain depth")
+	s := &statement.Session{
+		DeploymentID: deployment, KeyHash: key, PublicKey: bytes.Clone(in.PublicKey),
+		IssuedAtMs: att.TimestampMs, ExpiresAtMs: att.TimestampMs + duration,
 	}
-	policy := verifier.UnifiedPolicyHash(binary.BigEndian.Uint16(p), rootHash, att.PCRs, [32]byte(p[98:130]), [32]byte(p[34:66]), [32]byte(p[66:98]))
-	env := &statement.Envelope{EvidenceKind: statement.Kind, ProfileID: statement.Profile, Payload: public, ValidFrom: uint64(att.ValidFrom.UnixMilli()), ValidUntil: uint64(att.ValidUntil.UnixMilli())}
-	h, err := statement.Digest(policy, [32]byte(p[2:34]), public, env.ValidFrom, env.ValidUntil)
-	if err != nil {
-		return nil, nil, err
+	s.SessionID = statement.SessionID(deployment, key, s.IssuedAtMs, s.ExpiresAtMs)
+	limbs := statement.Limbs(s.SessionID)
+	w := &relation.Circuit{
+		High: limbs[0], Low: limbs[1], TTLSeconds: in.TTLSeconds,
+		ReleaseTag: [32]uints.U8(uints.NewU8Array(in.ReleaseTag[:])),
+		CaHash:     [32]uints.U8(uints.NewU8Array(in.CaHash[:])),
+		KeyHash:    [32]uints.U8(uints.NewU8Array(key[:])),
+		Signature:  [96]uints.U8(uints.NewU8Array(att.Signature[:])),
 	}
-	limbs := statement.Limbs(h)
-	w := &relation.Circuit{High: limbs[0], Low: limbs[1]}
-	assign(w.Message[:], parts.SignedMessage)
-	assign(w.Payload[:], p)
-	assign(w.Signature[:48], parts.R[:])
-	assign(w.Signature[48:], parts.S[:])
-	return w, env, nil
+	var padded [relation.MaxMessage]byte
+	copy(padded[:], att.Message)
+	copy(w.Message[:], uints.NewU8Array(padded[:]))
+	return w, s, nil
 }

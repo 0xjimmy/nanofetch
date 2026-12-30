@@ -1,107 +1,137 @@
-// Package statement defines the bytes a NanoFetch consumer authenticates.
+// Package statement defines the public registration record and V1 digest layout.
 package statement
 
 import (
-	"bytes"
-	"encoding/base64"
+	"crypto/sha256"
 	"encoding/binary"
-	"fmt"
+	"encoding/hex"
+	"errors"
 	"math/big"
-	"strconv"
+	"strings"
 
-	"github.com/0xjimmy/nanofetch/packages/tee/protocol"
+	bls "github.com/consensys/gnark-crypto/ecc/bls12-381"
+	"github.com/consensys/gnark-crypto/ecc/bls12-381/fp"
+	"github.com/go-json-experiment/json"
+	"golang.org/x/crypto/sha3"
 )
 
 const (
-	Kind            = "zk-nitro-v3"
-	Profile         = "nitro-direct-gnark-groth16-bn254-1"
-	MaxCanonical    = 384
-	HeaderBytes     = 59
-	ResultDomain    = "nanofetch:result:v3"
-	StatementDomain = "nanofetch:stmt:v3"
+	ProfileID     = "nitro-register-gnark-groth16-bls12-381-1"
+	ProofEncoding = "bls12-381-gnark-solidity-576"
+	MaxTime       = 1<<53 - 1
+	ProofBytes    = 576
 )
 
-type Envelope struct {
-	EvidenceKind string `json:"evidenceKind"`
-	ProfileID    string `json:"profileId"`
-	Payload      []byte `json:"publicPayload"`
-	ValidFrom    uint64 `json:"chainValidFromMs,string"`
-	ValidUntil   uint64 `json:"chainValidUntilMs,string"`
-	Proof        []byte `json:"proof"`
+func digest(tag string, fields ...[]byte) (out [32]byte) {
+	h := sha256.New()
+	h.Write([]byte("nanofetch:" + tag + ":v1"))
+	for _, field := range fields {
+		h.Write(field)
+	}
+	h.Sum(out[:0])
+	return
 }
 
-func FromCanonical(raw []byte, observed uint64) ([]byte, error) {
-	if len(raw) < protocol.PayloadHeaderBytes || len(raw) > MaxCanonical || binary.BigEndian.Uint16(raw) != protocol.ProtocolVersion {
-		return nil, fmt.Errorf("invalid canonical payload")
-	}
-	p := append([]byte{}, raw[130:138]...)
-	p = binary.BigEndian.AppendUint64(p, observed)
-	p = append(p, raw[138:]...)
-	_, err := Decode(p)
-	return p, err
+func Boot(tag, ca, key [32]byte, ttl uint32) [32]byte {
+	var b [4]byte
+	binary.BigEndian.PutUint32(b[:], ttl)
+	return digest("boot", tag[:], ca[:], key[:], b[:])
 }
 
-// Decode returns the observation header fields carried by the public payload.
-func Decode(p []byte) (protocol.PayloadHeader, error) {
-	var h protocol.PayloadHeader
-	if len(p) < HeaderBytes || len(p) > HeaderBytes+MaxCanonical-protocol.PayloadHeaderBytes {
-		return h, fmt.Errorf("invalid public payload size")
-	}
-	h.StartedAtMs = binary.BigEndian.Uint64(p)
-	observed := binary.BigEndian.Uint64(p[8:])
-	h.HasSourceTime = p[16]
-	h.SourceTimestampMs = binary.BigEndian.Uint64(p[17:])
-	copy(h.Challenge[:], p[25:57])
-	h.ResultLen = binary.BigEndian.Uint16(p[57:])
-	if h.StartedAtMs == 0 || h.StartedAtMs > observed || h.HasSourceTime > 1 || (h.HasSourceTime == 0) != (h.SourceTimestampMs == 0) || h.Challenge == ([32]byte{}) || int(h.ResultLen) != len(p)-HeaderBytes {
-		return h, fmt.Errorf("invalid public observation")
-	}
-	return h, nil
+func Deployment(tag, root [32]byte, pcrs [3][48]byte, ca [32]byte) [32]byte {
+	return digest("deployment", tag[:], []byte{0, 1}, root[:], pcrs[0][:], pcrs[1][:], pcrs[2][:], ca[:])
 }
 
-func Digest(policy, feed [32]byte, p []byte, from, until uint64) ([32]byte, error) {
-	if _, err := Decode(p); err != nil {
-		return [32]byte{}, err
-	}
-	observed := binary.BigEndian.Uint64(p[8:])
-	if from == 0 || from > observed || until < observed {
-		return [32]byte{}, fmt.Errorf("observation outside chain validity")
-	}
-	r := protocol.SHA256Chunks([]byte(ResultDomain), p)
-	bounds := binary.BigEndian.AppendUint64(nil, from)
-	bounds = binary.BigEndian.AppendUint64(bounds, until)
-	return protocol.SHA256Chunks([]byte(StatementDomain), policy[:], feed[:], r[:], bounds), nil
+func SessionID(deployment, key [32]byte, issued, expires uint64) [32]byte {
+	var times [16]byte
+	binary.BigEndian.PutUint64(times[:], issued)
+	binary.BigEndian.PutUint64(times[8:], expires)
+	return digest("register", deployment[:], key[:], times[:])
 }
+
 func Limbs(h [32]byte) [2]*big.Int {
 	return [2]*big.Int{new(big.Int).SetBytes(h[:16]), new(big.Int).SetBytes(h[16:])}
 }
 
-// Reconstruct the enclave bytes from independently trusted header fields.
-func Canonical(p []byte, h protocol.PayloadHeader) ([]byte, error) {
-	public, err := Decode(p)
-	if err != nil {
-		return nil, err
+// KeyHash accepts only uncompressed EIP-2537 G2 points in c0,c1 order.
+func KeyHash(raw []byte) (out [32]byte, err error) {
+	if len(raw) != 256 {
+		return out, errors.New("invalid G2 length")
 	}
-	if !bytes.Equal(h.Challenge[:], public.Challenge[:]) {
-		return nil, fmt.Errorf("unexpected challenge")
+	var p bls.G2Affine
+	for i, field := range []*fp.Element{&p.X.A0, &p.X.A1, &p.Y.A0, &p.Y.A1} {
+		b := raw[64*i : 64*i+64]
+		if [16]byte(b) != ([16]byte{}) || field.SetBytesCanonical(b[16:]) != nil {
+			return out, errors.New("invalid G2 coordinate")
+		}
 	}
-	h.StartedAtMs = public.StartedAtMs
-	h.HasSourceTime = public.HasSourceTime
-	h.SourceTimestampMs = public.SourceTimestampMs
-	return protocol.EncodeCanonicalPayload(h, p[HeaderBytes:])
+	if p.IsInfinity() || !p.IsOnCurve() || !p.IsInSubGroup() {
+		return out, errors.New("invalid session key")
+	}
+	h := sha3.NewLegacyKeccak256()
+	h.Write(raw)
+	h.Sum(out[:0])
+	return out, nil
 }
 
-func ParseEnvelope(raw []byte) (Envelope, error) {
-	var e Envelope
-	obj, err := protocol.DecodeObject(raw, &e)
-	if err != nil {
-		return e, err
+type Session struct {
+	DeploymentID, KeyHash, SessionID [32]byte
+	PublicKey, RegistrationProof     []byte
+	IssuedAtMs, ExpiresAtMs          uint64
+}
+
+// Validate checks the public statement before proof verification.
+func (s *Session) Validate(deployment [32]byte, capSeconds uint32) error {
+	if deployment != s.DeploymentID || s.IssuedAtMs == 0 || s.ExpiresAtMs <= s.IssuedAtMs || s.ExpiresAtMs > MaxTime {
+		return errors.New("invalid deployment or session times")
 	}
-	if e.EvidenceKind != Kind || e.ProfileID != Profile || len(e.Proof) != 384 ||
-		obj["chainValidFromMs"] != strconv.FormatUint(e.ValidFrom, 10) || obj["chainValidUntilMs"] != strconv.FormatUint(e.ValidUntil, 10) ||
-		obj["publicPayload"] != base64.StdEncoding.EncodeToString(e.Payload) || obj["proof"] != base64.StdEncoding.EncodeToString(e.Proof) {
-		return e, fmt.Errorf("invalid proof envelope")
+	ms := s.ExpiresAtMs - s.IssuedAtMs
+	if ms%1000 != 0 || ms > uint64(capSeconds)*1000 {
+		return errors.New("invalid session lifetime")
 	}
-	_, err = Decode(e.Payload)
-	return e, err
+	key, err := KeyHash(s.PublicKey)
+	if err != nil || key != s.KeyHash || SessionID(deployment, key, s.IssuedAtMs, s.ExpiresAtMs) != s.SessionID {
+		return errors.New("invalid session binding")
+	}
+	if len(s.RegistrationProof) != ProofBytes {
+		return errors.New("invalid proof length")
+	}
+	return nil
+}
+
+type record struct {
+	DeploymentID      string `json:"deploymentId"`
+	KeyHash           string `json:"keyHash"`
+	PublicKey         string `json:"publicKey"`
+	IssuedAtMs        uint64 `json:"issuedAtMs"`
+	ExpiresAtMs       uint64 `json:"expiresAtMs"`
+	RegistrationProof string `json:"registrationProof"`
+}
+
+func Hex(raw []byte) string { return "0x" + hex.EncodeToString(raw) }
+
+func Decode(dst []byte, s string) error {
+	if len(s) != 2+2*len(dst) || !strings.HasPrefix(s, "0x") || strings.ToLower(s) != s {
+		return errors.New("invalid hex encoding")
+	}
+	_, err := hex.Decode(dst, []byte(s[2:]))
+	return err
+}
+
+func (s Session) MarshalJSON() ([]byte, error) {
+	return json.Marshal(record{Hex(s.DeploymentID[:]), Hex(s.KeyHash[:]), Hex(s.PublicKey), s.IssuedAtMs, s.ExpiresAtMs, Hex(s.RegistrationProof)})
+}
+
+func (s *Session) UnmarshalJSON(data []byte) error {
+	var r record
+	if err := json.Unmarshal(data, &r, json.RejectUnknownMembers(true)); err != nil {
+		return err
+	}
+	v := Session{IssuedAtMs: r.IssuedAtMs, ExpiresAtMs: r.ExpiresAtMs, PublicKey: make([]byte, 256), RegistrationProof: make([]byte, ProofBytes)}
+	if Decode(v.DeploymentID[:], r.DeploymentID) != nil || Decode(v.KeyHash[:], r.KeyHash) != nil || Decode(v.PublicKey, r.PublicKey) != nil || Decode(v.RegistrationProof, r.RegistrationProof) != nil {
+		return errors.New("invalid session encoding")
+	}
+	v.SessionID = SessionID(v.DeploymentID, v.KeyHash, v.IssuedAtMs, v.ExpiresAtMs)
+	*s = v
+	return nil
 }

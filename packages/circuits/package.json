@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.0.0",
   "scripts": {
-    "check": "go test ./...",
-    "compile": "go run ./cmd/nitro-proof compile"
+    "check": "go test -p 1 -parallel 1 ./...",
+    "compile": "go run ./cmd/prover compile"
   }
 }

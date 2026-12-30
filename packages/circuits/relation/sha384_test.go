@@ -40,7 +40,7 @@ func TestSHA384Padding(t *testing.T) {
 			for i, b := range sha512.Sum384(raw) {
 				w.Digest[i] = b
 			}
-			if err := test.IsSolved(&hashOracle{}, &w, ecc.BN254.ScalarField()); err != nil {
+			if err := test.IsSolved(&hashOracle{}, &w, ecc.BLS12_381.ScalarField()); err != nil {
 				t.Fatal(err)
 			}
 		})
