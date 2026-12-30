@@ -50,10 +50,10 @@ export default $config({
     const configPath = process.env["NANOFETCH_CONFIG"]
       ? resolve(rootDir, process.env["NANOFETCH_CONFIG"])
       : join(rootDir, "nanofetch.config.json");
-    const { gatewayConfig, loadConfig } = await import("./scripts/nf/config.ts");
+    const { gatewayConfig, loadConfig, validateDeploymentStage } = await import("./scripts/nf/config.ts");
     const { config: cfg } = loadConfig(configPath);
     const serviceOnly = process.env["NANOFETCH_SERVICE_ONLY"] === "1";
-    if ($cli.command === "deploy" && !serviceOnly) {
+    if (!cfg.deployment && $cli.command === "deploy" && !serviceOnly) {
       const { fetchOrLocateProofRelease } = await import("./scripts/nf/proof.ts");
       const release = await fetchOrLocateProofRelease(cfg, { localOnly: true });
       if (!release.ok) throw new Error(release.errors.join(" "));
@@ -65,6 +65,21 @@ export default $config({
     const tags = { Project: variantId, Stage: stage, ManagedBy: "sst" };
     const boundary = process.env["AWS_RUNTIME_PERMISSIONS_BOUNDARY"]?.trim();
     const roleScope = boundary ? { path: "/" + variantId + "-" + stage + "/", permissionsBoundary: boundary } : {};
+    // Shared internal & operator secrets (one set across AWS and Cloudflare!)
+    const proverToken = new sst.Secret("ProverToken");
+    const fleetControlToken = new sst.Secret("FleetControlToken");
+    const verifierToken = new sst.Secret("VerifierToken");
+
+    validateDeploymentStage(cfg, stage, tier);
+    if (cfg.deployment && (serviceOnly || process.env.NANOFETCH_DOMAIN || process.env.NANOFETCH_ALLOWED_CIDR || process.env.NANOFETCH_HOST_MARKET)) {
+      throw new Error("V1 requires an isolated full stack without domain, ingress or market overrides.");
+    }
+    const pool = cfg.deployment
+      ? await (await import("./infra/nitro.ts")).nitroPool(cfg, proverToken, fleetControlToken, verifierToken, roleScope)
+      : await betaPool();
+    const awsOutputs = pool.outputs;
+
+    async function betaPool() {
     const hostTags = { ...tags, Role: "nitro-prover" };
     const region = aws.getRegionOutput().name;
 
@@ -99,11 +114,6 @@ export default $config({
     ])).join(",");
     const vkPin = cfg.trust.proofRelease.vkSha256;
     const manifestPin = cfg.trust.proofRelease.manifestSha256;
-
-    // Shared internal & operator secrets (one set across AWS and Cloudflare!)
-    const proverToken = new sst.Secret("ProverToken");
-    const fleetControlToken = new sst.Secret("FleetControlToken");
-    const verifierToken = new sst.Secret("VerifierToken");
 
     // ---- 1. AWS Artifact Bucket & IAM for Nitro EC2 ----
     const bucket = new aws.s3.Bucket("ArtifactBucket", {
@@ -421,6 +431,18 @@ ${bootstrap}`,
       instanceProfileName: profile.name,
     };
 
+    return { outputs: { ...awsOutputs, collectorUrl: proxyStage.invokeUrl }, bindings: {
+      NANOFETCH_FLEET_CONTROL_URL: fleetControl ? fleetControl.url : "",
+      NANOFETCH_FLEET_IDLE_SECONDS: String(process.env["NANOFETCH_FLEET_IDLE_SECONDS"]?.trim() === "0"
+        ? 0 : positiveInt("NANOFETCH_FLEET_IDLE_SECONDS", hostPolicy.idleSeconds)),
+      NANOFETCH_VERIFIER_URL: verifierUrl,
+      NANOFETCH_VK_SHA256: vkPin,
+      NANOFETCH_MANIFEST_SHA256: manifestPin,
+      NANOFETCH_CA_WINDOWS: JSON.stringify(cfg.trust.ca.windows),
+      TRUSTED_CA_HASHES: caHashes,
+    } };
+    }
+
     if (tier === "prover-only") {
       return awsOutputs;
     }
@@ -445,6 +467,9 @@ ${bootstrap}`,
       if (!/^[^\s<>@]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(sender)) {
         throw new Error("Cloudflare Email Sending requires a plain sender address in AUTH_EMAIL_FROM or gateway.admin.emailFrom.");
       }
+    }
+    // An isolated stage can use an existing sender, but must never alter shared DNS.
+    if (!cfg.deployment && cloudflareEmail && sender) {
       // A service-only deploy targets GatewayApp and can skip AdminEmailDomain.
       if ($cli.command === "deploy" && sender.toLowerCase().endsWith("@nanofetch.dev")) {
         const { execFileSync } = await import("node:child_process");
@@ -464,7 +489,7 @@ ${bootstrap}`,
     const hasWebDist = existsSync(join(webDistDir, "index.html"));
 
     const corsEnv = process.env["CORS_ORIGINS"]?.trim();
-    const gateway = proxyStage.invokeUrl.apply(url => gatewayConfig(cfg, {
+    const gateway = awsOutputs.collectorUrl.apply(url => gatewayConfig(cfg, {
       collectorUrl: cfg.gateway.collectorUrl || url,
       recipient: process.env["MPP_RECIPIENT"]?.trim() || cfg.gateway.payments.recipient || "",
       realm: process.env["MPP_REALM"]?.trim() || cfg.gateway.payments.realm || variantId,
@@ -497,8 +522,7 @@ ${bootstrap}`,
           }
         : {}),
       link: [
-        verifierToken,
-        fleetControlToken,
+        ...(cfg.deployment ? [] : [verifierToken, fleetControlToken]),
         authSecret,
         authResendKey,
         adminApiToken,
@@ -509,13 +533,16 @@ ${bootstrap}`,
           args.bindings = $resolve(args.bindings ?? []).apply((bindings) => [
             // SST makes environment values plain text unless we mark the secret bindings here.
             ...bindings.map(binding =>
-              binding.name === "NANOFETCH_COLLECTOR_TOKEN" || binding.name === "MPP_SECRET_KEY"
+              binding.name === "NANOFETCH_COLLECTOR_TOKEN" || binding.name === "NANOFETCH_FLEET_TOKEN" || binding.name === "MPP_SECRET_KEY"
                 ? { ...binding, type: "secret_text" }
                 : binding),
+            ...(cfg.deployment?.publisher ? [{
+              name: "NANOFETCH_PUBLISHER", type: "service", service: cfg.deployment.publisher,
+            }] : []),
             { name: "SERVICE_DB", type: "d1", databaseId: db.databaseId },
             { name: "EVIDENCE_BUCKET", type: "r2_bucket", bucketName: evidenceBucket.name },
             { name: "PREVIEW_CACHE", type: "kv_namespace", namespaceId: previewCache.namespaceId },
-            ...(emailSetup ? [{
+            ...(cloudflareEmail && sender ? [{
               name: "ADMIN_EMAIL", type: "send_email", allowedSenderAddresses: [sender],
               ...(adminEmails.trim() ? { allowedDestinationAddresses: adminEmails.split(",").map(s => s.trim().toLowerCase()).filter(Boolean) } : {}),
             }] : []),
@@ -527,15 +554,7 @@ ${bootstrap}`,
       environment: {
         NANOFETCH_COLLECTOR_TOKEN: proverToken.value,
         MPP_SECRET_KEY: mppSecretKey.value,
-        NANOFETCH_FLEET_CONTROL_URL: fleetControl ? fleetControl.url : "",
-        NANOFETCH_FLEET_IDLE_SECONDS: String(process.env["NANOFETCH_FLEET_IDLE_SECONDS"]?.trim() === "0"
-          ? 0
-          : positiveInt("NANOFETCH_FLEET_IDLE_SECONDS", hostPolicy.idleSeconds)),
-        NANOFETCH_VERIFIER_URL: verifierUrl,
-        NANOFETCH_VK_SHA256: vkPin,
-        NANOFETCH_MANIFEST_SHA256: manifestPin,
-        NANOFETCH_CA_WINDOWS:JSON.stringify(cfg.trust.ca.windows),
-        TRUSTED_CA_HASHES: caHashes,
+        ...pool.bindings,
         ADMIN_EMAILS: adminEmails,
         AUTH_EMAIL_FROM: sender,
         AUTH_URL: origin,

@@ -1,6 +1,7 @@
 import type { D1Database, D1PreparedStatement } from "worker-types";
 import { authorizationTerms, type Product } from "@nanofetch/sdk";
 import { sha256, stringToBytes } from "viem";
+import { archiveScope } from "./archive.ts";
 import type { GatewayConfig } from "./config.ts";
 import { checkSettled, paymentOffer, type Payment } from "./payments.ts";
 
@@ -12,6 +13,7 @@ export interface PurchaseParams {
   product: Product;
   terms: string;
   run: () => Promise<Response>;
+  eligible?: () => boolean;
   stage?: (body: string, claim: { buyer: string; id: string }) => Promise<D1PreparedStatement[]>;
 }
 
@@ -50,7 +52,7 @@ function deliver(outcome: Outcome) {
 }
 
 function bind(params: PurchaseParams, method: Identity["method"]) {
-  return JSON.stringify([params.terms, authorizationTerms(params.config.access, method, params.product)]);
+  return JSON.stringify([archiveScope(params.config), params.config.pool?.sharingGroup ?? "", params.terms, authorizationTerms(params.config.access, method, params.product)]);
 }
 
 async function authenticate(params: PurchaseParams): Promise<Identity | Response> {
@@ -209,6 +211,9 @@ export async function purchase(params: PurchaseParams): Promise<Response> {
     const body = await response.text();
     const outcome: Outcome = { body, headers: [...headers] };
     const records = await stage?.(body, claim) ?? [];
+    if (params.eligible && !params.eligible()) {
+      return error(504, "DEADLINE_EXCEEDED", "The observation expired before settlement.");
+    }
     const now = Date.now();
     if (identity.method === "api") {
       const update = db.prepare(`UPDATE purchases SET status = 'success', outcome_object = ?, lease_until_ms = NULL

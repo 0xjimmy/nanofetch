@@ -20,7 +20,10 @@ async function platform(settings: GatewayConfig, coordinator: boolean) {
   if (coordinator) {
     await ensureBuild();
     const harness = createTestHarness({ root, workers: [{
-      configPath: "wrangler.jsonc", vars: { NANOFETCH_GATEWAY_CONFIG: JSON.stringify(settings) },
+      configPath: "wrangler.jsonc", vars: {
+        NANOFETCH_GATEWAY_CONFIG: JSON.stringify(settings),
+        ...(settings.pool && { NANOFETCH_POOL_CONFIG: JSON.stringify(settings.pool) }),
+      },
     }] });
     try {
       await harness.listen();
@@ -54,10 +57,12 @@ export async function bindings({
   const { env, dispose } = await platform(settings, coordinator);
   try {
     const db = env.SERVICE_DB;
-    const sql = await Bun.file(join(root, "migrations/0001_init.sql")).text();
+    const sql = (await Promise.all(["0001_init.sql", "0002_pool.sql"].map(file => Bun.file(join(root, "migrations", file)).text()))).join("\n");
     await db.batch(sql.split(";").filter(s => s.trim()).map(s => db.prepare(s)));
     const api = createApiApp();
-    const worker: WorkerEnv = Object.assign(env, { NANOFETCH_GATEWAY_CONFIG: settings });
+    const worker: WorkerEnv = Object.assign(env, {
+      NANOFETCH_GATEWAY_CONFIG: settings, ...(settings.pool && { NANOFETCH_POOL_CONFIG: JSON.stringify(settings.pool) }),
+    });
     const gateway = async (request: Request) => api.fetch(request, worker);
     const request = (path: string, init?: RequestInit) => gateway(new Request(origin + "/api/" + path, init));
     return { env: worker, db, settings, gateway, request, [Symbol.asyncDispose]: dispose };

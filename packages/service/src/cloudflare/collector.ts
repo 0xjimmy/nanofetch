@@ -1,17 +1,19 @@
+import { bytesToHex, hexToBytes } from "viem";
 import type { DurableObjectState } from "@cloudflare/workers-types";
 import {
-  canonicalJson, hashPolicy, parseObservation, parsePolicy, parseSession, parseStrictJson, PolicyError,
-  type Hash, type HealthResponse, type ObservationResult, type Policy, type SessionRecord,
+  canonicalJson, hashPolicy, parseObservation, parsePolicy, parseSession, PolicyError,
+  type Hash, type ObservationResult, type Policy, type SessionRecord,
 } from "@nanofetch/sdk";
-import { error, InvalidRequest, PayloadTooLarge, readBoundedBytes, readJson, record, timestamp } from "../routes/api/validation.ts";
-import { createArchive, workKey } from "./archive.ts";
+import { error, InvalidRequest, PayloadTooLarge, readJson, record, timestamp } from "../routes/api/validation.ts";
+import { archiveScope, createArchive, workKey } from "./archive.ts";
 import { readGatewayConfig, type GatewayConfig, type WorkerEnv } from "./config.ts";
-import { verifyCollectedObservation } from "./verifier.ts";
+import { LostAdmission, poolApi, sameBoot, type Work } from "./pool-api.ts";
+import { Renewal } from "./renewal.ts";
+import { verifierReady, verifyCollectedObservation } from "./verifier.ts";
 
-type Work = { policy: Policy; policyHash: Hash };
 type Collected = { result: ObservationResult; session: SessionRecord };
 type Failure = { status: number; code: string; message: string };
-const unavailable = { status: 502, code: "COLLECTOR_UNAVAILABLE", message: "The observation collector is unavailable." };
+const unavailable = { status: 503, code: "COLLECTOR_UNAVAILABLE", message: "The observation collector is unavailable." };
 const unconfigured = () => error(503, "COLLECTOR_UNAVAILABLE", "No observation collector is configured for this gateway.");
 const timeout = () => error(504, "DEADLINE_EXCEEDED", "No observation met the cutoff before the deadline.");
 
@@ -40,82 +42,112 @@ export function isLive(config: GatewayConfig, { result, session }: Collected, cu
     (result.payload.length - 2) / 2 <= (config.limits.maxPayloadBytes ?? 65_536);
 }
 
-function collectorHeaders(env: WorkerEnv) {
-  const headers = new Headers({ Accept: "application/json" });
-  if (env.NANOFETCH_COLLECTOR_TOKEN) headers.set("Authorization", "Bearer " + env.NANOFETCH_COLLECTOR_TOKEN);
-  return headers;
+export function coordinator(env: WorkerEnv, config: GatewayConfig) {
+  return env.POOL_COORDINATOR.getByName("pool:" + config.deployment);
 }
 
-async function probe(env: WorkerEnv, config: GatewayConfig): Promise<HealthResponse["collector"]> {
-  if (!config.collectorUrl) return "unconfigured";
-  try {
-    const response = await fetch(config.collectorUrl.replace(/\/$/, "") + "/health", {
-      headers: collectorHeaders(env), redirect: "manual", signal: AbortSignal.timeout(2000),
+type Outcome = Collected | Failure;
+
+export class CollectionQueue {
+  private readonly pending = new Map<string, Promise<Outcome>>();
+  private readonly queue: (() => void)[] = [];
+  private running = 0;
+
+  enqueue(id: string, start: () => Promise<Outcome>): Promise<Outcome> {
+    const existing = this.pending.get(id);
+    if (existing) return existing;
+    if (this.pending.size >= 32) return Promise.resolve(unavailable);
+    const pending = new Promise<Outcome>(resolve => {
+      const run = () => {
+        ++this.running;
+        void start().catch(() => unavailable).then(outcome => {
+          this.pending.delete(id);
+          --this.running;
+          this.queue.shift()?.();
+          resolve(outcome);
+        });
+      };
+      if (this.running < 2) run();
+      else this.queue.push(run);
     });
-    if (response.ok && response.headers.get("Content-Type")?.includes("application/json")) {
-      const health = parseStrictJson(await readBoundedBytes(response, 16_384));
-      return record(health) && health.ready !== false && health.ok !== false ? "ready" : "unavailable";
-    }
-    await response.body?.cancel();
-    return response.ok ? "ready" : "unavailable";
-  } catch {
-    return "unavailable";
+    this.pending.set(id, pending);
+    return pending;
   }
-}
-
-async function observe(env: WorkerEnv, config: GatewayConfig, work: Work, timeoutMs: number,
-  jobId: string, generation: number): Promise<Collected | Failure> {
-  const headers = collectorHeaders(env);
-  headers.set("Content-Type", "application/json");
-  const response = await fetch(config.collectorUrl.replace(/\/$/, "") + "/observe", {
-    method: "POST", headers, redirect: "manual", signal: AbortSignal.timeout(timeoutMs),
-    body: JSON.stringify({ command: "collect", jobId, generation, ...work, limits: config.limits }),
-  });
-  if (response.status !== 200 || response.redirected) {
-    await response.body?.cancel();
-    return unavailable;
-  }
-  const data = parseStrictJson(await readBoundedBytes(response, 1_048_576));
-  if (!record(data)) return unavailable;
-  const result = parseObservation(data.result);
-  if ((result.payload.length - 2) / 2 > (config.limits.maxPayloadBytes ?? 65_536)) {
-    return { status: 502, code: "INVALID_PAYLOAD", message: "The payload exceeds the gateway limit." };
-  }
-  const session = data.session === undefined
-    ? await (await createArchive(env.SERVICE_DB, env.EVIDENCE_BUCKET, config)).session(result.keyHash)
-    : parseSession(data.session);
-  if (!session) return { status: 502, code: "SESSION_NOT_FOUND", message: "The collector session is missing." };
-  const check = await verifyCollectedObservation({ ...work, result, session });
-  if (!check.ok) return { status: check.code === "VERIFIER_UNAVAILABLE" ? 503 : 502, code: check.code, message: check.message };
-  return { result, session };
-}
-
-async function dispatch(env: WorkerEnv, config: GatewayConfig, work: Work, key: Uint8Array): Promise<Collected | Failure> {
-  const db = env.SERVICE_DB;
-  const timeoutMs = Math.min(work.policy.time.maxRequestDurationMs + 5000, config.deadlineSeconds * 1000);
-  const jobId = key.toHex();
-  const now = Date.now();
-  const generation = await db.prepare(`INSERT INTO jobs (job_id, work_key, status, lease_until_ms, attempt_generation)
-    VALUES (?, ?, 'running', ?, 1)
-    ON CONFLICT(job_id) DO UPDATE SET status = 'running', lease_until_ms = excluded.lease_until_ms,
-      attempt_generation = attempt_generation + 1
-    WHERE lease_until_ms IS NULL OR lease_until_ms <= ? RETURNING attempt_generation`)
-    .bind(jobId, key, now + timeoutMs + 5000, now).first<number>("attempt_generation");
-  if (!generation) return { ...unavailable, status: 503 };
-
-  const outcome = await observe(env, config, work, timeoutMs, jobId, generation).catch(() => unavailable);
-  const finished = Date.now();
-  const update = await db.prepare(`UPDATE jobs SET status = ?, lease_until_ms = NULL
-    WHERE job_id = ? AND attempt_generation = ? AND status = 'running' AND lease_until_ms > ?`)
-    .bind("result" in outcome ? "complete" : "failed", jobId, generation, finished).run();
-  return update.meta.changes === 1 ? outcome : unavailable;
 }
 
 export class PoolCoordinator {
   private previews: number[] = [];
-  private readonly pending = new Map<string, Promise<Collected | Failure>>();
+  private readonly queue = new CollectionQueue();
+  private waiters = 0;
+  private renewal?: Renewal;
 
-  constructor(private readonly state: Pick<DurableObjectState, "waitUntil">, private readonly env: WorkerEnv) {}
+  constructor(private readonly state: Pick<DurableObjectState, "waitUntil" | "storage">, private readonly env: WorkerEnv) {}
+
+  private config() {
+    return readGatewayConfig(this.env.NANOFETCH_GATEWAY_CONFIG, this.env.NANOFETCH_POOL_CONFIG);
+  }
+
+  private scheduler(config: GatewayConfig) {
+    if (!config.pool) throw new Error("Missing pool.");
+    return this.renewal ??= new Renewal(this.state.storage, this.env, config, config.pool);
+  }
+
+  async alarm() {
+    const config = this.config();
+    if (config.pool) await this.scheduler(config).tick();
+  }
+
+  private async dispatch(config: GatewayConfig, work: Work, key: Uint8Array, deadline: number, retry = true): Promise<Outcome> {
+    const { env } = this;
+    const pool = config.pool;
+    if (!pool || Date.now() >= deadline || !verifierReady(env, pool.manifestDigest)) return unavailable;
+    const scheduler = this.scheduler(config);
+    const duration = work.policy.time.maxRequestDurationMs + 5000;
+    const active = await scheduler.select(deadline, duration);
+    if (!active) {
+      this.state.waitUntil(scheduler.tick());
+      return unavailable;
+    }
+    const { key: selector, session } = active;
+    const { replicaId, bootGeneration, sessionGeneration, keyHash } = selector;
+    const scope = archiveScope(config);
+    const id = bytesToHex(key).slice(2);
+    const now = Date.now();
+    const expiry = Math.min(deadline, now + duration);
+    if (expiry <= now || expiry >= session.expiresAtMs) return unavailable;
+    const db = env.SERVICE_DB;
+    const generation = await db.prepare(`INSERT INTO jobs (scope, job_id, work_key, status, lease_until_ms,
+        attempt_generation, replica, boot_generation, session_generation, key_hash)
+      VALUES (?, ?, ?, 'running', ?, 1, ?, ?, ?, ?)
+      ON CONFLICT(scope, job_id) DO UPDATE SET status = 'running', lease_until_ms = excluded.lease_until_ms,
+        attempt_generation = attempt_generation + 1, replica = excluded.replica, boot_generation = excluded.boot_generation,
+        session_generation = excluded.session_generation, key_hash = excluded.key_hash
+      WHERE lease_until_ms IS NULL OR lease_until_ms <= ? RETURNING attempt_generation`)
+      .bind(scope, id, key, expiry, replicaId, bootGeneration, sessionGeneration, hexToBytes(keyHash), now)
+      .first<number>("attempt_generation");
+    if (!generation) return unavailable;
+    const api = poolApi(env, config, pool);
+    let lost = false;
+    let outcome: Outcome = unavailable;
+    try {
+      if (session.expiresAtMs <= Date.now() + duration) return unavailable;
+      const result = await api.collect(selector, work, id, generation, expiry);
+      const check = await verifyCollectedObservation({ env, ...work, result, session });
+      if (!check.ok) outcome = { status: check.code === "VERIFIER_UNAVAILABLE" ? 503 : 502, code: check.code, message: check.message };
+      else if (sameBoot(await api.inventory(expiry), selector) && isLive(config, { result, session }, 1)) outcome = { result, session };
+    } catch (cause) {
+      lost = cause instanceof LostAdmission;
+    } finally {
+      const update = await db.prepare(`UPDATE jobs SET status = ?, lease_until_ms = NULL
+        WHERE scope = ? AND job_id = ? AND attempt_generation = ? AND status = 'running' AND lease_until_ms > ?
+        AND replica = ? AND boot_generation = ? AND session_generation = ? AND key_hash = ?`)
+        .bind("result" in outcome ? "complete" : "failed", scope, id, generation, Date.now(), replicaId, bootGeneration,
+          sessionGeneration, hexToBytes(keyHash)).run();
+      if (update.meta.changes !== 1 || Date.now() >= expiry) outcome = unavailable;
+    }
+    if (lost && retry && Date.now() < deadline) return this.dispatch(config, work, key, deadline, false);
+    return outcome;
+  }
 
   async fetch(request: Request) {
     const path = new URL(request.url).pathname;
@@ -126,13 +158,25 @@ export class PoolCoordinator {
       this.previews.push(now);
       return new Response(null, { status: 204 });
     }
-    const config = readGatewayConfig(this.env.NANOFETCH_GATEWAY_CONFIG);
-    if (request.method === "GET" && path === "/health") return Response.json({ collector: await probe(this.env, config) });
-    if (request.method !== "POST" || path !== "/collect") return new Response(null, { status: 404 });
-    if (!config.collectorUrl) return unconfigured();
-
     try {
-      return await this.collect(request, config);
+      const config = this.config();
+      if (!config.collectorUrl || !config.pool) return unconfigured();
+      if (request.method === "GET" && path === "/health") {
+        const active = await this.scheduler(config).select(Date.now() + 5000, 5000);
+        return Response.json({ collector: active ? "ready" : "unavailable" });
+      }
+      if (request.method === "POST" && path === "/tick") {
+        if (await this.state.storage.get("pool")) this.state.waitUntil(this.scheduler(config).tick());
+        return new Response(null, { status: 204 });
+      }
+      if (request.method !== "POST" || path !== "/collect") return new Response(null, { status: 404 });
+      if (this.waiters >= 128) return error(503, unavailable.code, unavailable.message);
+      ++this.waiters;
+      try {
+        return await this.collect(request, config);
+      } finally {
+        --this.waiters;
+      }
     } catch (cause) {
       if (cause instanceof InvalidRequest || cause instanceof PolicyError || cause instanceof PayloadTooLarge) {
         return error(400, "INVALID_REQUEST", "Invalid collection request.");
@@ -152,23 +196,24 @@ export class PoolCoordinator {
     if (denied) return denied;
     const cutoff = timestamp(body.cutoff);
     const deadline = Math.min(timestamp(body.deadlineMs), Date.now() + config.deadlineSeconds * 1000);
-    const key = await workKey(config.deployment, policyHash);
-    const id = key.toHex();
+    if (!config.pool) return unconfigured();
+    const key = await workKey(config.pool, policy);
+    const id = bytesToHex(key).slice(2);
     while (Date.now() < deadline) {
-      let pending = this.pending.get(id);
-      if (!pending) {
-        pending = dispatch(this.env, config, work, key)
-          .catch(() => ({ ...unavailable, status: 503 }))
-          .finally(() => this.pending.delete(id));
-        this.pending.set(id, pending);
-        this.state.waitUntil(pending);
-      }
+      const pending = this.queue.enqueue(id, async () => {
+        if (Date.now() >= deadline) return { ...unavailable, status: 504 };
+        const outcome = await this.dispatch(config, work, key, deadline);
+        return Date.now() >= deadline ? { ...unavailable, status: 504 } : outcome;
+      });
+      this.state.waitUntil(pending);
       // A buyer can time out without cancelling collection for the other waiters.
       let timer: ReturnType<typeof setTimeout> | undefined;
       const remaining = Math.max(0, deadline - Date.now());
       const expired = new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), remaining); });
       const outcome = await Promise.race([pending, expired]).finally(() => clearTimeout(timer));
       if (!outcome || Date.now() >= deadline) return timeout();
+      // A previous waiter's lease may have ended while a later buyer still has time.
+      if ("status" in outcome && outcome.status === 504) continue;
       if ("status" in outcome) return error(outcome.status, outcome.code, outcome.message);
       if (isLive(config, outcome, cutoff)) return Response.json(outcome);
       if (cutoff >= deadline) break;
@@ -181,29 +226,38 @@ export class PoolCoordinator {
 
 export async function collect(env: WorkerEnv, config: GatewayConfig, work: Work, cutoff: number,
   deadlineMs: number): Promise<Collected | Response> {
-  if (!config.collectorUrl) return unconfigured();
-  const key = await workKey(config.deployment, work.policyHash);
-  const coordinator = env.POOL_COORDINATOR.getByName(key.toHex());
+  if (!config.collectorUrl || !config.pool) return unconfigured();
+  if (deadlineMs <= Date.now()) return timeout();
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const response = await coordinator.fetch("https://pool/collect", {
-      method: "POST", body: JSON.stringify({ ...work, cutoff, limits: config.limits, deadlineMs }),
+    const reply = coordinator(env, config).fetch("https://pool/collect", {
+      method: "POST", body: JSON.stringify({ ...work, cutoff, deadlineMs }),
     });
+    const expired = new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), deadlineMs - Date.now()); });
+    const response = await Promise.race([reply, expired]);
+    if (!response) return timeout();
     const data: unknown = await response.json();
     if (!response.ok) return Response.json(data, { status: response.status });
     if (!record(data)) return error(502, unavailable.code, unavailable.message);
     const item = { result: parseObservation(data.result), session: parseSession(data.session) };
     return Date.now() < deadlineMs && isLive(config, item, cutoff) ? item : timeout();
   } catch {
-    return error(503, unavailable.code, unavailable.message);
+    return Date.now() >= deadlineMs ? timeout() : error(503, unavailable.code, unavailable.message);
+  } finally {
+    clearTimeout(timer);
   }
 }
 
 export async function refreshTrackedFeeds(env: WorkerEnv) {
-  const config = readGatewayConfig(env.NANOFETCH_GATEWAY_CONFIG);
-  if (!config.collectorUrl || !config.tracked.some(feed => feed.intervalSeconds)) return;
+  const config = readGatewayConfig(env.NANOFETCH_GATEWAY_CONFIG, env.NANOFETCH_POOL_CONFIG);
+  const pool = config.pool;
+  if (!config.collectorUrl || !pool) return;
+  await coordinator(env, config).fetch("https://pool/tick", { method: "POST" });
+  if (!config.tracked.some(feed => feed.intervalSeconds)) return;
   const rows = await env.SERVICE_DB.prepare("SELECT policy_hash FROM paused_feeds").all<{ policy_hash: Hash }>();
   const paused = new Set(rows.results.map(row => row.policy_hash));
-  const jobs = config.tracked.filter(feed => feed.intervalSeconds && !paused.has(feed.policyHash));
+  const approved = new Set(config.approvedSources);
+  const jobs = config.tracked.filter(feed => feed.intervalSeconds && approved.has(feed.policyHash) && !paused.has(feed.policyHash));
   if (!jobs.length) return;
   const archive = await createArchive(env.SERVICE_DB, env.EVIDENCE_BUCKET, config);
   const now = Date.now();
@@ -216,6 +270,11 @@ export async function refreshTrackedFeeds(env: WorkerEnv) {
         if (((await archive.latest(policyHash))?.observedAtMs ?? 0) > cutoff) continue;
         const policy = await archive.policy(policyHash);
         if (!policy || admission(config, { policy, policyHash })) continue;
+        const key = await workKey(pool!, policy);
+        const claim = await env.SERVICE_DB.prepare(`INSERT INTO schedules (scope, work_key, interval_start_ms)
+          VALUES (?, ?, ?) ON CONFLICT(scope, work_key) DO UPDATE SET interval_start_ms = excluded.interval_start_ms
+          WHERE interval_start_ms < excluded.interval_start_ms`).bind(archiveScope(config), key, cutoff + 1).run();
+        if (!claim.meta.changes) continue;
         const item = await collect(env, config, { policy, policyHash }, cutoff, Date.now() + config.deadlineSeconds * 1000);
         if (item instanceof Response) {
           console.warn("Scheduled collection failed", policyHash, item.status);

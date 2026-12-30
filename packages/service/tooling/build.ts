@@ -34,7 +34,7 @@ async function buildWithLinkValidation() {
       configPath, persist: false,
     });
     try {
-      const sql = await Bun.file(join(root, "migrations/0001_init.sql")).text();
+      const sql = (await Promise.all(["0001_init.sql", "0002_pool.sql"].map(file => Bun.file(join(root, "migrations", file)).text()))).join("\n");
       await proxy.env.SERVICE_DB.batch(sql.split(";").filter(s => s.trim()).map(s => proxy.env.SERVICE_DB.prepare(s)));
       const api = createApiApp();
       const env = {
