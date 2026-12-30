@@ -1,11 +1,12 @@
 import { hashPolicy, parseResponse as parseExactResponse, ResponseNumber, type Hash, type Policy } from "@nanofetch/sdk";
-import { useSignal } from "@preact/signals";
+import { useSignal, type ReadonlySignal } from "@preact/signals";
 import { useEffect, useRef } from "preact/hooks";
 import { approvedRequest, previewTransport } from "./draft";
 
 type Transport = Policy["transport"];
 type Preview =
-  | { kind: "Example" | "Pasted"; text: string }
+  | { kind: "Example"; text: string }
+  | { kind: "Pasted"; text: string; pastedAtMs?: number }
   | { kind: "Fetched"; text: string; fetchedAtMs: number }
   | { kind: "Loading"; text: "" }
   | { kind: "Failed"; text: ""; error: string };
@@ -35,12 +36,22 @@ function prettyExact(value: unknown, indent = 0): string {
   return JSON.stringify(value);
 }
 
+function compactExact(value: unknown): string {
+  if (value instanceof ResponseNumber) return value.source;
+  if (Array.isArray(value)) return "[" + value.map(item => compactExact(item)).join(",") + "]";
+  if (value && typeof value === "object") {
+    return "{" + Object.entries(value).map(([k, v]) => JSON.stringify(k) + ":" + compactExact(v)).join(",") + "}";
+  }
+  return JSON.stringify(value);
+}
+
 export async function fetchPreview(transport: Transport, signal: AbortSignal): Promise<Preview> {
   const response = await fetch("/api/preview", {
     signal, method: "POST", redirect: "error", credentials: "omit", referrerPolicy: "no-referrer", headers: { "Content-Type": "application/json" },
     body: JSON.stringify(previewRequest(transport)),
   });
-  const result = parseExactResponse(await response.text());
+  const raw = await response.text();
+  const result = parseExactResponse(raw);
   if (result && typeof result === "object" && !(result instanceof ResponseNumber)) {
     if ("error" in result) {
       const { error } = result;
@@ -52,7 +63,8 @@ export async function fetchPreview(transport: Transport, signal: AbortSignal): P
     if (response.ok && "data" in result && "fetchedAtMs" in result && result.fetchedAtMs instanceof ResponseNumber) {
       const fetchedAtMs = Number(result.fetchedAtMs.source);
       if (Number.isSafeInteger(fetchedAtMs) && fetchedAtMs > 0 && fetchedAtMs <= 8640000000000000) {
-        return { kind: "Fetched", text: prettyExact(result.data), fetchedAtMs };
+        const text = raw.length <= 32_768 ? prettyExact(result.data) : compactExact(result.data);
+        return { kind: "Fetched", text, fetchedAtMs };
       }
     }
   }
@@ -86,16 +98,28 @@ export function usePreview(initial: Transport) {
     controller.signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
   }
 
+  function reset(transport: Transport, autoFetch = false) {
+    if (autoFetch && previewTransport(transport)) return load(transport, 0);
+    cancel();
+    state.value = autoFetch ? { kind: "Pasted", text: "" } : example(transport);
+  }
+
   function change(transport: Transport) {
+    const sample = state.peek();
+    if (sample.kind === "Pasted" && sample.text.trim()) return cancel();
     if (previewTransport(transport)) load(transport, 450);
     else paste("");
   }
 
   function paste(text: string) {
     cancel();
-    state.value = { kind: "Pasted", text };
+    state.value = { kind: "Pasted", text, pastedAtMs: Date.now() };
   }
-  return { state: state.value, change, load, paste, cancel };
+  return {
+    get state() { return state.value; },
+    signal: state as ReadonlySignal<Preview>,
+    reset, change, load, paste, cancel,
+  };
 }
 
 export function usePolicyHash(policy: Policy, invalid = false) {
@@ -103,12 +127,15 @@ export function usePolicyHash(policy: Policy, invalid = false) {
   useEffect(() => {
     if (invalid) return;
     let active = true;
-    hashPolicy(policy).then(hash => {
-      if (active) digest.value = { policy, hash };
-    }, () => {
-      if (active) digest.value = { policy, hash: "" };
-    });
-    return () => { active = false; };
+    const delay = digest.peek() ? 150 : 0;
+    const timer = setTimeout(() => {
+      hashPolicy(policy).then(hash => {
+        if (active) digest.value = { policy, hash };
+      }, () => {
+        if (active) digest.value = { policy, hash: "" };
+      });
+    }, delay);
+    return () => { active = false; clearTimeout(timer); };
   }, [policy, invalid]);
   return !invalid && digest.value?.policy === policy ? digest.value.hash : undefined;
 }

@@ -1,5 +1,5 @@
 import { getAddress, isAddress, zeroAddress, type Address, type Hash } from "viem";
-import type { D1Database, DurableObjectNamespace, KVNamespace, R2Bucket } from "worker-types";
+import type { D1Database, DurableObjectNamespace, KVNamespace, R2Bucket } from "@cloudflare/workers-types";
 import { parseAccess, type PublicAccess } from "@nanofetch/sdk";
 
 export type PaymentPresetId = "base-sepolia-usdc" | "base-mainnet-usdc" | "custom";

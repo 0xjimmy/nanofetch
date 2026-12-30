@@ -1,7 +1,6 @@
 import { batch, useSignal, useSignalEffect } from "@preact/signals";
 import { useRef } from "preact/hooks";
 import { LayoutGrid, List, Plus } from "@/lib/icons";
-import { matchesFeed } from "@/lib/feeds";
 import { FeedGlyph } from "@/components/feed-glyph";
 import { FeedPicker } from "@/components/feed-picker";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -14,7 +13,7 @@ import { Empty, EmptyTitle } from "@/components/ui/empty";
 import { TableCell, TableRow } from "@/components/ui/table";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { DataTable, usePublicData } from "@/layout";
-import { feedUnit, formatValue } from "../../feed-meta";
+import { feedUnit, formatValue, matchesFeed, sourceName } from "../../feed-meta";
 import { feedNumber, loadFeeds, type Preview } from "./data";
 import { areaHeights } from "./series";
 import { ObservedTime, UseFeed } from "./shared";
@@ -31,6 +30,7 @@ function CollectionItem({ item, grid }: { item: Preview; grid: boolean }) {
   const inspecting = hovered.value || focused.value;
   const sample = inspecting ? trend[Math.min(index.value, trend.length - 1)] : undefined;
   const unit = feedUnit(feed.label);
+  const source = <Badge variant="secondary">{sourceName(feed)}</Badge>;
   function price(value: number | null) {
     return value === null ? "Missing" : formatValue(feed.label, value);
   }
@@ -62,8 +62,8 @@ function CollectionItem({ item, grid }: { item: Preview; grid: boolean }) {
 
   if (grid) return <Card class="min-w-0">
     <CardContent class="space-y-4">
-      <div class="actions justify-between">{name}{unit && <Badge variant="secondary">{unit}</Badge>}</div>
-      <p class="muted break-words">{feed.category} · {feed.source}</p>
+      {name}
+      <div class="actions">{source}{unit && <Badge variant="secondary">{unit}</Badge>}</div>
       {reading}
       {chart}
       <UseFeed feed={feed} />
@@ -83,8 +83,7 @@ function CollectionItem({ item, grid }: { item: Preview; grid: boolean }) {
     });
   }}>
     <TableCell>{name}</TableCell>
-    <TableCell><Badge variant="secondary">{feed.category}</Badge></TableCell>
-    <TableCell>{feed.source}</TableCell>
+    <TableCell>{source}</TableCell>
     <TableCell>{reading}</TableCell>
     <TableCell>{chart}</TableCell>
     <TableCell><UseFeed feed={feed} /></TableCell>
@@ -94,7 +93,7 @@ function CollectionItem({ item, grid }: { item: Preview; grid: boolean }) {
 function Collection({ items, grid }: { items: Preview[]; grid: boolean }) {
   const entries = items.map(item => <CollectionItem key={item.feed.policyHash} item={item} grid={grid} />);
   return grid ? <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">{entries}</div>
-    : <DataTable headings={["Feed", "Category", "Source", "Value", "Recent trend", ""]}>{entries}</DataTable>;
+    : <DataTable headings={["Feed", "Source", "Value", "Recent trend", ""]}>{entries}</DataTable>;
 }
 
 export default function Feeds({ initial, query, initialGrid = false, initialCategory = "All" }: FeedsProps) {
@@ -140,7 +139,7 @@ export default function Feeds({ initial, query, initialGrid = false, initialCate
         </ToggleGroup>
       </div>
     </div>
-    <section id="results" class="min-w-0 space-y-4">
+    <section id="results" class="min-w-0 space-y-4 [&_tr>:nth-child(3)]:table-cell!">
       <h2 class="eyebrow" aria-live="polite">{matches.length} {matches.length === 1 ? "feed" : "feeds"}</h2>
       {failed.value && <Alert variant="destructive"><AlertDescription>Could not refresh values. Retrying in 10 seconds.</AlertDescription></Alert>}
       {!matches.length ? <Empty>

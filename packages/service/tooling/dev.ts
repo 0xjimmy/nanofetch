@@ -37,10 +37,7 @@ function remoteGateway() {
     const { pathname, search, origin } = new URL(request.url);
     const headers = proxyHeaders(request.headers);
     // Preserve same-origin checks across the local Bun to Worker port change.
-    if (local && headers.has("Origin")) {
-      if (headers.get("Origin") !== origin) return new Response(null, { status: 403 });
-      headers.set("Origin", url.origin);
-    }
+    if (local && headers.get("Origin") === origin) headers.set("Origin", url.origin);
     try {
       const response = await fetch(url.origin + pathname + search, {
         method: request.method, headers, body: request.body,

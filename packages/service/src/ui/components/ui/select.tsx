@@ -6,6 +6,7 @@ import { useAnchoredLayer } from "../../lib/anchored-layer";
 import { useControllable } from "../../lib/use-controllable";
 import type { Reactive } from "../../lib/reactive";
 import { Check, ChevronDown } from "../../lib/icons";
+import type { ControlProps } from "./input";
 
 type SelectItemData = { value: string; label: string; disabled: boolean };
 
@@ -97,7 +98,9 @@ export function Select({ value, defaultValue = "", onValueChange, open, defaultO
   );
 }
 
-export function SelectTrigger({ class: classProp, className, children, onClick, onKeyDown, ...props }: JSX.IntrinsicElements["button"]) {
+export type SelectTriggerProps = ControlProps<JSX.IntrinsicElements["button"]>;
+
+export function SelectTrigger({ size = "default", class: classProp, className, children, onClick, onKeyDown, ...props }: SelectTriggerProps) {
   const context = useSelect();
   return (
     <button
@@ -109,8 +112,12 @@ export function SelectTrigger({ class: classProp, className, children, onClick, 
       aria-haspopup="listbox"
       disabled={context.disabled}
       data-slot="select-trigger"
+      data-size={size}
       className={cn(
-        "flex h-9 w-full max-w-full items-center justify-between gap-2 rounded-md border border-input bg-transparent px-3 py-2 text-sm whitespace-nowrap shadow-xs transition-[color,box-shadow] outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive dark:bg-input/30 [&_svg]:size-4 [&_svg]:shrink-0",
+        "flex w-full max-w-full items-center justify-between gap-2 rounded-md border border-input bg-transparent whitespace-nowrap shadow-xs transition-[color,box-shadow] outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive dark:bg-input/30 [&_svg]:size-4 [&_svg]:shrink-0",
+        size === "default" && "h-9 px-3 py-2 text-sm",
+        size === "sm" && "h-8 px-2.5 text-xs",
+        size === "xs" && "h-6 px-2 text-xs",
         classProp, className,
       )}
       onClick={(event) => {

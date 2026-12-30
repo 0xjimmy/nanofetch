@@ -1,8 +1,12 @@
 /* Keep the registry files replaceable. Change the appearance of their public slots here. */
 [data-style="nanofetch"] {
+  --control-h: 2.5rem;
+  --control-h-sm: 2rem;
+  --control-h-xs: 1.5rem;
+
   :is([data-slot="button"], [data-slot="copy-button"], [data-slot="dialog-trigger"],
       [data-slot="dialog"], [data-slot="input"], [data-slot="input-group"],
-      [data-slot="select-trigger"], [data-slot="textarea"], [data-slot="card"],
+      [data-slot="select-trigger"], [data-slot="native-select"], [data-slot="textarea"], [data-slot="card"],
       [data-slot="select-content"], [data-slot="select-item"], [data-slot="accordion-trigger"],
       [data-slot="tabs-list"], [data-slot="tabs-trigger"], [data-slot="toggle-group-item"], [data-slot="combobox-content"],
       [data-slot="code-block"], [data-slot="badge"], [data-slot="alert"]) {
@@ -10,13 +14,27 @@
     border-radius: var(--radius);
   }
   [data-slot="card"] { border-radius: 0; }
+  :is([data-slot="input"], [data-slot="select-trigger"], [data-slot="native-select"]):is(:not([data-size]), [data-size="default"]),
+  :is([data-slot="button"], [data-slot="copy-button"], [data-slot="dialog-trigger"])[data-size="default"]:not([data-variant="link"]) {
+    height: var(--control-h);
+    min-height: var(--control-h);
+  }
+  :is([data-slot="input"], [data-slot="select-trigger"], [data-slot="native-select"])[data-size="sm"],
+  :is([data-slot="button"], [data-slot="copy-button"], [data-slot="dialog-trigger"])[data-size="sm"]:not([data-variant="link"]) {
+    height: var(--control-h-sm);
+    min-height: var(--control-h-sm);
+  }
+  :is([data-slot="input"], [data-slot="select-trigger"], [data-slot="native-select"])[data-size="xs"],
+  :is([data-slot="button"], [data-slot="copy-button"], [data-slot="dialog-trigger"])[data-size="xs"]:not([data-variant="link"]) {
+    height: var(--control-h-xs);
+    min-height: var(--control-h-xs);
+  }
   :is([data-slot="button"], [data-slot="copy-button"], [data-slot="dialog-trigger"]):not([data-variant="link"]) {
     @apply font-mono text-xs;
-  }
-  :is([data-slot="button"], [data-slot="copy-button"], [data-slot="dialog-trigger"])[data-size="default"] {
-    min-height: 2.5rem;
-    padding-inline: 1.25rem;
-    font-weight: 600;
+    &[data-size="default"] {
+      padding-inline: 1.25rem;
+      font-weight: 600;
+    }
   }
   :is([data-slot="button"], [data-slot="copy-button"], [data-slot="dialog-trigger"])[data-variant="outline"]:hover { border-color: var(--foreground); }
   [data-slot="button"][data-variant="ghost"] { border: 0; }
@@ -26,9 +44,13 @@
     line-height: 1.125rem;
   }
   [data-slot="navigation-bar"] a[aria-current] { text-decoration: underline; text-underline-offset: 5px; }
-  [data-slot="select-trigger"], [data-slot="select-content"] { @apply bg-background font-mono text-sm; }
+  :is([data-slot="select-trigger"], [data-slot="native-select"]) {
+    @apply font-mono;
+    background-color: var(--background);
+  }
+  :is([data-slot="select-trigger"], [data-slot="native-select"]):enabled:not([aria-invalid="true"]):is(:hover, :focus-visible),
   [data-slot="select-trigger"][aria-expanded="true"], [data-slot="select-content"] { border-color: var(--foreground); }
-  [data-slot="select-content"] { min-width: 0; padding: 0; }
+  [data-slot="select-content"] { @apply bg-background text-sm font-mono; min-width: 0; padding: 0; }
   [data-slot="select-item"] { @apply min-h-10 cursor-pointer rounded-none border-b pl-3 last:border-0; }
   [data-slot="select-item"][aria-selected="true"] { @apply bg-muted font-semibold; }
   [data-slot="select-item"]:is(:hover, :focus-visible) { @apply bg-foreground text-background; }
@@ -92,7 +114,6 @@
   [data-slot="code-block"] { @apply border bg-muted; }
   [data-slot="code-block-header"] { @apply font-mono text-xs; }
   [data-slot="avatar"], [data-slot="avatar-fallback"] { border-radius: 0; background: transparent; }
-  :is([data-slot="input"], [data-slot="select-trigger"]) { min-height: 2.5rem; }
   [data-slot="combobox-content"] {
     padding: 0;
     border-color: var(--foreground);

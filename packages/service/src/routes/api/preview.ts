@@ -61,14 +61,14 @@ function sanitize(data: object) {
 function reply(body: string, cache: "HIT" | "MISS") {
   return new Response(body, { headers: {
     "Content-Type": "application/json; charset=UTF-8",
-    "X-NanoFetch-Cache": cache, "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
+    "X-NanoFetch-Cache": cache,
   } });
 }
 
 export async function preview(request: Request, env: WorkerEnv, config: GatewayConfig) {
   const origin = request.headers.get("Origin");
-  if (origin !== null && origin !== new URL(request.url).origin && !config.corsOrigins.includes("*") && !config.corsOrigins.includes(origin)) {
-    return error(403, "ORIGIN_DENIED", "Use an allowed origin.");
+  if (origin !== null && origin !== new URL(request.url).origin) {
+    return error(403, "ORIGIN_DENIED", "Use the same origin.");
   }
   if (request.headers.get("Content-Type")?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
     throw new InvalidRequest("Send an application/json request.");

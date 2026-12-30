@@ -1,10 +1,23 @@
-import type { Hash } from "@nanofetch/sdk";
+import { abiSignature, type AbiSchema, type Hash } from "@nanofetch/sdk";
+
+function decodeExample(outputs: AbiSchema) {
+  const signature = abiSignature(outputs);
+  // Dynamic fields use offsets relative to the single encoded struct.
+  if (outputs.some(({ type }) => typeof type !== "string" || type === "bytes" || type === "string")) {
+    return `Result memory result = abi.decode(payload, (Result)); // Result ${signature}`;
+  }
+  const fields = outputs.map(({ name, type }) => `${type} ${name}`);
+  const target = fields.length === 1 ? fields[0] : "(" + fields.join(", ") + ")";
+  return `${target} = abi.decode(payload, ${signature});`;
+}
 
 // V1 has no deployed registry ABI yet. Leave the verifier hooks abstract so
 // these templates cannot accept a receipt without a chain implementation.
-export function consumerCode(policyHash: Hash, ageMs: number) {
+export function consumerCode(policyHash: Hash, ageMs: number, outputs?: AbiSchema) {
   const bytes = policyHash.slice(2).match(/../g)!.map(byte => "0x" + byte);
+  const decode = outputs ? decodeExample(outputs) : "";
   return {
+    decode,
     ts: `import { createPolicyVerifier, type Policy, type ObservationResult, type SessionRecord } from "@nanofetch/sdk";
 
 export async function consume(
@@ -42,7 +55,7 @@ abstract contract Consumer {
         bytes calldata payload, bytes calldata publicKey, uint256 nowMs)
         internal view virtual returns (uint64 observedAtMs);
 
-    function applyVerified(bytes calldata payload) internal virtual;
+    ${decode ? "// " + decode + "\n    " : ""}function applyVerified(bytes calldata payload) internal virtual;
 }`,
     svm: `const POLICY: [u8; 32] = [
 ${[0, 8, 16, 24].map(i => "    " + bytes.slice(i, i + 8).join(", ") + ",").join("\n")}
@@ -67,6 +80,26 @@ pub trait Consumer {
         }
         self.apply_verified(at, payload)
     }
+}`,
+    go: `package consumer
+
+import "encoding/json"
+
+const PolicyHash = "${policyHash}"
+const MaxAgeMs uint64 = ${ageMs}
+
+type Verifier interface {
+    // Check the session proof, signature, policy and times before returning the payload.
+    VerifyLive(result, session json.RawMessage, policyHash string,
+        observedAfterMs, maxAgeMs uint64) ([]byte, error)
+}
+
+func Consume(v Verifier, result, session json.RawMessage, observedAfterMs uint64) ([]byte, error) {
+    payload, err := v.VerifyLive(result, session, PolicyHash, observedAfterMs, MaxAgeMs)
+    if err != nil {
+        return nil, err
+    }
+    return payload, nil
 }`,
   };
 }

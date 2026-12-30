@@ -1,22 +1,22 @@
-import { batch, useSignal } from "@preact/signals";
-import { useEffect, useMemo } from "preact/hooks";
+import { batch, useComputed, useSignal } from "@preact/signals";
+import { useEffect } from "preact/hooks";
 import { canonicalJson, type Policy, type TrackedFeed } from "@nanofetch/sdk";
 import { ArrowLeft, Plus, RotateCcw } from "@/lib/icons";
 import { FeedPicker } from "@/components/feed-picker";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Field, FieldDescription, FieldError, FieldLabel, FieldSet } from "@/components/ui/field";
-import { Input } from "@/components/ui/input";
-import { Access, type Selection } from "./access";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { FieldError, FieldSet } from "@/components/ui/field";
 import { Stepper } from "@/components/ui/stepper";
 import { browserClient } from "@/layout";
-import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { sourceName } from "../../feed-meta";
+import { Access, type Selection } from "./access";
 import { Editor } from "./editor";
 import {
-  approvedRequest, customTemplate, evaluateDraft, feedTemplate, maximumAge, parseDraft, parseResponse,
+  approvedRequest, customTemplate, evaluateDraft, feedTemplate, maximumAge, parseDraft, parseExactJson, responseFields,
   validateDraft, type Template,
 } from "./draft";
 import { Integration } from "./integrate";
+import type { MarketPreset } from "./presets";
 import { previewRequest, usePreview } from "./preview";
 
 const steps = ["Choose", "Configure", "Access", "Integrate"] as const;
@@ -37,26 +37,36 @@ export default function Playground({ feeds, initial }: Props) {
   const age = useSignal("60");
   const unit = useSignal("s");
   const selection = useSignal<Selection>({ payment: "API key" });
-  const current = draft.value;
-  const preview = usePreview(current.transport);
-  const responseText = preview.state.text;
-  const response = useMemo(() => {
-    if (!responseText.trim()) return { fields: [] };
+  const preview = usePreview(draft.peek().transport);
+  const response = useComputed(() => {
+    const text = preview.signal.value.text;
+    if (!text.trim()) return { data: undefined, fields: [], error: undefined };
     try {
-      return { fields: parseResponse(responseText) };
-    } catch { return { fields: [], error: "Enter valid response JSON with unique keys." }; }
-  }, [responseText]);
-  const ageMs = maximumAge(age.value, unit.value);
-  const error = invalidJson.value || validateDraft(current);
-  const title = approvedRequest(current.transport)?.label ?? "Custom API";
-  const sample = preview.state;
-  const evaluation = useMemo(() => {
-    if (error || response.error || !sample.text.trim()) return;
+      const data = parseExactJson(text);
+      return { data, fields: responseFields(data), error: undefined };
+    } catch { return { data: undefined, fields: [], error: "Enter valid response JSON with unique keys." }; }
+  });
+  const ageMs = useComputed(() => maximumAge(age.value, unit.value));
+  const error = useComputed(() => invalidJson.value || validateDraft(draft.value));
+  const evaluation = useComputed(() => {
+    const policy = draft.value;
+    const sample = preview.signal.value;
+    if (invalidJson.value || !policy.program.outputs.length || response.value.error || !sample.text.trim()) return;
     // The catalog's timestamped fixtures use a fixed clock.
-    const at = sample.kind === "Fetched" ? sample.fetchedAtMs : sample.kind === "Example" ? 1_800_000_000_400 : Date.now();
-    return { ...evaluateDraft(current, sample.text, at), at };
-  }, [current, sample, error, response.error]);
-  const blocked = !!error || !ageMs || !!response.error || loading.value || evaluation?.kind === "error";
+    const at = sample.kind === "Fetched" ? sample.fetchedAtMs : sample.kind === "Example" ? 1_800_000_000_400
+      : sample.kind === "Pasted" ? sample.pastedAtMs : undefined;
+    if (!at) return;
+    return { ...evaluateDraft(policy, sample.text, at), at };
+  });
+  const current = draft.value;
+  const source = template.value;
+  const title = source.kind === "feed" ? source.feed.label : source.kind === "preset" ? source.label
+    : approvedRequest(current.transport)?.label ?? "Custom API";
+  const provider = source.kind === "feed" ? sourceName(source.feed) : source.kind === "preset" ? source.provider : undefined;
+  const issue = error.value || (!ageMs.value && "Enter a valid maximum age.") || response.value.error ||
+    (evaluation.value?.kind === "error" && evaluation.value.message);
+  const blocked = !!issue || loading.value;
+  const { outputs } = current.program;
 
   function change(next: Policy, text?: string) {
     batch(() => {
@@ -84,7 +94,7 @@ export default function Playground({ feeds, initial }: Props) {
       template.value = source;
       view.value = "form";
       editorKey.value++;
-      preview.change(source.policy.transport);
+      preview.reset(source.policy.transport, source.kind !== "feed");
       draft.value = source.policy;
       raw.value = undefined;
       invalidJson.value = "";
@@ -96,7 +106,10 @@ export default function Playground({ feeds, initial }: Props) {
   }
 
   useEffect(() => {
-    if (location.hash !== "#request") return;
+    if (location.hash !== "#request") {
+      if (initial && initial.kind !== "feed" && initial.policy.transport.url) preview.reset(initial.policy.transport, true);
+      return;
+    }
     try {
       const url = sessionStorage.getItem("nf:request");
       sessionStorage.removeItem("nf:request");
@@ -117,6 +130,10 @@ export default function Playground({ feeds, initial }: Props) {
     finally { loading.value = false; }
   }
 
+  function choosePreset(preset: MarketPreset) {
+    restore({ kind: "preset", label: preset.label, provider: preset.provider, policy: preset.policy });
+  }
+
   function navigate(next: Step) {
     step.value = next;
     requestAnimationFrame(() => {
@@ -131,52 +148,45 @@ export default function Playground({ feeds, initial }: Props) {
     {step.value === "Choose" ? <div class="mx-auto max-w-2xl space-y-6 py-8">
       <h1>Choose a feed</h1>
       <p class="muted">Search by provider, market, symbol or field. You can edit the request and its outputs in the next step.</p>
-      <FieldSet disabled={loading.value} class="grid min-w-0 items-start gap-4">
-        <FeedPicker feeds={feeds} query={search} onChoose={choose} />
+      <FieldSet disabled={loading.value} class="grid min-w-0 items-start gap-6">
+        <FeedPicker feeds={feeds} query={search} onChoose={choose} onChoosePreset={choosePreset} />
+        <div class="my-2 flex items-center gap-4 text-sm text-muted-foreground">
+          <hr class="flex-1" />or<hr class="flex-1" />
+        </div>
         <Button variant="outline" onClick={() => restore(customTemplate(""))}><Plus />Custom API</Button>
         {loading.value && <p role="status">Loading policy…</p>}
         <FieldError>{failed.value && "Could not load this policy. Try another feed."}</FieldError>
       </FieldSet>
-    </div> : step.value === "Configure" ? <Tabs value={view} class="min-w-0 gap-4">
+    </div> : step.value === "Configure" ? <div class="min-w-0 space-y-5">
       <div class="flex flex-wrap items-center gap-2">
-        <h1 class="mr-auto wrap-anywhere text-xl max-sm:basis-full">{title}</h1>
-        <TabsList aria-label="Policy editor">
-          <TabsTrigger value="form">Form</TabsTrigger>
-          <TabsTrigger value="json">Policy JSON</TabsTrigger>
-        </TabsList>
+        <div class="mr-auto flex min-w-0 flex-wrap items-center gap-2 max-sm:basis-full">
+          <h1 class="wrap-anywhere text-xl">{title}</h1>
+          {source.kind === "preset" && <Badge variant="outline">Custom preset</Badge>}
+          {provider && <Badge variant="secondary">{provider}</Badge>}
+        </div>
+        <Button variant={view.value === "json" ? "default" : "outline"} size="sm"
+          disabled={view.value === "json" && !!invalidJson.value}
+          onClick={() => { view.value = view.value === "json" ? "form" : "json"; }}>
+          {view.value === "json" ? "Visual editor" : "Policy JSON"}
+        </Button>
         <Button variant="ghost" size="sm" disabled={loading.value} onClick={() => restore(template.value)}><RotateCcw />Reset</Button>
       </div>
-      <Editor key={editorKey.value} draft={current} raw={raw.value} invalidJson={!!invalidJson.value} fields={response.fields}
-        responseError={response.error} preview={preview} evaluation={evaluation} onChange={next => change(next)} onJson={editJson}
-        error={current.transport.url || raw.value !== undefined ? error : undefined} />
-      <div class="flex flex-wrap items-start justify-between gap-3 border-t pt-4">
-        <Field class="w-auto">
-          <div class="flex items-center gap-2">
-            <FieldLabel for="age">Maximum age</FieldLabel>
-            <Input id="age" class="w-20" type="number" min="0" step="any" required value={age.value} aria-invalid={!ageMs}
-              onInput={event => { age.value = event.currentTarget.value; }} />
-            <Select value={unit}>
-              <SelectTrigger aria-label="Age unit" class="w-32"><SelectValue placeholder={unit.value} /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="ms">Milliseconds</SelectItem>
-                <SelectItem value="s">Seconds</SelectItem>
-                <SelectItem value="min">Minutes</SelectItem>
-                <SelectItem value="h">Hours</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-          <FieldDescription>The cutoff applies to the observation. Use policy guards to limit the age of source data.</FieldDescription>
-          <FieldError>{!ageMs && "Enter a positive age in whole milliseconds with a valid cutoff."}</FieldError>
-        </Field>
+      <Editor key={editorKey.value} draft={current} raw={raw.value} invalidJson={!!invalidJson.value} fields={response.value.fields}
+        responseData={response.value.data} responseError={response.value.error} preview={preview} evaluation={evaluation.value} onChange={next => change(next)} onJson={editJson}
+        error={error.value} age={age} unit={unit} ageMs={ageMs.value} custom={source.kind === "custom"} view={view} />
+      <div class="flex flex-wrap items-center justify-between gap-3 border-t pt-4">
+        <p role="status" class="min-w-0 text-sm wrap-anywhere text-muted-foreground">
+          {issue || <>Ready · {outputs.length} {outputs.length === 1 ? "output" : "outputs"} · Max age {age.value} {unit.value}</>}
+        </p>
         <Button id="builder-next" class="max-sm:w-full" disabled={blocked} onClick={() => navigate("Access")}>Continue to access</Button>
       </div>
-    </Tabs> : <div class="mx-auto min-w-0 max-w-3xl space-y-6">
+    </div> : <div class="mx-auto min-w-0 max-w-3xl space-y-6">
       <Button variant="link" class="px-0" onClick={() => navigate(step.value === "Access" ? "Configure" : "Access")}><ArrowLeft />Back</Button>
       <h1>{step.value === "Access" ? "Access method" : "Integrate"}</h1>
       <p class="muted">{title} · Maximum age {age.value} {unit.value}</p>
-      {ageMs && (step.value === "Access" ? <Access previous={selection.value}
+      {ageMs.value && (step.value === "Access" ? <Access previous={selection.value}
         next={choice => { selection.value = choice; navigate("Integrate"); }} />
-        : <Integration policy={current} ageMs={ageMs} {...selection.value}
+        : <Integration policy={current} ageMs={ageMs.value} {...selection.value}
           tracked={template.value.kind === "feed" && canonicalJson(template.value.policy) === canonicalJson(current)} />)}
     </div>}
   </section>;

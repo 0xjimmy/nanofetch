@@ -2,10 +2,13 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { getAddress, isAddress, zeroAddress, type Address, type Hash } from "viem";
 import { parseAccess, type AccessMethods, type PublicAccess } from "@nanofetch/sdk";
+import type {
+  GatewayConfig, GatewayLimits, GatewayPaymentConfig, PaymentPresetId,
+} from "../../packages/service/src/cloudflare/config.ts";
 import { findRepoRoot } from "./exec.ts";
 
+export type { GatewayConfig, GatewayLimits, GatewayPaymentConfig, PaymentPresetId };
 export type DeploymentTier = "sandbox" | "prover-only" | "hosted";
-export type PaymentPresetId = "base-sepolia-usdc" | "base-mainnet-usdc" | "custom";
 
 export interface CustomPaymentAssetConfig {
   chainId: number;
@@ -17,17 +20,7 @@ export interface CustomPaymentAssetConfig {
   eip712Version: string;
 }
 
-interface PaymentNetwork {
-  preset: PaymentPresetId;
-  chainId: number;
-  network: `eip155:${number}`;
-  name: string;
-  asset: string;
-  tokenAddress: Address;
-  decimals: number;
-  eip712Name: string;
-  eip712Version: string;
-}
+type PaymentNetwork = Omit<GatewayPaymentConfig, "recipient" | "realm" | "facilitatorUrl" | "rpcUrl">;
 
 export const PAYMENT_NETWORK_PRESETS = {
   "base-sepolia-usdc": {
@@ -52,7 +45,7 @@ export interface NanoFetchConfig {
     collector: { provider: "nitro"; image: Hash; sessionTtlSeconds: number };
     verifier: { manifest: Hash };
   };
-  tracked: { policyHash: Hash; intervalSeconds?: number }[];
+  tracked: GatewayConfig["tracked"];
   variant: {
     id: string;
     name: string;
@@ -111,7 +104,7 @@ export interface NanoFetchConfig {
     maxLiveAgeSeconds: number;
     maxFutureSkewMs: number;
     deadlineSeconds: number;
-    limits: Partial<Record<keyof typeof ceilings, number>>;
+    limits: GatewayLimits;
     approvedSources: Hash[];
     access: {
       api?: AccessMethods["api"];
@@ -138,28 +131,6 @@ export interface NanoFetchConfig {
   };
 }
 
-export interface GatewayConfig {
-  deployment: string;
-  corsOrigins: string[];
-  allowInlinePolicies: boolean;
-  policyCacheTtlSeconds: number;
-  previewCacheTtlSeconds: number;
-  maxLiveAgeSeconds: number;
-  maxFutureSkewMs: number;
-  deadlineSeconds: number;
-  limits: Partial<Record<keyof typeof ceilings, number>>;
-  approvedSources: Hash[];
-  tracked: NanoFetchConfig["tracked"];
-  access: PublicAccess;
-  payments: PaymentNetwork & {
-    recipient: Address | "";
-    realm: string;
-    facilitatorUrl: string;
-    rpcUrl: string;
-  };
-  collectorUrl: string;
-}
-
 export type ConfigValidationResult =
   | { valid: true; errors: []; config: NanoFetchConfig }
   | { valid: false; errors: string[] };
@@ -175,7 +146,7 @@ const ceilings = {
   maxHeaderBytes: 16384, maxBodyBytes: 1048576, timeoutMs: 30000,
   maxRequestDurationMs: 30000, maxJsonDepth: 32, maxExpressionDepth: 32,
   maxSteps: 16384, maxArrayBytes: 1048576,
-};
+} satisfies Required<GatewayLimits>;
 
 function validRecipient(value: unknown): value is Address | "" {
   return value === "" || (typeof value === "string" && isAddress(value, { strict: false }) && value !== zeroAddress);

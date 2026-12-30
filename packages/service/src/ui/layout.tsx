@@ -144,18 +144,28 @@ export function usePublicData<T>(initial: T, load: (client: ReturnType<typeof br
   const failed = useSignal(false);
   useEffect(() => {
     let active = true;
+    let loading = false;
     let timer: ReturnType<typeof setTimeout>;
     async function refresh() {
+      clearTimeout(timer);
+      if (document.hidden || loading) return;
+      loading = true;
       try {
         const next = await load(browserClient());
         if (active) batch(() => { data.value = next; failed.value = false; });
       } catch {
         if (active) failed.value = true;
       }
-      if (active) timer = setTimeout(refresh, 10_000);
+      loading = false;
+      if (active && !document.hidden) timer = setTimeout(refresh, 10_000);
     }
+    document.addEventListener("visibilitychange", refresh);
     void refresh();
-    return () => { active = false; clearTimeout(timer); };
+    return () => {
+      active = false;
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", refresh);
+    };
   }, [load]);
   return { data, failed };
 }

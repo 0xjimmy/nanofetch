@@ -3,13 +3,14 @@ import { useId } from "preact/hooks";
 import { ChevronDown, ChevronLeft, ChevronRight } from "@/lib/icons";
 import { type Policy, type PublicFeedValue, type TrackedFeed } from "@nanofetch/sdk";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { CodeBlock } from "@/components/ui/code-block";
 import { Empty, EmptyTitle } from "@/components/ui/empty";
 import { Pagination, PaginationContent, PaginationItem } from "@/components/ui/pagination";
 import { TableCell, TableRow } from "@/components/ui/table";
 import { browserClient, DataTable } from "@/layout";
-import { formatValue, reading as decodeReading } from "../../feed-meta";
+import { formatValue, reading as decodeReading, sourceName } from "../../feed-meta";
 import type { FeedHistory } from "./data";
 import { ObservedTime } from "./shared";
 
@@ -32,7 +33,7 @@ function Observation({ feed, policy, row }: RowProps) {
         </Button>
       </TableCell>
       <TableCell>{reading}</TableCell>
-      <TableCell>{feed.source}</TableCell>
+      <TableCell><Badge variant="secondary">{sourceName(feed)}</Badge></TableCell>
       <TableCell>{feed.schema[0]?.name}</TableCell>
     </TableRow>
     <TableRow class="border-0" aria-hidden={!open.value}>

@@ -73,10 +73,22 @@ test("discovery reports public terms and empty feeds, and rejects ambiguous requ
   await failure(await request("unknown"), 404, "NOT_FOUND");
   const wrong = await request("observe");
   assert.equal(wrong.headers.get("Allow"), "POST");
+  assert.equal(wrong.headers.get("Cache-Control"), "private, no-store");
   await failure(wrong, 405, "METHOD_NOT_ALLOWED");
   for (const path of ["feeds?extra=1", history + "&from=1"]) {
     await failure(await request(path), 400, "INVALID_REQUEST");
   }
+});
+
+test("configuration errors keep access and observation responses out of caches", async () => {
+  await using service = await bindings();
+  service.env.NANOFETCH_GATEWAY_CONFIG = undefined;
+  const access = await service.request("access");
+  await failure(access, 503, "UNAVAILABLE");
+  assert.equal(access.headers.get("Cache-Control"), "no-store");
+  const observe = await service.request("observe", { method: "POST" });
+  await failure(observe, 503, "UNAVAILABLE");
+  assert.equal(observe.headers.get("Cache-Control"), "private, no-store");
 });
 
 test("a failed collection releases quota, a retry spends once and revocation blocks replay", async () => {
@@ -309,6 +321,21 @@ test("PoolCoordinator shares one collection and refuses to archive an unverified
   await assertEmpty(service);
 }, 20_000);
 
+test("wildcard CORS permits cross-origin health checks but denies cross-origin previews", async () => {
+  await using service = await bindings({ settings: gatewayConfig(config, { corsOrigins: ["*"] }) });
+  const headers = { Origin: allowedOrigin };
+  const health = await service.request("health", { headers });
+  assert.equal(health.status, 200);
+  assert.equal(health.headers.get("Access-Control-Allow-Origin"), "*");
+  const denied = await service.request("preview", {
+    method: "POST", headers: { ...headers, "Content-Type": "application/json" },
+    body: JSON.stringify({ method: "GET", url: "https://api.example.com/data" }),
+  });
+  await failure(denied, 403, "ORIGIN_DENIED");
+  assert.equal(denied.headers.get("Cache-Control"), "private, no-store");
+  assert.equal(denied.headers.get("X-Content-Type-Options"), "nosniff");
+});
+
 test("preview restricts origins and public HTTPS requests, shares sanitized KV hits and limits misses per IP", async () => {
   await using service = await bindings({ coordinator: true });
   const url = "https://api.example.com/data";
@@ -324,7 +351,7 @@ test("preview restricts origins and public HTTPS requests, shares sanitized KV h
     await failure(await preview({ headers: [{ k, v: "private" }] }), 400, "INVALID_REQUEST");
   }
   await failure(await preview({}, { "Content-Type": "text/plain" }), 400, "INVALID_REQUEST");
-  await failure(await preview({}, { Origin: "https://other.example.com" }), 403, "ORIGIN_DENIED");
+  await failure(await preview({}, { Origin: allowedOrigin }), 403, "ORIGIN_DENIED");
 
   let calls = 0;
   const original = globalThis.fetch;
@@ -339,8 +366,10 @@ test("preview restricts origins and public HTTPS requests, shares sanitized KV h
     },
   });
   try {
-    const miss = await preview({});
+    const miss = await preview({}, { Origin: origin });
     assert.equal(miss.status, 200);
+    assert.equal(miss.headers.get("Cache-Control"), "private, no-store");
+    assert.equal(miss.headers.get("X-Content-Type-Options"), "nosniff");
     assert.equal(miss.headers.get("X-NanoFetch-Cache"), "MISS");
     const snapshot = await miss.json();
     assert.deepEqual(snapshot.data, { rows: [{ price: 42 }] });

@@ -10,7 +10,7 @@ import { CopyButton } from "@/components/ui/copy-button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { browserClient, Panel, schemaText } from "@/layout";
-import { formatValue } from "../../feed-meta";
+import { formatValue, sourceName } from "../../feed-meta";
 import { feedNumber, isStale, loadReadings, type FeedHistory, type loadFeedDetail } from "./data";
 import History from "./history";
 import { Observations } from "./observations";
@@ -55,8 +55,7 @@ function Receipt({ feed, policy, reading }: FeedPolicy & { reading: DetailProps[
   return <aside id="receipt" class="min-w-0 lg:col-span-4">
     <Panel title="Feed policy">
       <dl class="grid grid-cols-[auto_1fr] gap-3 text-sm">
-        <dt class="text-muted-foreground">Category</dt><dd>{feed.category}</dd>
-        <dt class="text-muted-foreground">Source</dt><dd class="break-all">{feed.source}</dd>
+        <dt class="text-muted-foreground">Source</dt><dd><Badge variant="secondary" title={feed.source}>{sourceName(feed)}</Badge></dd>
         <dt class="text-muted-foreground">Policy hash</dt><dd class="min-w-0"><code class="break-all text-xs" title={feed.policyHash}>{shortHash(feed.policyHash)}</code></dd>
         {reading && <><dt class="text-muted-foreground">Observed</dt><dd><ObservedTime ms={reading.observedAtMs} /></dd></>}
         <dt class="text-muted-foreground">Output</dt><dd class="min-w-0"><code class="break-all">{schemaText(feed.schema)}</code></dd>
@@ -102,12 +101,27 @@ export default function FeedDetail({ feed, policy, latest, history, initialCandl
 
   useEffect(() => {
     let active = true;
-    async function tick() {
-      if (!document.hidden && !pending.value) await refresh(current.value.range, true);
-      if (active) timer = setTimeout(tick, 10_000);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    function schedule() {
+      clearTimeout(timer);
+      if (active && !document.hidden) timer = setTimeout(tick, 10_000);
     }
-    let timer = setTimeout(tick, 10_000);
-    return () => { active = false; request.current++; clearTimeout(timer); };
+    async function tick() {
+      if (!document.hidden && !pending.peek()) await refresh(current.peek().range, true);
+      schedule();
+    }
+    function onVisibility() {
+      if (document.hidden) clearTimeout(timer);
+      else void tick();
+    }
+    schedule();
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      active = false;
+      request.current++;
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
   }, [feed.policyHash]);
 
   return <section class="section" id="feed">

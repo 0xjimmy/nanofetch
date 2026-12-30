@@ -183,7 +183,7 @@ Start polling only after the browser activates a prerendered page.
   Show ten public observations per page. Reuse the original time range and limit with each history cursor.
   Show the configured call and public result when a row opens. Opening a row never requests a receipt.
 - On `/playground`, show observation times separately from payload timestamps.
-  Bundle the [verifier worker](../packages/service/src/routes/playground/verifier.worker.ts) as one browser module.
+  Add a browser verifier worker module when BLS and Groth16 browser verification is implemented.
 - Show readiness, feed count and response time on `/status`. Exclude private results and fleet credentials.
 
 Run `pnpm build` to compile Tailwind CSS and run [the Bun build](../packages/service/tooling/build.ts).

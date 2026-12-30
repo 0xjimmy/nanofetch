@@ -2,8 +2,7 @@ import {
   createNanoFetchClient,
   type AccessMethods, type PaymentPrice, type PublicAccess,
 } from "@nanofetch/sdk";
-import { batch, useSignal } from "@preact/signals";
-import { useEffect } from "preact/hooks";
+import { batch, useSignal, useSignalEffect } from "@preact/signals";
 import { Button } from "@/components/ui/button";
 import { FieldError, FieldSet } from "@/components/ui/field";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
@@ -42,7 +41,8 @@ export function Access({ previous, next }: Props) {
   const selected = useSignal<Method>("api");
   const failed = useSignal(false);
   const refresh = useSignal(0);
-  useEffect(() => {
+  useSignalEffect(() => {
+    refresh.value;
     const controller = new AbortController();
     const api = createNanoFetchClient({
       baseUrl: location.origin,
@@ -62,7 +62,7 @@ export function Access({ previous, next }: Props) {
       if (!controller.signal.aborted) failed.value = true;
     });
     return () => controller.abort();
-  }, [refresh.value]);
+  });
 
   if (!rows.value) return failed.value ? <><FieldError>Cannot load access terms.</FieldError>
     <Button onClick={() => refresh.value++}>Retry</Button></> : <p role="status">Loading access terms…</p>;

@@ -59,22 +59,28 @@ async function health(env: WorkerEnv, config: GatewayConfig): Promise<HealthResp
   }
 }
 
+function applyHeaders(path: string, response: Response) {
+  if (path === "/api/access") response.headers.set("Cache-Control", "no-store");
+  if (path === "/api/observe" || path === "/api/history" || path === "/api/preview") {
+    response.headers.set("Cache-Control", "private, no-store");
+  }
+  if (path === "/api/preview") response.headers.set("X-Content-Type-Options", "nosniff");
+  return response;
+}
+
 export function createApiApp() {
   const app = new Hono<Api>();
-  app.onError(cause => {
-    if (cause instanceof PayloadTooLarge) return error(413, "PAYLOAD_TOO_LARGE", cause.message);
-    if (cause instanceof InvalidRequest) return error(400, "INVALID_REQUEST", cause.message);
-    return error(503, "UNAVAILABLE", "The gateway is unavailable.");
+  app.onError((cause, c) => {
+    const response = cause instanceof PayloadTooLarge ? error(413, "PAYLOAD_TOO_LARGE", cause.message)
+      : cause instanceof InvalidRequest ? error(400, "INVALID_REQUEST", cause.message)
+      : error(503, "UNAVAILABLE", "The gateway is unavailable.");
+    return applyHeaders(c.req.path, response);
   });
 
   app.use("/api/*", async (c, next) => {
-    if (c.req.path === "/api/access") c.res.headers.set("Cache-Control", "no-store");
-    if (["/api/observe", "/api/history", "/api/preview"].includes(c.req.path)) {
-      c.res.headers.set("Cache-Control", "private, no-store");
-    }
-    if (c.req.path === "/api/preview") c.res.headers.set("X-Content-Type-Options", "nosniff");
     c.set("config", readGatewayConfig(c.env.NANOFETCH_GATEWAY_CONFIG));
     await next();
+    applyHeaders(c.req.path, c.res);
   });
   app.use("/api/*", cors({
     origin: (origin, c) => {
