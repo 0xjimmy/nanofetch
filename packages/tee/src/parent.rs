@@ -115,7 +115,11 @@ pub async fn run() -> Result<()> {
         .finalize()
         .into();
     drop(secret);
-    let parent = Arc::new(Parent { replica, cid, token });
+    let parent = Arc::new(Parent {
+        replica,
+        cid,
+        token,
+    });
     let listener = TcpListener::bind((ip, 8080)).await?;
     let relay = VsockListener::bind(VsockAddr::new(VMADDR_CID_ANY, RELAY_PORT))?;
     let jobs = Arc::new(Semaphore::new(CAPACITY));
