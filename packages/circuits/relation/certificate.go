@@ -78,9 +78,10 @@ func (r *reader) integer(max int) span {
 
 func (r *reader) scalar() []v {
 	s := r.integer(48)
+	mask := prefixMask(r.API, s.size, 48)
 	inds := make([]v, 48)
 	for i := range inds {
-		used := r.small.IsLess(47-i, s.size)
+		used := mask[47-i]
 		inds[i] = r.Select(used, r.Sub(r.end(s), 48-i), MaxMessage)
 	}
 	return r.table.Lookup(inds...)
@@ -248,7 +249,7 @@ func (r reader) certificate(s span, parent issuer, level int) issuer {
 	keyID := r.extensions(level, parent.keyID)
 	r.AssertIsEqual(r.pos, r.end(tbs))
 	n := r.Sub(r.pos, start)
-	msg := r.padded(start, n, MaxBody)
+	msg, mask := r.paddedWithMask(start, n, MaxBody)
 	r.expect([]byte(nitro.ES384Algorithm)...)
 	sigBits := r.der(3)
 	r.expect(0)
@@ -257,7 +258,7 @@ func (r reader) certificate(s span, parent issuer, level int) issuer {
 	for _, part := range []span{sig, sigBits, cert} {
 		r.AssertIsEqual(r.pos, r.end(part))
 	}
-	verifySignature(r.API, parent.key, sha384(r, msg, n), sr, ss)
+	verifySignature(r.API, parent.key, sha384(r, msg, n, mask), sr, ss)
 	clock := timeComparator(r.API)
 	from = r.Select(clock.IsLess(from, parent.from), parent.from, from)
 	until = clock.Min(until, parent.until)

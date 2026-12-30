@@ -79,7 +79,7 @@ func (w *bindingCircuit) Define(api frontend.API) error {
 		return err
 	}
 	r := newReader(api, w.Message[:])
-	att, _, _ := r.readMessage(byteVars(w.Message[:]), root.Raw)
+	att, _, _, _ := r.readMessage(byteVars(w.Message[:]), root.Raw)
 	att.rootHash = literal(hash[:])
 	c := Circuit{High: w.High, Low: w.Low, ReleaseTag: w.Tag, CaHash: w.CA, KeyHash: w.Key, TTLSeconds: w.TTL}
 	c.register(api, att)

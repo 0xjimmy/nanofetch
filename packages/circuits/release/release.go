@@ -84,7 +84,7 @@ func (m *Manifest) Revoked(key string) bool {
 }
 
 func (m *Manifest) validate() error {
-	if m.Proof.Constraints <= 1<<22 {
+	if m.Proof.Constraints <= 1<<21 {
 		return errors.New("unexpected proving domain")
 	}
 	t := m.Proof.Toolchain

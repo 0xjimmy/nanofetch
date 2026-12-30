@@ -109,8 +109,8 @@
         "publicInputs": {"const": ["sessionIdHi", "sessionIdLo"]},
         "commitments": {"const": 1},
         "commitmentHash": {"const": "keccak256-mod-fr"},
-        "constraints": {"type": "integer", "minimum": 1, "exclusiveMaximum": 8388608},
-        "domainSize": {"const": 8388608},
+        "constraints": {"type": "integer", "exclusiveMinimum": 2097152, "exclusiveMaximum": 4194304},
+        "domainSize": {"const": 4194304},
         "toolchain": {
           "type": "object",
           "additionalProperties": false,

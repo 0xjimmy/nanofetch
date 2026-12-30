@@ -120,7 +120,7 @@ const parseBody = object({
     profileId: fixed("nitro-register-gnark-groth16-bls12-381-1"),
     curve: fixed("bls12-381"), proofEncoding: fixed("bls12-381-gnark-solidity-576"), proofBytes: fixed(576),
     publicInputs, commitments: fixed(1), commitmentHash: fixed("keccak256-mod-fr"),
-    constraints: positive(8_388_607), domainSize: fixed(8_388_608),
+    constraints: positive(4_194_303), domainSize: fixed(4_194_304),
     toolchain: object({ go: nonblank, gnark: nonblank, gnarkCrypto: nonblank }, {
       solc: nonblank, solanaPlatformTools: nonblank,
     }),
@@ -168,6 +168,7 @@ export function assertParsedManifest(manifest: VerifierManifest): void {
 export function parseManifest(body: unknown, pins: ManifestPins): VerifierManifest {
   const manifest = parseBody(body, "manifest");
   const { activation, collector, session, proof, offline } = manifest;
+  if (proof.constraints <= proof.domainSize / 2) invalid("manifest.proof.constraints");
   const manifestDigest = sha256(utf8.encode(canonicalJson(manifest)));
   if (manifestDigest !== field(pins, "manifestDigest", "manifest digest")) invalid("manifest digest");
   if (manifest.releaseAuthority !== field(pins, "releaseAuthority", "release authority")) invalid("release authority");

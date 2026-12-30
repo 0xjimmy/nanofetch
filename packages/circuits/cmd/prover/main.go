@@ -26,14 +26,14 @@ import (
 )
 
 func compile(path string) error {
-	cs, err := frontend.Compile(ecc.BLS12_381.ScalarField(), r1cs.NewBuilder, &relation.Circuit{}, frontend.WithCapacity(1<<23))
+	cs, err := frontend.Compile(ecc.BLS12_381.ScalarField(), r1cs.NewBuilder, &relation.Circuit{}, frontend.WithCapacity(1<<22))
 	if err != nil {
 		return err
 	}
 	n := cs.GetNbConstraints()
 	c := cs.GetCommitments().(constraint.Groth16Commitments)
-	if n >= 1<<23 || ecc.NextPowerOfTwo(uint64(n)) != 1<<23 || cs.GetNbPublicVariables() != 3 ||
-		len(c) != 1 || len(c[0].PublicAndCommitmentCommitted) != 0 || len(c[0].PrivateCommitted) == 0 {
+	if n >= 1<<22 || ecc.NextPowerOfTwo(uint64(n)) != 1<<22 || cs.GetNbPublicVariables() != 3 ||
+		len(c) != 1 || c[0].NbPublicCommitted != 0 || len(c[0].PublicAndCommitmentCommitted) != 0 || len(c[0].PrivateCommitted) == 0 {
 		return errors.New("unexpected registration circuit shape")
 	}
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
@@ -49,7 +49,7 @@ func compile(path string) error {
 		os.Remove(path)
 		return err
 	}
-	return json.NewEncoder(os.Stdout).Encode(map[string]any{"constraints": n, "domainSize": 1 << 23, "publicInputs": 2, "commitments": 1, "committedWires": len(c[0].PrivateCommitted), "circuitSha256": fmt.Sprintf("%x", h.Sum(nil))})
+	return json.NewEncoder(os.Stdout).Encode(map[string]any{"constraints": n, "domainSize": 1 << 22, "publicInputs": 2, "commitments": 1, "committedWires": len(c[0].PrivateCommitted), "circuitSha256": fmt.Sprintf("%x", h.Sum(nil))})
 }
 
 func input() ([]byte, error) {

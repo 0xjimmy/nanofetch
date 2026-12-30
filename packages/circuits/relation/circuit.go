@@ -69,15 +69,16 @@ func (c *Circuit) Define(api frontend.API) error {
 // readMessage consumes the complete Sig_structure. A valid one determines a
 // canonical Sign1 envelope with empty unprotected headers and a fixed signature.
 // Even with the optional outer tag this is smaller than MaxDocument.
-func (r *reader) readMessage(msg []v, root []byte) (evidence, [4]span, v) {
+func (r *reader) readMessage(msg []v, root []byte) (evidence, [4]span, v, []v) {
 	api := r.API
 	r.expect([]byte(nitro.SigPrefix)...)
 	size := number(api, r.take(2))
 	n := api.Add(r.pos, size)
-	r.between(n, 1, MaxMessage)
+	api.AssertIsDifferent(n, 0)
+	msgMask := prefixMask(api, n, MaxMessage)
 
 	for i, b := range msg {
-		api.AssertIsEqual(api.Mul(r.small.IsLessEq(n, i), b), 0)
+		api.AssertIsEqual(api.Mul(api.Sub(1, msgMask[i]), b), 0)
 		api.ToBinary(b, 8)
 	}
 	r.expect(0xbf)
@@ -129,7 +130,7 @@ func (r *reader) readMessage(msg []v, root []byte) (evidence, [4]span, v) {
 	r.pos = api.Add(r.pos, 32)
 	r.expect(0xff)
 	api.AssertIsEqual(r.pos, n)
-	return evidence{issued: issued, pcrs: pcrs, userData: userData}, chain, n
+	return evidence{issued: issued, pcrs: pcrs, userData: userData}, chain, n, msgMask
 }
 
 func (c *Circuit) verifyNitro(api frontend.API) (evidence, error) {
@@ -139,7 +140,7 @@ func (c *Circuit) verifyNitro(api frontend.API) (evidence, error) {
 	}
 	r := newReader(api, c.Message[:])
 	msg := byteVars(c.Message[:])
-	att, chain, n := r.readMessage(msg, root.Raw)
+	att, chain, n, msgMask := r.readMessage(msg, root.Raw)
 	att.rootHash = literal(rootHash[:])
 	point, err := root.PublicKey.(*ecdsa.PublicKey).Bytes()
 	if err != nil {
@@ -152,7 +153,7 @@ func (c *Circuit) verifyNitro(api frontend.API) (evidence, error) {
 		parent = r.certificate(cert, parent, level)
 	}
 	signature := byteVars(c.Signature[:])
-	verifySignature(api, parent.key, sha384(r, msg, n), signature[:48], signature[48:])
+	verifySignature(api, parent.key, sha384(r, msg, n, msgMask), signature[:48], signature[48:])
 	clock := timeComparator(api)
 	clock.AssertIsLessEq(parent.from, att.issued)
 	clock.AssertIsLessEq(att.issued, parent.until)

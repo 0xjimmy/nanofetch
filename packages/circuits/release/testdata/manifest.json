@@ -50,8 +50,8 @@
     ],
     "commitments": 1,
     "commitmentHash": "keccak256-mod-fr",
-    "constraints": 8388607,
-    "domainSize": 8388608,
+    "constraints": 4194303,
+    "domainSize": 4194304,
     "toolchain": {
       "go": "go1.26.8",
       "gnark": "v0.16.5",

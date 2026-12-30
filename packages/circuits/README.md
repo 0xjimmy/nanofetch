@@ -25,7 +25,8 @@ On a prover host, run the following profile check before setup.
 NANOFETCH_COMPILE_REGISTRATION=1 go test -p 1 -count=1 -timeout 30m -run '^TestRegistrationCircuitProfile$' -v ./proof
 ```
 
-Require fewer than 8,388,608 constraints, a domain of 8,388,608, two public inputs and one private commitment.
+Require 2,097,153 to 4,194,303 constraints and a domain of 4,194,304.
+Check that the circuit has two public inputs and one private commitment.
 The circuit checks the signed issuance time, positive uint32 TTL and exact safe expiry.
 The verifier must enforce the deployment TTL cap, reconstruct the session ID and check the public key.
 The commitment challenge uses Keccak-256 over proof bytes 384 through 479.

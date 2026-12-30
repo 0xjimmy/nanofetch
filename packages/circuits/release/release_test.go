@@ -48,7 +48,8 @@ func TestManifest(t *testing.T) {
 	}
 	for from, to := range map[string]string{
 		"sessionIdHi": "sessionIdLo", "registration.pk": "unknown", "641a0321": "641a0322", "02020202": "01010101",
-		"keccak256-mod-fr": "sha256", "v0.16.5": "v0.16.4", "8388607": "8388608", "576,": "575,",
+		"keccak256-mod-fr": "sha256", "v0.16.5": "v0.16.4", "576,": "575,",
+		"4194303": "4194304", "4194304": "8388608", `"constraints": 4194303`: `"constraints": 2097152`,
 	} {
 		b := bytes.Replace(raw, []byte(from), []byte(to), 1)
 		if _, err := read(b); err == nil {

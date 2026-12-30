@@ -57,8 +57,8 @@ export function testManifest(compactKey: Hex) {
       publicInputs: ["sessionIdHi", "sessionIdLo"],
       commitments: 1,
       commitmentHash: "keccak256-mod-fr",
-      constraints: 8_388_607,
-      domainSize: 8_388_608,
+      constraints: 4_194_303,
+      domainSize: 4_194_304,
       toolchain: {
         go: "go1.26.8",
         gnark: "v0.16.5",

@@ -15,7 +15,7 @@ func TestRegistrationCircuitProfile(t *testing.T) {
 	if testing.Short() || os.Getenv("NANOFETCH_COMPILE_REGISTRATION") != "1" {
 		t.Skip("set NANOFETCH_COMPILE_REGISTRATION=1 on a prover host")
 	}
-	system, err := frontend.Compile(ecc.BLS12_381.ScalarField(), r1cs.NewBuilder, &relation.Circuit{}, frontend.WithCapacity(1<<23))
+	system, err := frontend.Compile(ecc.BLS12_381.ScalarField(), r1cs.NewBuilder, &relation.Circuit{}, frontend.WithCapacity(1<<22))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -24,7 +24,7 @@ func TestRegistrationCircuitProfile(t *testing.T) {
 	public := system.GetNbPublicVariables() - 1
 	c := system.GetCommitments().(constraint.Groth16Commitments)
 	t.Logf("constraints=%d domain=%d public=%d commitments=%d", n, domain, public, len(c))
-	if n >= 1<<23 || domain != 1<<23 || public != 2 || len(c) != 1 ||
+	if n >= 1<<22 || domain != 1<<22 || public != 2 || len(c) != 1 ||
 		c[0].NbPublicCommitted != 0 || len(c[0].PublicAndCommitmentCommitted) != 0 || len(c[0].PrivateCommitted) == 0 {
 		t.Fatal("unexpected registration profile")
 	}

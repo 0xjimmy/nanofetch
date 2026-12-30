@@ -25,7 +25,7 @@ function reject(change: object) {
 test("canonical digest binds the full body regardless of field order", () => {
   const reordered = Object.fromEntries(Object.entries(body).reverse());
   const manifest = parseManifest(reordered, pins);
-  assert.equal(manifest.manifestDigest, "0x481fe29fbd1f6067f6265d31f3a38050d3c04605d9dff07870093177cc6130fd");
+  assert.equal(manifest.manifestDigest, "0x2eed9f572306745824c0fe64e2ec7179e830e52f01225077ede007405962e643");
   assert.equal(manifest.collector.deploymentId, collector.deploymentId);
   assert.equal(manifest.compactKey, compactKey);
   assert.throws(() => parseManifest({ ...body, offline: { ...offline, trustUpdateSource: "other" } }, pins), /digest/);
@@ -117,7 +117,7 @@ test("deployment, suite and proof pins must match the v1 profile", () => {
     { scheme: "plonk" }, { profileId: "experimental" }, { curve: "bn254" }, { proofEncoding: "raw" },
     { proofBytes: 577 }, { publicInputs: proof.publicInputs.toReversed() }, { publicInputs: [...proof.publicInputs, "extra"] },
     { commitments: 0 }, { commitments: 2 }, { commitmentHash: "keccak256" },
-    { constraints: 0 }, { constraints: 8_388_608 }, { domainSize: 16_777_216 },
+    { constraints: 0 }, { constraints: 2_097_152 }, { constraints: 4_194_304 }, { domainSize: 8_388_608 },
     { setup: { ...proof.setup, phase1Source: "disposable" } },
     { artifacts: { ...proof.artifacts, "nitro-prover": "0x" + "AB".repeat(32) } },
     { artifacts: { ...proof.artifacts, "compact.key": digest } },
