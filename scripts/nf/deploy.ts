@@ -5,8 +5,10 @@ import { join, resolve } from "node:path";
 import { fetchCaBundle } from "../../packages/policies/scripts/ca.ts";
 import { createNanoFetchClient } from "@nanofetch/sdk";
 import { requireProviderAuth } from "./auth.ts";
-import { isValidStageName, loadConfig, type DeploymentTier, type NanoFetchConfig } from "./config.ts";
+import { isValidStageName, loadConfig, validateDeploymentStage, type DeploymentTier, type NanoFetchConfig } from "./config.ts";
 import { applyRemoteD1Migrations } from "./d1.ts";
+import { deploymentDoctor, serviceBuilt } from "./doctor.ts";
+import { collectorHealthy, stageHosts } from "./ops.ts";
 import { ENV_SCHEMA } from "./env-schema.ts";
 import { commandFailureDetail, findRepoRoot, flagBool, flagString, parseArgs, printJson, runCapture, runStreaming, withLocalBinPath } from "./exec.ts";
 import { saveManifest, type DeploymentManifest } from "./manifest.ts";
@@ -171,13 +173,14 @@ End-to-end idempotent deployment for prover-only (AWS) or hosted (AWS + Cloudfla
 Requires authenticated AWS CLI (and authenticated Wrangler / CLOUDFLARE_API_TOKEN for 'hosted') BEFORE running.
 
 Options:
+  V1 requires a hosted deployment and an isolated v1- stage.
   --stage <stage>                           SST stage name (required, e.g. staging, production, dev-alice)
   --tier <prover-only|hosted>               Deployment tier override (defaults to nanofetch.config.json)
   --service-only                            Update only the Cloudflare Worker, web assets, and D1 migrations without touching AWS EC2
   --verify-mode <service|health>
                                             Post-deploy verification mode (default: service with --service-only, else health)
   --stop-after-verify                       Stop Nitro EC2 after verification ($0/hr idle; default when fleet.enabled=true)
-  --no-stop-after-verify                    Leave Nitro EC2 running after deploy
+  --no-stop-after-verify                    Leave Nitro EC2 running after deploy (beta only). V1 requires --stop-after-verify.
   --skip-build-web                          Skip 'pnpm --dir packages/service run build'
   --dry-run                                 Run auth, config, proof, and secret dry-run checks without modifying cloud resources
   --config <path>                           Alternate nanofetch.config.json path
@@ -194,6 +197,14 @@ Options:
   const { config, path: configPath } = loadConfig(flagString(flags, "config"));
   const tier = (flagString(flags, "tier") ?? config.tier) as DeploymentTier;
   const serviceOnly = flagBool(flags, "service-only");
+  try {
+    validateDeploymentStage(config, stage, tier);
+  } catch {
+    const error = "Use a complete hosted V1 configuration only with an isolated v1- stage. Check the deployment and overrides.";
+    if (asJson) printJson({ ok: false, error });
+    else console.error(error);
+    return 1;
+  }
   if (tier === "sandbox") {
     console.error("Tier 'sandbox' runs locally. Use 'pnpm dev' instead, or pass --tier prover-only|hosted.");
     return 1;
@@ -208,6 +219,16 @@ Options:
     return 1;
   }
   const dryRun = flagBool(flags, "dry-run");
+  if (config.deployment) {
+    if (!flagBool(flags, "stop-after-verify") || flags.has("no-stop-after-verify") ||
+        serviceOnly || verifyMode !== "health" || flagBool(flags, "skip-build-web")) {
+      const error = "V1 requires --stop-after-verify, a full hosted build and collector health verification.";
+      if (asJson) printJson({ ok: false, error });
+      else console.error(error);
+      return 1;
+    }
+    return deployV1(config, configPath, stage, dryRun, asJson);
+  }
   const stopAfterVerify = serviceOnly
     ? false
     : flagBool(flags, "no-stop-after-verify")
@@ -647,4 +668,69 @@ Options:
     }
   }
   return verifyRes.ok ? 0 : 1;
+}
+
+async function deployV1(config: NanoFetchConfig, configPath: string, stage: string, dryRun: boolean, asJson: boolean) {
+  const { report, env, release } = await deploymentDoctor(config, configPath, stage, "deploy");
+  if (!env || !release) {
+    if (asJson) printJson(report);
+    else for (const check of report.checks) if (check.status !== "pass") console.error(check.summary);
+    return report.exitCode;
+  }
+
+  let phase = "build-web";
+  try {
+    if (!dryRun) {
+      const build = await runStreaming("pnpm", ["--dir", "packages/service", "run", "build"], { env, silent: true });
+      if (!build.ok || !serviceBuilt()) throw new Error();
+    }
+    phase = "secrets";
+    const secrets = ensureStageSecrets({ cfg: config, stage, tier: "hosted", authEnv: env, dryRun });
+    if (!secrets.ok) throw new Error();
+    if (dryRun) {
+      if (asJson) printJson({ ok: true, stage, dryRun });
+      else console.log("V1 dry run passed.");
+      return 0;
+    }
+    const token = readStageSecretsMap(stage, env).get("ProverToken");
+    if (!token || !/^[a-f0-9]{64}$/.test(token)) throw new Error();
+
+    const hosts = stageHosts(config, stage, env);
+    try {
+      phase = "sst-deploy";
+      const deploy = await runStreaming("sst", ["deploy", "--stage", stage], { env, silent: true });
+      if (!deploy.ok) throw new Error();
+      phase = "sst-outputs";
+      // The checkout-wide outputs file may belong to another deployment.
+      const outputs = readStageOutputs(stage, env);
+      const { instanceId, collectorUrl, d1Id, workerUrl, artifactBucket } = outputs;
+      if (outputs.stage !== stage || outputs.variantId !== config.variant.id ||
+          outputs.manifestDigest !== config.deployment?.verifier.manifest || !instanceId ||
+          !collectorUrl || !workerUrl || !artifactBucket || !d1Id) throw new Error();
+      phase = "d1-migrate";
+      if (!applyRemoteD1Migrations({ stage, d1Id, cfEnv: env }).ok) throw new Error();
+      phase = "collector-start";
+      hosts.startCollector(instanceId);
+      phase = "collector-health";
+      if (!await collectorHealthy(collectorUrl, config.aws.region, token, { ...release, replicaId: instanceId })) throw new Error();
+    } finally {
+      // SST can fail after it launches the collector but before it publishes the outputs.
+      try {
+        hosts.stopCollectors();
+        hosts.terminateProvers();
+      } catch {
+        phase = "collector-stop";
+        throw new Error();
+      }
+    }
+  } catch {
+    const error = phase === "collector-stop" ? "Check the stage immediately. The collector or a temporary prover may still be running."
+      : "V1 deployment failed during " + phase + ".";
+    if (asJson) printJson({ ok: false, stage, phase, error });
+    else console.error(error);
+    return 1;
+  }
+  if (asJson) printJson({ ok: true, stage, tier: "hosted", ec2StoppedAfterVerify: true });
+  else console.log(`Verified stage '${stage}' and stopped the collector.`);
+  return 0;
 }

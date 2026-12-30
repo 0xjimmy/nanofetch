@@ -13,6 +13,8 @@ import registration from "../../../docs/examples/registration.json";
 import { gatewayConfig, publicAccess } from "../../../scripts/nf/config.ts";
 import { catalog } from "../src/catalog.ts";
 import { createArchive } from "../src/cloudflare/archive.ts";
+import { refreshTrackedFeeds } from "../src/cloudflare/collector.ts";
+import { readPoolConfig } from "../src/cloudflare/config.ts";
 import { allowedOrigin, bindings, config, origin } from "./bindings.ts";
 
 const { policy } = catalog[0]!;
@@ -297,7 +299,36 @@ test("D1 and R2 preserve tied observations, snapshot cursors, public values and 
   assert.equal(summary.items.length, rows.length + 1);
 });
 
-test("PoolCoordinator shares one collection and refuses to archive an unverified result", async () => {
+test("a stored proof survives retirement and cannot cross a deployment or manifest", async () => {
+  await using service = await bindings();
+  const { db, env, settings } = service;
+  const pool = readPoolConfig(JSON.stringify({
+    manifestDigest: "0x" + "aa".repeat(32), deploymentId: session.deploymentId,
+    releaseTag: observation.inputs.releaseTag, caHash: observation.inputs.caHash,
+    ttlSeconds: 86400, renewBeforeSeconds: 900, market: "spot", fleetUrl: "https://fleet.example", sharingGroup: "test",
+  }));
+  const store = await createArchive(db, env.EVIDENCE_BUCKET, { ...settings, pool });
+  await store.saveSession(session);
+  await store.saveSession(session);
+  await assert.rejects(store.saveSession({ ...session, registrationProof: "0x02" }));
+  assert.deepEqual(await store.session(session.keyHash), session);
+  assert.equal(await store.latest(policyHash), undefined);
+  await store.save(policyHash, policy, reading(10, 3), session);
+  for (const changed of [
+    { ...settings, pool, deployment: "another" },
+    { ...settings, pool: { ...pool, manifestDigest: pool.caHash } },
+  ]) {
+    const other = await createArchive(db, env.EVIDENCE_BUCKET, changed);
+    assert.equal(await other.session(session.keyHash), undefined);
+    assert.equal(await other.latest(policyHash), undefined);
+    await other.saveSession(session);
+  }
+  const isolated = await createArchive(db, env.EVIDENCE_BUCKET, { ...settings, pool: { ...pool, sharingGroup: "other" } });
+  assert.deepEqual(await isolated.session(session.keyHash), session);
+  assert.equal(await isolated.latest(policyHash), undefined);
+});
+
+test("PoolCoordinator rejects the legacy HTTP collector without charging either buyer", async () => {
   let calls = 0;
   using collector = Bun.serve({
     hostname: "127.0.0.1", port: 0,
@@ -310,14 +341,25 @@ test("PoolCoordinator shares one collection and refuses to archive an unverified
     },
   });
   const settings = gatewayConfig(config, { collectorUrl: collector.url.href });
+  settings.tracked = [{ policyHash, intervalSeconds: 3600 }];
+  settings.pool = readPoolConfig(JSON.stringify({
+    manifestDigest: "0x" + "aa".repeat(32), deploymentId: session.deploymentId,
+    releaseTag: observation.inputs.releaseTag, caHash: observation.inputs.caHash,
+    ttlSeconds: 86400, renewBeforeSeconds: 900, market: "spot", fleetUrl: "https://fleet.example", sharingGroup: "test",
+  }));
   await using service = await bindings({ settings, coordinator: true });
   const headers = { ...await issueKey(service), "Content-Type": "application/json" };
   const observe = () => service.request("observe", {
     method: "POST", headers, body: JSON.stringify({ policyHash, observedAfterMs: start }),
   });
   const results = await Promise.all([observe(), observe()]);
-  for (const response of results) await failure(response, 503, "VERIFIER_UNAVAILABLE");
-  assert.equal(calls, 1);
+  for (const response of results) await failure(response, 503, "COLLECTOR_UNAVAILABLE");
+  await refreshTrackedFeeds(service.env);
+  assert.equal(await service.db.prepare("SELECT count(*) AS n FROM schedules").first("n"), 0);
+  settings.approvedSources = [policyHash];
+  await Promise.all([refreshTrackedFeeds(service.env), refreshTrackedFeeds(service.env)]);
+  assert.equal(await service.db.prepare("SELECT count(*) AS n FROM schedules").first("n"), 1);
+  assert.equal(calls, 0);
   await assertEmpty(service);
 }, 20_000);
 

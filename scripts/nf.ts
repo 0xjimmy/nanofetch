@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { parseArgs } from "node:util";
 import { gatewayConfig, loadConfig } from "./nf/config.ts";
 import { printJson } from "./nf/exec.ts";
+import { handleFleetCommand } from "./nf/fleet.ts";
 import { handleCostCommand } from "./nf/cost.ts";
 import { handleD1Command, handleFeedsCommand, handleKeysCommand } from "./nf/d1.ts";
 import { handleDeployCommand } from "./nf/deploy.ts";
@@ -22,6 +23,7 @@ pnpm nf <command> [subcommand] [options]
   feeds                 List tracked policies, or pause or resume collection.
   sandbox --smoke-test  Build and check the local Worker.
   doctor                Check tools, configuration, credentials, quotas and proof files.
+  fleet                 Inspect, start or stop a V1 stage.
   cost                  Estimate hourly and monthly costs.
   proof                 Create a manifest or fetch and verify a pinned release.
   secrets               Check, create or rotate stage secrets.
@@ -81,6 +83,9 @@ async function main(): Promise<void> {
       break;
     case "doctor":
       code = await handleDoctorCommand(rest);
+      break;
+    case "fleet":
+      code = await handleFleetCommand(rest);
       break;
     case "cost":
       code = await handleCostCommand(rest);

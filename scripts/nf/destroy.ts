@@ -1,8 +1,11 @@
 import { rmSync } from "node:fs";
 import { requireProviderAuth } from "./auth.ts";
-import { isValidStageName, loadConfig, type DeploymentTier } from "./config.ts";
+import { isValidStageName, loadConfig, validateDeploymentStage, type DeploymentTier } from "./config.ts";
 import { findRepoRoot, flagBool, flagString, parseArgs, printJson, runCapture, runStreaming } from "./exec.ts";
 import { loadManifest, manifestPathFor } from "./manifest.ts";
+import { deploymentDoctor } from "./doctor.ts";
+import { stageHosts } from "./ops.ts";
+import { readStageOutputs } from "./state.ts";
 import { buildSstEnv } from "./secrets.ts";
 
 export async function handleDestroyCommand(argv: readonly string[]): Promise<number> {
@@ -16,6 +19,7 @@ Tears down a deployed stage via 'sst remove' and verifies zero AWS orphans (EC2,
 Requires authenticated AWS CLI (+ Wrangler/Cloudflare for 'hosted') BEFORE running.
 
 Options:
+  V1 requires a hosted deployment and an isolated v1- stage.
   --stage <stage>                         SST stage name (required)
   --tier <prover-only|hosted>             Tier override (defaults to nanofetch.config.json)
   --yes                                   Confirm destructive teardown for non-production stages
@@ -34,6 +38,14 @@ Options:
 
   const { config, path: configPath } = loadConfig(flagString(flags, "config"));
   const tier = (flagString(flags, "tier") ?? config.tier) as DeploymentTier;
+  try {
+    validateDeploymentStage(config, stage, tier);
+  } catch {
+    const error = "Use a complete hosted V1 configuration only with an isolated v1- stage. Check the deployment and overrides.";
+    if (asJson) printJson({ ok: false, error });
+    else console.error(error);
+    return 1;
+  }
   if (tier === "sandbox") {
     console.error("Tier 'sandbox' has no cloud resources to destroy.");
     return 0;
@@ -55,19 +67,37 @@ Options:
     return 1;
   }
 
-  // Enforce AWS CLI + Wrangler/Cloudflare auth BEFORE acting!
-  const auth = requireProviderAuth(tier, { awsRegion: config.aws.region });
-  if (!auth.ok) {
-    if (asJson) printJson({ ok: false, phase: "auth", errors: auth.errors, remediation: auth.remediation });
-    else {
-      console.error(`Teardown aborted — provider authentication check failed:\n- ${auth.errors.join("\n- ")}`);
-      if (auth.remediation.length) console.error(`\n${auth.remediation.join("\n")}`);
+  let sstEnv: NodeJS.ProcessEnv;
+  let manifest;
+  if (config.deployment) {
+    const { report, env } = await deploymentDoctor(config, configPath, stage, "destroy");
+    if (!env) {
+      if (asJson) printJson(report);
+      else for (const check of report.checks) if (check.status !== "pass") console.error(check.summary);
+      return report.exitCode;
     }
-    return 2;
+    sstEnv = env;
+    try {
+      manifest = readStageOutputs(stage, env);
+      if ((manifest.stage && manifest.stage !== stage) ||
+          (manifest.variantId && manifest.variantId !== config.variant.id)) throw new Error();
+    } catch {
+      console.error("Could not verify the SST stage inventory.");
+      return 1;
+    }
+  } else {
+    const auth = requireProviderAuth(tier, { awsRegion: config.aws.region });
+    if (!auth.ok) {
+      if (asJson) printJson({ ok: false, phase: "auth", errors: auth.errors, remediation: auth.remediation });
+      else {
+        console.error(`Teardown aborted — provider authentication check failed:\n- ${auth.errors.join("\n- ")}`);
+        if (auth.remediation.length) console.error(`\n${auth.remediation.join("\n")}`);
+      }
+      return 2;
+    }
+    sstEnv = buildSstEnv(config, tier, auth.env, { NANOFETCH_CONFIG: configPath });
+    manifest = loadManifest(config.variant.id, stage);
   }
-
-  const sstEnv = buildSstEnv(config, tier, auth.env, { NANOFETCH_CONFIG: configPath });
-  const manifest = loadManifest(config.variant.id, stage);
   const tagFilters = [
     `Name=tag:Project,Values=${config.variant.id}`,
     `Name=tag:Stage,Values=${stage}`,
@@ -95,7 +125,7 @@ Options:
     try {
       const rows = JSON.parse(attachedRes.stdout) as Array<{ spot?: string; volumes?: string[]; interfaces?: string[] }>;
       for (const r of rows) {
-        if (r.spot) spotRequests.add(r.spot);
+        if (!config.deployment && r.spot) spotRequests.add(r.spot);
         for (const v of r.volumes ?? []) if (v) attachedVolumes.add(v);
         for (const eni of r.interfaces ?? []) if (eni) attachedEnis.add(eni);
       }
@@ -105,9 +135,19 @@ Options:
   }
 
   if (!attachedRes.ok) { console.error("Cannot list stage instances for Spot request cleanup."); return 1; }
+  if (config.deployment) {
+    try {
+      const hosts = stageHosts(config, stage, sstEnv);
+      hosts.stopCollectors();
+      hosts.terminateProvers();
+    } catch {
+      console.error("Could not confirm collector and prover shutdown. SST removal stopped.");
+      return 1;
+    }
+  }
   const liveSpotFilter = "Name=state,Values=open,active,disabled";
   const requests = runCapture("aws", [
-    "ec2", "describe-spot-instance-requests", "--filters", ...tagFilters, liveSpotFilter,
+    "ec2", "describe-spot-instance-requests", "--filters", ...tagFilters, ...(config.deployment ? ["Name=tag:Role,Values=collector"] : []), liveSpotFilter,
     "--query", "SpotInstanceRequests[].SpotInstanceRequestId", "--output", "text",
   ], { env: sstEnv });
   if (!requests.ok) { console.error("Cannot list persistent Spot requests."); return 1; }
@@ -121,11 +161,12 @@ Options:
   const rmRes = await runStreaming("sst", ["remove", "--stage", stage], {
     cwd: findRepoRoot(),
     env: sstEnv,
-    silent: asJson,
+    silent: asJson || !!config.deployment,
   });
   if (!rmRes.ok) {
-    if (asJson) printJson({ ok: false, phase: "sst-remove", error: rmRes.stderr });
-    else console.error(`sst remove failed:\n${rmRes.stderr}`);
+    const error = config.deployment ? "Could not remove the V1 stage." : rmRes.stderr;
+    if (asJson) printJson({ ok: false, phase: "sst-remove", error });
+    else console.error(`sst remove failed:\n${error}`);
     return 1;
   }
 
@@ -200,24 +241,24 @@ Options:
 
     if (manifest?.artifactBucket && stage !== "production") {
       const b = runCapture("aws", ["s3api", "head-bucket", "--bucket", manifest.artifactBucket], { env: sstEnv });
-      if (b.ok) remaining.push(`s3:bucket=${manifest.artifactBucket}`);
+      if (b.ok || (config.deployment && !/\b404\b|NoSuchBucket/.test(b.stderr))) remaining.push(`s3:bucket=${manifest.artifactBucket}`);
     }
     if (manifest?.roleName) {
       const role = runCapture("aws", ["iam", "get-role", "--role-name", manifest.roleName], { env: sstEnv });
-      if (role.ok) remaining.push(`iam:role=${manifest.roleName}`);
+      if (role.ok || (config.deployment && !role.stderr.includes("NoSuchEntity"))) remaining.push(`iam:role=${manifest.roleName}`);
     }
     if (manifest?.instanceProfileName) {
       const prof = runCapture("aws", ["iam", "get-instance-profile", "--instance-profile-name", manifest.instanceProfileName], {
         env: sstEnv,
       });
-      if (prof.ok) remaining.push(`iam:instance-profile=${manifest.instanceProfileName}`);
+      if (prof.ok || (config.deployment && !prof.stderr.includes("NoSuchEntity"))) remaining.push(`iam:instance-profile=${manifest.instanceProfileName}`);
     }
 
     if (remaining.length === 0) break;
     await new Promise((r) => setTimeout(r, 3_000));
   }
 
-  if (remaining.length === 0) {
+  if (remaining.length === 0 && !config.deployment) {
     rmSync(manifestPathFor(config.variant.id, stage), { force: true });
   }
 

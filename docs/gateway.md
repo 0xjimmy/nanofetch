@@ -74,15 +74,17 @@ Use the [hosted collector network](architecture.md#collector-network) for intern
 The Worker calls the regional API Gateway endpoint over HTTPS with a service bearer token.
 Keep buyer credentials and payment headers at the Worker.
 
-- Reuse the [`NitroProverProxy` Lambda](../packages/tee/proxy/handler.ts). Allow only `GET /health` and `POST /observe`.
-  The existing Lambda uses HTTP inside the VPC. Both the proxy and the parent must check the service token.
+- Use the [V1 proxy](../packages/tee/proxy/v1.ts). Allow only `GET /health` and `POST /observe` on the parent.
+  The Lambda uses HTTP inside the VPC. Both the proxy and the parent must check the service token.
   Reject missing or invalid credentials before forwarding the request.
-- Use internal `POST /observe` for the [collector commands](implementation.md#interfaces) `boot`, `collect` and `retire`.
+- Use internal `POST /observe` for the [collector commands](implementation.md#interfaces) `boot`, `activate`, `collect` and `retire`.
   The gateway builds each command from the current lease, replica, boot and session generation.
   Never accept a command or key selector from a public `POST /api/observe` request.
 - Select the private parent address and port from deployment configuration. A caller or policy cannot set the proxy target.
   Never follow redirects or retry through the parent's public address.
-- Stream the response back to the Worker within the job deadline. Verify a complete result before delivery.
+- For the temporary prover, require a signed job ticket on `GET /prover/health` and `POST /prover/prove`.
+  Forward each request to the fixed prover address without the prefix. Replace the bearer token with the prover credential.
+- Return the bounded response to the Worker within the job deadline. Verify a complete result before delivery.
   A proxy failure follows the [job recovery rules](#delivery-and-recovery). A cache hit skips collector dispatch.
 
 ## Job execution

@@ -1,6 +1,6 @@
 import { getAddress, isAddress, zeroAddress, type Address, type Hash } from "viem";
 import type { D1Database, DurableObjectNamespace, KVNamespace, R2Bucket } from "@cloudflare/workers-types";
-import { parseAccess, type PublicAccess } from "@nanofetch/sdk";
+import { parseStrictJson, parseAccess, type PublicAccess } from "@nanofetch/sdk";
 
 export type PaymentPresetId = "base-sepolia-usdc" | "base-mainnet-usdc" | "custom";
 
@@ -34,7 +34,43 @@ export interface GatewayLimits {
   maxArrayBytes?: number;
 }
 
+export interface PoolConfig {
+  manifestDigest: Hash;
+  deploymentId: Hash;
+  releaseTag: Hash;
+  caHash: Hash;
+  ttlSeconds: number;
+  renewBeforeSeconds: number;
+  market: "spot" | "on-demand";
+  onDemandFallback: boolean;
+  fleetUrl: string;
+  sharingGroup: string;
+}
+
+export function readPoolConfig(raw: string): PoolConfig {
+  const input = parseStrictJson(raw);
+  if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("Invalid pool.");
+  const pool = input as Partial<PoolConfig>;
+  const { ttlSeconds, renewBeforeSeconds, market, fleetUrl, sharingGroup, onDemandFallback = true } = pool;
+  function digest(value: unknown): Hash {
+    if (typeof value !== "string" || !/^0x[0-9a-f]{64}$/.test(value)) throw new Error("Invalid pool digest.");
+    return value as Hash;
+  }
+  if (typeof ttlSeconds !== "number" || !Number.isSafeInteger(ttlSeconds) || ttlSeconds > 86400 ||
+      typeof renewBeforeSeconds !== "number" || !Number.isSafeInteger(renewBeforeSeconds) ||
+      renewBeforeSeconds <= 0 || renewBeforeSeconds >= ttlSeconds ||
+      (market !== "spot" && market !== "on-demand") || typeof onDemandFallback !== "boolean" ||
+      typeof fleetUrl !== "string" || !fleetUrl || typeof sharingGroup !== "string" || !sharingGroup.trim() ||
+      sharingGroup.length > 256) throw new Error("Invalid pool settings.");
+  return {
+    manifestDigest: digest(pool.manifestDigest), deploymentId: digest(pool.deploymentId),
+    releaseTag: digest(pool.releaseTag), caHash: digest(pool.caHash),
+    ttlSeconds, renewBeforeSeconds, market, onDemandFallback, fleetUrl, sharingGroup,
+  };
+}
+
 export interface GatewayConfig {
+  pool?: PoolConfig;
   deployment: string;
   corsOrigins: string[];
   allowInlinePolicies: boolean;
@@ -59,9 +95,11 @@ export interface WorkerEnv {
   NANOFETCH_GATEWAY_CONFIG?: unknown;
   MPP_SECRET_KEY?: string;
   NANOFETCH_COLLECTOR_TOKEN?: string;
+  NANOFETCH_FLEET_TOKEN?: string;
+  NANOFETCH_POOL_CONFIG?: string;
 }
 
-export function readGatewayConfig(raw: unknown): GatewayConfig {
+export function readGatewayConfig(raw: unknown, pool?: string): GatewayConfig {
   const input = typeof raw === "string" ? JSON.parse(raw) : raw;
   if (!input || typeof input !== "object" || Array.isArray(input)) {
     throw new Error("Missing NANOFETCH_GATEWAY_CONFIG binding.");
@@ -101,6 +139,7 @@ export function readGatewayConfig(raw: unknown): GatewayConfig {
     rpcUrl: typeof pay.rpcUrl === "string" ? pay.rpcUrl : "",
   };
   return {
+    ...(pool !== undefined && { pool: readPoolConfig(pool) }),
     deployment: cfg.deployment,
     corsOrigins: Array.isArray(cfg.corsOrigins) ? cfg.corsOrigins : [],
     allowInlinePolicies: cfg.allowInlinePolicies !== false,

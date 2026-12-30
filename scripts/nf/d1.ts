@@ -2,10 +2,12 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { checkCloudflareAuth } from "./auth.ts";
-import { isValidStageName, loadConfig } from "./config.ts";
+import { checkCloudflareAuth, requireProviderAuth } from "./auth.ts";
+import { isValidStageName, loadConfig, validateDeploymentStage } from "./config.ts";
 import { commandFailureDetail, findRepoRoot, printJson, runCapture, withLocalBinPath } from "./exec.ts";
 import { loadManifest } from "./manifest.ts";
+import { buildSstEnv } from "./secrets.ts";
+import { readStageOutputs } from "./state.ts";
 
 export const service = resolve(findRepoRoot(), "packages/service");
 export const state = resolve(service, ".wrangler/state");
@@ -217,16 +219,34 @@ function runCommand(command: keyof typeof help, argv: readonly string[]): number
     }
     let target: Target = { persistTo: state };
     if (!flags.local && flags.stage) {
-      const auth = checkCloudflareAuth();
-      if (!auth.ok) {
-        if (flags.json) printJson({ ok: false, error: auth.error, remediation: auth.remediation });
-        else console.error([auth.error, ...auth.remediation ?? []].join("\n"));
-        return 2;
-      }
       const { config } = loadConfig(flags.config);
-      const d1Id = flags["d1-id"] ?? loadManifest(config.variant.id, flags.stage)?.d1Id;
-      if (!d1Id) throw new Error("Provide --d1-id <uuid> or deploy the stage first.");
-      target = { stage: flags.stage, d1Id, cfEnv: { ...process.env, ...auth.env } };
+      validateDeploymentStage(config, flags.stage, config.tier);
+      if (config.deployment && flags["d1-id"]) throw new Error("Use the V1 database from the SST stage outputs.");
+      if (config.deployment) {
+        const auth = requireProviderAuth("hosted", { awsRegion: config.aws.region });
+        if (!auth.ok) {
+          const error = "Authenticate with AWS and Cloudflare to read the V1 database binding.";
+          if (flags.json) printJson({ ok: false, error });
+          else console.error(error);
+          return 2;
+        }
+        const env = buildSstEnv(config, "hosted", auth.env);
+        const outputs = readStageOutputs(flags.stage, env);
+        if (outputs.stage !== flags.stage || outputs.variantId !== config.variant.id || !outputs.d1Id) {
+          throw new Error("Missing or mismatched V1 database binding.");
+        }
+        target = { stage: flags.stage, d1Id: outputs.d1Id, cfEnv: env };
+      } else {
+        const auth = checkCloudflareAuth();
+        if (!auth.ok) {
+          if (flags.json) printJson({ ok: false, error: auth.error, remediation: auth.remediation });
+          else console.error([auth.error, ...auth.remediation ?? []].join("\n"));
+          return 2;
+        }
+        const d1Id = flags["d1-id"] ?? loadManifest(config.variant.id, flags.stage)?.d1Id;
+        if (!d1Id) throw new Error("Provide --d1-id <uuid> or deploy the stage first.");
+        target = { stage: flags.stage, d1Id, cfEnv: { ...process.env, ...auth.env } };
+      }
     }
     if (command === "d1") migrate(target, action, flags);
     else if (command === "keys") keys(target, action, flags, value);

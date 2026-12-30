@@ -43,7 +43,7 @@ nanofetch/
 │   │   │   └── bin/
 │   │   │       ├── enclave.rs     Boot and collection entry points
 │   │   │       └── parent.rs      Relay, supervision and prover dispatch
-│   │   ├── proxy/handler.ts       VPC Lambda for health checks and collection
+│   │   ├── proxy/v1.ts            VPC Lambda for health checks and collection
 │   │   └── deploy/                Image build and host startup
 │   ├── policies/                  Policy schema, catalog and HTTPS roots
 │   ├── circuit/
@@ -101,6 +101,7 @@ A single executable can contain linked libraries. Avoid custom TLS and cryptogra
 
 ```text
 enclave.boot(config, approvedBundle) -> publicKey, bootEvidence, ttlSeconds
+enclave.activate(keyHash) -> acknowledgement
 enclave.collect(keyHash, policy) -> Result
 enclave.retire(keyHash) -> acknowledgement
 circuit.prove(bootEvidence, publicKey, ttlSeconds, release) -> Session
@@ -110,7 +111,7 @@ sdk.verifyHistory(result, expectedPolicy) -> historical(values)
 registry.register(keyHash, issuedAtMs, expiresAtMs, registrationProof)
 ```
 
-Use the [API types](api.md#result-and-session-lookup). Keep the three enclave calls internal.
+Use the [API types](api.md#result-and-session-lookup). Keep all enclave calls internal.
 The gateway selects the active key for each collection attempt and [retires the previous key](gateway.md#session-renewal).
 The enclave owns both key slots and [erases the secrets](protocol.md#key-retirement).
 The parent relays encrypted traffic and dispatches boot evidence.
@@ -162,8 +163,8 @@ The service imports `@nanofetch/sdk` through the workspace. Keep the SDK indepen
 The [Worker](../packages/service/src/cloudflare/worker.ts) handles `/api/*` via Hono, scheduled events, and the `PoolCoordinator` Durable Object.
 Run `pnpm dev` to start [the local app](../packages/service/README.md#run-locally).
 The [API routes](../packages/service/src/routes/api/index.ts) use D1, private R2, and Cloudflare KV (`PREVIEW_CACHE`) configured from [`nanofetch.config.json`](../nanofetch.config.json).
-Collection and cryptographic verification fail closed until the Rust Nitro collector and BLS12-381 / Groth16 verifiers are implemented.
-For hosted collection, reuse the [VPC Lambda](../packages/tee/proxy/handler.ts) for [collector dispatch](gateway.md#collector-dispatch).
+Collection requires a [pinned release](nitro-operations.md) and the BLS12-381 and Groth16 verifiers.
+For hosted collection, use the [V1 VPC Lambda](../packages/tee/proxy/v1.ts) for [collector dispatch](gateway.md#collector-dispatch).
 Keep proof generation in the separate prover pool.
 
 The [Hono app](../packages/service/src/app.tsx) renders Preact pages.
@@ -217,9 +218,9 @@ Run `pnpm check` after edits. Keep credentials in the secret store.
   Pin the SHA-256 digests of the image and manifest in `deployment.collector.image` and `deployment.verifier.manifest`.
   Use `0x` and 64 lowercase hex digits. Check the artifact bytes before deployment.
 
-### Planned fleet controls
+### Fleet controls
 
-These are design requirements for the deployment tools. The current loader rejects unimplemented options.
+Use the [V1 operator guide](nitro-operations.md) to configure a hosted deployment.
 
 - Keep public IPv4 for [outbound access](research/hosting.md#ipv4-and-ipv6) to the current feeds.
   Leave `NANOFETCH_ALLOWED_CIDR` unset. Reject parent API access from outside the proxy security group.

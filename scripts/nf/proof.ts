@@ -188,6 +188,15 @@ export async function handleProofCommand(argv: readonly string[]) {
     return 0;
   }
   const { config } = loadConfig(flagString(flags, "config"));
+  if (config.deployment) {
+    if (sub !== "verify" || flagString(flags, "dir") || flagBool(flags, "verifier-only")) {
+      throw new Error("Use proof verify with the configured V1 release directory.");
+    }
+    const { verifyRelease } = await import("./release.ts");
+    const { manifestDigest, deploymentId } = await verifyRelease(config);
+    printJson({ ok: true, manifestDigest, deploymentId });
+    return 0;
+  }
   const result = await fetchOrLocateProofRelease(config, {
     overrideDir: flagString(flags, "dir"),
     verifierOnly: flagBool(flags, "verifier-only"),

@@ -45,7 +45,7 @@ export function readStageOutputs(stage: string, sstEnv: NodeJS.ProcessEnv): Reco
     env: sstEnv,
   });
   if (!res.ok) {
-    throw new Error(`Could not read SST state outputs for stage '${stage}': ${res.stderr.trim() || res.stdout.trim()}`);
+    throw new Error(`Could not read SST state outputs for stage '${stage}'.`);
   }
   return parseSstStateOutputs(res.stdout);
 }
