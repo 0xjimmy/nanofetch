@@ -1,6 +1,6 @@
 import Catalog from "./catalog";
 import { island } from "../../../tooling/preact/server";
-import { featuredFeeds, volumeURL } from "@/lib/feeds";
+import { featuredFeeds, volumeURL } from "../../feed-meta";
 import { FeedSearch } from "@/components/feed-picker";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";

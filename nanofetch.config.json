@@ -54,17 +54,15 @@
   },
   "cloudflare": {
     "productionDomain": "nanofetch.dev",
-    "compatibilityDate": "2026-12-01"
+    "compatibilityDate": "2026-09-25"
   },
   "gateway": {
     "corsOrigins": [
       "*"
     ],
     "allowInlinePolicies": true,
-    "demoKey": {
-      "enabled": true,
-      "quotaLimit": 100000
-    },
+    "collectorUrl": "",
+    "previewCacheTtlSeconds": 21600,
     "policyCacheTtlSeconds": 3600,
     "maxLiveAgeSeconds": 60,
     "maxFutureSkewMs": 1000,
@@ -74,12 +72,12 @@
     "access": {
       "api": { "units": 100, "windowSeconds": 3600 },
       "x402": {
-        "observation": { "asset": "USDC", "network": "eip155:84532", "amount": "10000", "expiresInSeconds": 120 },
-        "historyPage": { "asset": "USDC", "network": "eip155:84532", "amount": "25000", "expiresInSeconds": 120 }
+        "observation": { "amount": "10000", "expiresInSeconds": 120 },
+        "historyPage": { "amount": "25000", "expiresInSeconds": 120 }
       },
       "mpp": {
-        "observation": { "asset": "USDC", "network": "eip155:84532", "amount": "10000", "expiresInSeconds": 60 },
-        "historyPage": { "asset": "USDC", "network": "eip155:84532", "amount": "20000", "expiresInSeconds": 60 }
+        "observation": { "amount": "10000", "expiresInSeconds": 60 },
+        "historyPage": { "amount": "20000", "expiresInSeconds": 60 }
       }
     },
     "payments": {

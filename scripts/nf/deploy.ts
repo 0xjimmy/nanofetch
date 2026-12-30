@@ -600,7 +600,7 @@ Options:
       });
       checks.push(await checkHealth("gateway:health", async () => {
         const health = await api.getHealth();
-        return health.ok && health.ready && health.mode !== "mock-local";
+        return health.ok && health.ready;
       }));
     }
   } finally {

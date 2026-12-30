@@ -3,6 +3,7 @@ import { useMemo } from "preact/hooks";
 import type { TrackedFeed } from "@nanofetch/sdk";
 import { LayerPlot, type PlotLayer } from "@/components/ui/charts/markets";
 import { ChartSurface } from "@/components/ui/charts/options";
+import { Empty, EmptyTitle } from "@/components/ui/empty";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Panel } from "@/layout";
 import { feedUnit } from "../../feed-meta";
@@ -23,13 +24,16 @@ const reading = new Intl.NumberFormat("en", { maximumFractionDigits: 8 });
 export default function History({ feed, history, initialCandles, pending, onRange }: HistoryProps) {
   const financial = ["Crypto", "FX", "Stocks", "Commodities"].includes(feed.category);
   const candles = useSignal(initialCandles && financial);
-  const samples = useMemo(() => history.series
-    ? bucketCloses(history.series, Math.max(history.bucket, feed.intervalSeconds * 1000))
-    : feedSamples(history.items, feed.intervalSeconds, feed), [history, feed.intervalSeconds]);
+  // Show individual readings if all the recent values fit in one line-chart bucket.
+  const series = history.series?.length && (candles.value || history.series.length > 1 || !history.items.length)
+    ? history.series : null;
+  const samples = useMemo(() => series
+    ? bucketCloses(series, Math.max(history.bucket, feed.intervalSeconds * 1000))
+    : feedSamples(history.items, feed.intervalSeconds, feed), [history, series, feed]);
   const id = feedUnit(feed.label) || feed.label;
-  const candleMinutes = history.series ? history.bucket / 60_000 : Math.ceil(feed.intervalSeconds * 5 / 60);
+  const candleMinutes = series ? history.bucket / 60_000 : Math.ceil(feed.intervalSeconds * 5 / 60);
   const layer: PlotLayer = candles.value
-    ? { id, format: reading.format, mark: "candles", data: history.series ?? priceCandles(samples, candleMinutes) }
+    ? { id, format: reading.format, mark: "candles", data: series ?? priceCandles(samples, candleMinutes) }
     : { id, format: reading.format, mark: "area", data: samples.map(({ time, value }) => [time, value]) };
 
   return <Panel title="History">
@@ -50,28 +54,28 @@ export default function History({ feed, history, initialCandles, pending, onRang
         <ToggleGroupItem value="candlestick">Candle</ToggleGroupItem>
       </ToggleGroup>}
     </div>
-    <div aria-busy={!!pending} inert={!!pending}
+    {samples.length ? <div aria-busy={!!pending} inert={!!pending}
       class={"min-h-84 min-w-0 [overflow-anchor:none] motion-safe:transition-opacity motion-safe:duration-150 " +
         "[&_[data-chart-reading]]:min-h-14 [&_[data-chart-reading]]:content-end " +
         "motion-safe:[&_[data-pane]]:transition-transform motion-safe:[&_[data-pane]]:duration-200 " +
         "motion-safe:starting:[&_[data-pane]]:scale-y-95 " + (pending ? "opacity-60" : "opacity-100")}>
       <ChartSurface key={history.range + layer.mark}>
-        <LayerPlot aria-label={feed.label + (candles.value ? " public candles, UTC" : " public observations, UTC")}
+        <LayerPlot live aria-label={feed.label + (candles.value ? " public candles, UTC" : " public observations, UTC")}
           panes={[{ id, layers: [layer], height: 240, format: axis.format }]}
           formatX={time => new Date(time).toISOString().slice(5, 19).replace("T", " ")} />
       </ChartSurface>
-    </div>
+    </div> : <Empty><EmptyTitle>No observations in this range.</EmptyTitle></Empty>}
     <p class="muted" role="status">
-      {pending ? "Loading " + pending + "…" : <>
-        {history.series
-          ? history.series.length + " × " + candleMinutes + "m " + (candles.value ? "candles" : "closes")
+      {pending ? "Loading " + pending + "…" : samples.length ? <>
+        {series
+          ? series.length + " × " + candleMinutes + "m " + (candles.value ? "candles" : "closes")
           : <>
             {history.nextCursor ? "Latest " : ""}{history.items.length} {history.items.length === 1 ? "observation" : "observations"}
             {candles.value && " · " + candleMinutes + "m candles"}
           </>}
         {" · UTC"}
         {samples.some(sample => sample.value === null) && " · Gaps present"}
-      </>}
+      </> : null}
     </p>
   </Panel>;
 }

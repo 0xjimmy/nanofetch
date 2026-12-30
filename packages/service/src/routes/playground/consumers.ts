@@ -1,16 +1,31 @@
+import { abiSignature, type AbiSchema, type Hash } from "@nanofetch/sdk";
+
+function decodeExample(outputs: AbiSchema) {
+  const signature = abiSignature(outputs);
+  // Dynamic fields use offsets relative to the single encoded struct.
+  if (outputs.some(({ type }) => typeof type !== "string" || type === "bytes" || type === "string")) {
+    return `Result memory result = abi.decode(payload, (Result)); // Result ${signature}`;
+  }
+  const fields = outputs.map(({ name, type }) => `${type} ${name}`);
+  const target = fields.length === 1 ? fields[0] : "(" + fields.join(", ") + ")";
+  return `${target} = abi.decode(payload, ${signature});`;
+}
+
 // V1 has no deployed registry ABI yet. Leave the verifier hooks abstract so
 // these templates cannot accept a receipt without a chain implementation.
-export function consumerCode(policyHash: string, ageMs: number) {
+export function consumerCode(policyHash: Hash, ageMs: number, outputs?: AbiSchema) {
   const bytes = policyHash.slice(2).match(/../g)!.map(byte => "0x" + byte);
+  const decode = outputs ? decodeExample(outputs) : "";
   return {
-    ts: `import { verifyLive, type ObservationResult, type SessionRecord } from "@nanofetch/sdk";
+    decode,
+    ts: `import { createPolicyVerifier, type Policy, type ObservationResult, type SessionRecord } from "@nanofetch/sdk";
 
-export function consume(
-  result: ObservationResult, session: SessionRecord, observedAfterMs: number,
+export async function consume(
+  policy: Policy, result: ObservationResult, session: SessionRecord, observedAfterMs: number,
 ) {
-  const expectedPolicy = "${policyHash}";
-  if (session.mock) throw new Error("Simulated session");
-  const check = verifyLive(result, session, expectedPolicy, {
+  const verifier = await createPolicyVerifier(policy);
+  if (verifier.policyHash !== "${policyHash}") throw new Error("Unexpected policy");
+  const check = verifier.verifyLive(result, session, {
     observedAfterMs, maxLiveAgeMs: ${ageMs},
   });
   if (!check.ok) throw new Error(check.error);
@@ -40,7 +55,7 @@ abstract contract Consumer {
         bytes calldata payload, bytes calldata publicKey, uint256 nowMs)
         internal view virtual returns (uint64 observedAtMs);
 
-    function applyVerified(bytes calldata payload) internal virtual;
+    ${decode ? "// " + decode + "\n    " : ""}function applyVerified(bytes calldata payload) internal virtual;
 }`,
     svm: `const POLICY: [u8; 32] = [
 ${[0, 8, 16, 24].map(i => "    " + bytes.slice(i, i + 8).join(", ") + ",").join("\n")}
@@ -66,16 +81,37 @@ pub trait Consumer {
         self.apply_verified(at, payload)
     }
 }`,
+    go: `package consumer
+
+import "encoding/json"
+
+const PolicyHash = "${policyHash}"
+const MaxAgeMs uint64 = ${ageMs}
+
+type Verifier interface {
+    // Check the session proof, signature, policy and times before returning the payload.
+    VerifyLive(result, session json.RawMessage, policyHash string,
+        observedAfterMs, maxAgeMs uint64) ([]byte, error)
+}
+
+func Consume(v Verifier, result, session json.RawMessage, observedAfterMs uint64) ([]byte, error) {
+    payload, err := v.VerifyLive(result, session, PolicyHash, observedAfterMs, MaxAgeMs)
+    if err != nil {
+        return nil, err
+    }
+    return payload, nil
+}`,
   };
 }
 
 // Keep the signed payload separate. A chain adapter handles transaction framing.
-export const chainInput = `import { result, session } from "./observe";
+export const chainInput = `import type { Hex } from "@nanofetch/sdk";
+import { result, session } from "./observe";
 
-if (session.mock || session.keyHash !== result.keyHash) {
+if (session.keyHash !== result.keyHash) {
   throw new Error("Expected the matching V1 session");
 }
-function bytes(hex: string, length?: number) {
+function bytes(hex: Hex, length?: number) {
   if (!/^0x(?:[0-9a-f]{2})+$/.test(hex) ||
       (length !== undefined && hex.length !== 2 + 2 * length)) {
     throw new Error("Invalid field encoding");

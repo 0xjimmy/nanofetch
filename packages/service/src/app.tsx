@@ -1,5 +1,5 @@
 import { Hono, type Context } from "hono";
-import { createNanoFetchClient } from "@nanofetch/sdk";
+import { createNanoFetchClient, NanoFetchError } from "@nanofetch/sdk";
 import type { entries } from "../tooling/build";
 import type { AssetMap } from "../tooling/preact/build";
 import { html, island, IslandClicks, page } from "../tooling/preact/server";
@@ -15,7 +15,7 @@ import Feeds from "./routes/feeds/page";
 import { Home } from "./routes/home/page";
 import { customTemplate, feedTemplate } from "./routes/playground/draft";
 import Playground from "./routes/playground/page";
-import Status from "./routes/status/page";
+import Status, { loadHealth } from "./routes/status/page";
 
 const Theme = island("theme", ThemeSwitch);
 const Catalog = island("feeds", Feeds);
@@ -41,13 +41,13 @@ const speculation = JSON.stringify({
 // Allow a prefetched document to survive the click. Never cache search text or custom URLs.
 function publicPageCache(c: Context<Env>) {
   const { search } = new URL(c.req.url);
-  if (search && !/^\?(?:custom=1|policyHash=0x[\da-fA-F]{64}|range=(?:1H|24H|7D|30D)(?:&chart=candlestick)?)$/.test(search)) return false;
+  if (search && !/^\?(?:custom=1|policyHash=0x[\da-f]{64}|range=(?:1H|24H|7D|30D)(?:&chart=candlestick)?)$/.test(search)) return false;
   return { browser: 5, revalidate: 0 };
 }
 
 export type WebBindings =
   | { gateway: (request: Request) => Promise<Response>; remote: boolean; unavailable?: false }
-  | { unavailable: true; mode: string; remote?: false };
+  | { unavailable: true; remote?: false };
 type Env = { Bindings: WebBindings };
 
 function layout() {
@@ -85,11 +85,12 @@ export default function createApp(assets: AssetMap<typeof entries>) {
   }
 
   app.onError((error, c) => {
-    if (!c.env?.remote && !c.env?.unavailable) throw error;
+    const outage = error instanceof NanoFetchError && (error.status === 0 || error.status >= 500);
+    if (!c.env?.remote && !c.env?.unavailable && !outage) throw error;
     c.status(503);
     if (c.req.path === "/status") {
       return html(c, <Layout active="Status" {...layout()}>
-        <Health props={{ ready: false, count: 0 }} />
+        <Health props={{ health: null, feeds: null }} />
       </Layout>, options("Status"));
     }
     return html(c, <Layout active="" {...layout()}><section class="section">
@@ -123,7 +124,7 @@ export default function createApp(assets: AssetMap<typeof entries>) {
     const hash = c.req.param("policyHash");
     const feed = (await api.getFeeds()).find(item => item.policyHash === hash);
     if (!feed) return c.notFound();
-    const detail = await loadFeedDetail(api, feed, c.req.query("range"), path => gateway(c, path));
+    const detail = await loadFeedDetail(api, feed, c.req.query("range"));
     return html(c, <Layout active="Feeds" sections={["feed", "receipt", "observations"]}
       builderHref={"/playground?policyHash=" + feed.policyHash + "#builder"} {...layout()}>
       <Detail props={{ ...detail, initialCandles: c.req.query("chart") === "candlestick" }} />
@@ -143,10 +144,9 @@ export default function createApp(assets: AssetMap<typeof entries>) {
     }} /></Layout>, options("Builder", publicPageCache(c)));
   });
   app.get("/status", async c => {
-    const api = client(c);
-    const [health, feeds] = await Promise.all([api.getHealth(), api.getFeeds()]);
+    const snapshot = await loadHealth(client(c));
     return html(c, <Layout active="Status" {...layout()}>
-      <Health props={{ ready: health.ready && health.ok, count: feeds.length }} />
+      <Health props={snapshot} />
     </Layout>, options("Status", publicPageCache(c)));
   });
   return app.notFound(c => {

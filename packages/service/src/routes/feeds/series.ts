@@ -1,3 +1,4 @@
+import { NanoFetchError, type Hash, type createNanoFetchClient } from "@nanofetch/sdk";
 import type { PlotCandle } from "@/components/ui/charts/markets";
 import type { Sample } from "./data";
 
@@ -28,24 +29,15 @@ export function priceCandles(samples: readonly Sample[], minutes: number): PlotC
   return candles;
 }
 
-export async function loadSeries(request: (path: string) => Promise<Response>, hash: string, from: number, to: number, bucket: number) {
-  const response = await request(`/api/feeds/${hash}/series?from=${from}&to=${to}&bucket=${bucket}`);
-  // Older gateways only serve paged history.
-  if (response.status === 404 || response.status === 501) return null;
-  if (!response.ok) throw new Error("Could not load the feed series.");
-  const body: unknown = await response.json();
-  if (!body || typeof body !== "object" || !("items" in body) || !Array.isArray(body.items) ||
-    body.items.length > Math.ceil((to - from) / bucket) + 1) throw new Error("Invalid feed series.");
-  const candles: PlotCandle[] = [];
-  for (const item of body.items) {
-    const { time, open, high, low, close } = item ?? {};
-    if (!Number.isSafeInteger(time) || time % bucket !== 0 || time <= (candles.at(-1)?.[0] ?? from - bucket) || time >= to ||
-      ![open, high, low, close].every(Number.isFinite) || low > Math.min(open, close) || high < Math.max(open, close)) {
-      throw new Error("Invalid feed bucket.");
-    }
-    candles.push([time, open, high, low, close]);
+export async function loadSeries(api: ReturnType<typeof createNanoFetchClient>, hash: Hash, from: number, to: number, bucket: number) {
+  try {
+    const { items } = await api.getFeedSeries(hash, { from, to, bucket });
+    return items.map(({ time, open, high, low, close }): PlotCandle => [time, open, high, low, close]);
+  } catch (error) {
+    // Older gateways only serve paged history.
+    if (error instanceof NanoFetchError && (error.status === 404 || error.status === 501)) return null;
+    throw error;
   }
-  return candles;
 }
 
 export function bucketCloses(candles: PlotCandle[], interval: number) {

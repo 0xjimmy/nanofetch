@@ -1,8 +1,9 @@
-import { hashPolicy, type Policy, type TrackedFeed } from "@nanofetch/sdk";
+import { canonicalJson, hashPolicy, type Policy, type TrackedFeed } from "@nanofetch/sdk";
 
 export interface CatalogEntry {
   symbol: string;
   label: string;
+  provider: string;
   category: TrackedFeed["category"];
   intervalSeconds: number;
   policy: Policy;
@@ -46,8 +47,8 @@ function perpetuals(category: "Crypto" | "FX" | "Stocks" | "Commodities", market
     return {
       symbol, label: `${pair ?? symbol + "/USD"} perpetual mark`, category,
       intervalSeconds: category === "Crypto" ? 10 : category === "FX" ? 30 : 60,
-      unit: pair === "USD/JPY" ? "JPY" : "USD",
-      keywords: ["Lighter", name, market, "perp", "mark price"],
+      provider: "Lighter", unit: pair === "USD/JPY" ? "JPY" : "USD",
+      keywords: [name, market, "perp", "mark price"],
       policy: policy(
         `https://mainnet.zklighter.elliot.ai/api/v1/orderBookDetails?market_id=${id}`,
         price("markPrice", path + ".mark_price"),
@@ -63,7 +64,7 @@ function perpetuals(category: "Crypto" | "FX" | "Stocks" | "Commodities", market
 function weather(symbol: string, city: string, latitude: string, longitude: string, temperature: number): CatalogEntry {
   return {
     symbol, label: city + " temperature", category: "Weather", intervalSeconds: 900,
-    unit: "°C", keywords: ["Open-Meteo", city, "air temperature", "Celsius"],
+    provider: "Open-Meteo", unit: "°C", keywords: [city, "air temperature", "Celsius"],
     policy: policy(
       `https://api.open-meteo.com/v1/forecast?latitude=${latitude}&longitude=${longitude}&current=temperature_2m`,
       { name: "temperature", type: "int32", expr: "int32(decimal($.current.temperature_2m) * 10**1)" },
@@ -76,7 +77,7 @@ function weather(symbol: string, city: string, latitude: string, longitude: stri
 function block(chain: "ETH" | "BTC", name: string, height: number): CatalogEntry {
   return {
     symbol: chain + "BLOCK", label: name + " block height", category: "Other", intervalSeconds: 900,
-    unit: "blocks", keywords: ["BlockCypher", chain, "mainnet"],
+    provider: "BlockCypher", unit: "blocks", keywords: [chain, "mainnet"],
     policy: policy(
       `https://api.blockcypher.com/v1/${chain.toLowerCase()}/main`,
       { name: "height", type: "uint64", expr: "uint64($.height)" },
@@ -124,7 +125,7 @@ export const catalog: CatalogEntry[] = [
   weather("AKL", "Auckland", "-36.8485", "174.7633", 25),
   {
     symbol: "GITHUB", label: "Bitcoin Core GitHub stars", category: "Other", intervalSeconds: 600,
-    unit: "stars", keywords: ["bitcoin/bitcoin", "stargazers"],
+    provider: "GitHub", unit: "stars", keywords: ["bitcoin/bitcoin", "stargazers"],
     policy: policy("https://api.github.com/repos/bitcoin/bitcoin",
       { name: "stars", type: "uint64", expr: "uint64($.stargazers_count)" }, [], [{ k: "user-agent", v: "NanoFetch" }]),
     example: { stargazers_count: 92_541 },
@@ -132,7 +133,7 @@ export const catalog: CatalogEntry[] = [
   block("ETH", "Ethereum", 26_710_551),
   {
     symbol: "USGS", label: "Earthquakes in the past hour", category: "Other", intervalSeconds: 300,
-    unit: "earthquakes", keywords: ["USGS", "seismic", "worldwide"],
+    provider: "USGS", unit: "earthquakes", keywords: ["seismic", "worldwide"],
     policy: policy("https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/all_hour.geojson",
       { name: "count", type: "uint32", expr: "uint32($.metadata.count)" }),
     example: { type: "FeatureCollection", metadata: { count: 8 } },
@@ -140,21 +141,21 @@ export const catalog: CatalogEntry[] = [
   block("BTC", "Bitcoin", 981_607),
   {
     symbol: "BTCSPOT", label: "Binance BTC/USDT spot last trade", category: "Crypto", intervalSeconds: 10,
-    unit: "USDT", keywords: ["Bitcoin", "BTCUSDT", "Binance", "spot"],
+    provider: "Binance", unit: "USDT", keywords: ["Bitcoin", "BTCUSDT", "spot"],
     policy: policy("https://data-api.binance.vision/api/v3/trades?symbol=BTCUSDT&limit=1",
       price("lastPrice", "$[0].price"), freshness("$[0].time")),
     example: [{ price: "50050.00000000", time: 1_800_000_000_000 }],
   },
   {
     symbol: "BTCMARK", label: "Binance BTC/USDT perpetual mark", category: "Crypto", intervalSeconds: 10,
-    unit: "USDT", keywords: ["Bitcoin", "BTCUSDT", "Binance", "futures"],
+    provider: "Binance", unit: "USDT", keywords: ["Bitcoin", "BTCUSDT", "futures"],
     policy: policy("https://fapi.binance.com/fapi/v1/premiumIndex?symbol=BTCUSDT",
       price("markPrice", "$.markPrice"), ['$.symbol == "BTCUSDT"', ...freshness("$.time")]),
     example: { symbol: "BTCUSDT", markPrice: "50023.60000000", time: 1_800_000_000_000 },
   },
   {
     symbol: "BTCHL", label: "Hyperliquid BTC/USD perpetual last trade", category: "Crypto", intervalSeconds: 10,
-    unit: "USD", keywords: ["Hyperliquid", "Bitcoin", "perp", "futures", "recent trades"],
+    provider: "Hyperliquid", unit: "USD", keywords: ["Bitcoin", "perp", "futures", "recent trades"],
     policy: {
       ...trades,
       transport: { ...trades.transport, method: "POST", body: '{"coin":"BTC","type":"recentTrades"}' },
@@ -166,14 +167,21 @@ export const catalog: CatalogEntry[] = [
 export const volumeURL = "https://api.exchange.coinbase.com/products/ETH-USD/stats";
 export const previewSources: CatalogEntry[] = [...catalog, {
   symbol: "ETH", label: "Coinbase ETH/USD volume", category: "Crypto", intervalSeconds: 60,
-  unit: "ETH", keywords: ["Coinbase", "volume"],
+  provider: "Coinbase", unit: "ETH", keywords: ["volume"],
   policy: policy(volumeURL, { name: "volume", type: "string", expr: "$.volume" }),
   example: { volume: "1234.50" },
 }];
 
+let cachedFeeds: Promise<TrackedFeed[]> | undefined;
+
 export function catalogFeeds(): Promise<TrackedFeed[]> {
-  return Promise.all(catalog.map(async ({ label, category, intervalSeconds, policy }) => ({
+  return cachedFeeds ??= Promise.all(catalog.map(async ({ label, category, intervalSeconds, policy }) => ({
     policyHash: await hashPolicy(policy), label, category, source: new URL(policy.transport.url).hostname,
     schema: policy.program.outputs.map(({ name, type }) => ({ name, type })), intervalSeconds,
   })));
+}
+
+export function approvedRequest({ method, url, body, headers }: Policy["transport"]) {
+  return previewSources.find(({ policy: { transport } }) => transport.method === method &&
+    transport.url === url && transport.body === body && canonicalJson(transport.headers ?? []) === canonicalJson(headers ?? []));
 }

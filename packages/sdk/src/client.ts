@@ -1,35 +1,49 @@
+import { isHash, isHex, type Hash, type Hex } from "viem";
+import { parseAccess } from "./access.ts";
+import { NanoFetchError, purchase, send, type PaymentAdapter, type RequestFetch } from "./payment.ts";
 import { parseFeedSchema, parsePolicy } from "./policy.ts";
-import { maxPolicyBytes, PolicyError } from "./policy-json.ts";
+import { maxPolicyBytes, parseStrictJson, PolicyError } from "./policy-json.ts";
 import { createPolicyVerifier } from "./verify.ts";
 import type {
   HealthResponse, HistoryPage, HistoryQuery, ObservationResult,
   ObserveRequest, PublicFeedValue, SessionRecord, TrackedFeed,
 } from "./index.ts";
 
+export { NanoFetchError, type PaymentAdapter, type PurchaseRequest, type RequestFetch } from "./payment.ts";
 export { parsePolicy };
 
-export class NanoFetchError extends Error {
-  readonly status: number;
-  readonly code: string;
+export interface FeedSeriesQuery { from: number; to: number; bucket: number }
+export interface FeedBucket { time: number; open: number; high: number; low: number; close: number }
+export interface FeedSeries { items: FeedBucket[] }
 
-  constructor(status: number, code: string, message: string) {
-    super(message);
-    this.status = status;
-    this.code = code;
-  }
-}
-
-function query(params: HistoryQuery) {
+function query({ from, to, limit, cursor }: HistoryQuery, policyHash?: Hash) {
   const search = new URLSearchParams();
-  for (const [key, value] of Object.entries(params)) {
-    if (value !== undefined) search.set(key, String(value));
+  if (policyHash) search.set("policyHash", policyHash);
+  search.set("from", String(asPositiveInt(from, "from")));
+  search.set("to", String(asPositiveInt(to, "to")));
+  if (from >= to) throw new Error("Invalid time range.");
+  if (limit !== undefined) search.set("limit", String(asPositiveInt(limit, "limit", 100)));
+  if (cursor !== undefined) {
+    if (!asString(cursor, "cursor")) throw new Error("Invalid cursor.");
+    search.set("cursor", cursor);
   }
   return search;
 }
 
-function hashPath(hash: string) {
-  if (!/^0x[0-9a-f]{64}$/.test(hash)) throw new Error("Expected a 32-byte hash.");
-  return hash;
+function parseSeries(value: unknown, { from, to, bucket }: FeedSeriesQuery): FeedSeries {
+  const { items } = asRecord(value, "feed series", ["items"]);
+  if (!Array.isArray(items) || items.length > 181) throw new Error("Invalid feed series.");
+  let previous = from - bucket;
+  return { items: items.map(item => {
+    const { time, open, high, low, close } = asRecord(item, "feed bucket", ["time", "open", "high", "low", "close"]);
+    if (typeof time !== "number" || !Number.isSafeInteger(time) || time % bucket || time <= previous || time >= to ||
+        typeof open !== "number" || typeof high !== "number" || typeof low !== "number" || typeof close !== "number" ||
+        ![open, high, low, close].every(Number.isFinite) || low > Math.min(open, close) || high < Math.max(open, close)) {
+      throw new Error("Invalid feed bucket.");
+    }
+    previous = time;
+    return { time, open, high, low, close };
+  }) };
 }
 
 function asRecord(value: unknown, label: string, fields?: string[]): Record<string, unknown> {
@@ -53,36 +67,23 @@ function asPositiveInt(value: unknown, label: string, max = Number.MAX_SAFE_INTE
   return value;
 }
 
-function asHex(value: unknown, label: string): string {
-  if (typeof value !== "string" || !/^0x(?:[0-9a-f]{2})+$/.test(value)) throw new Error(`Invalid ${label}.`);
+function asHex(value: unknown, label: string): Hex {
+  if (!isHex(value, { even: true }) || value === "0x" || value !== value.toLowerCase()) throw new Error(`Invalid ${label}.`);
   return value;
 }
 
-function asHash(value: unknown, label: string): string {
-  if (typeof value !== "string" || !/^0x[0-9a-f]{64}$/.test(value)) throw new Error(`Invalid ${label}.`);
+function asHash(value: unknown, label = "32-byte hash"): Hash {
+  if (typeof value !== "string" || !isHash(value) || value !== value.toLowerCase()) throw new Error(`Invalid ${label}.`);
   return value;
 }
 
 function parseHealth(value: unknown): HealthResponse {
-  const obj = asRecord(value, "health response", [
-    "ok", "ready", "mode", "deployment", "bindings", "collector", "awsConnected", "teeConnected",
-  ]);
-  const bindings = asRecord(obj.bindings, "health bindings", ["d1", "r2", "poolCoordinator", "cron"]);
-  return {
-    ok: asBoolean(obj.ok, "health.ok"),
-    ready: asBoolean(obj.ready, "health.ready"),
-    mode: asString(obj.mode, "health.mode"),
-    deployment: asString(obj.deployment, "health.deployment"),
-    bindings: {
-      d1: asString(bindings.d1, "bindings.d1"),
-      r2: asString(bindings.r2, "bindings.r2"),
-      poolCoordinator: asString(bindings.poolCoordinator, "bindings.poolCoordinator"),
-      cron: asString(bindings.cron, "bindings.cron"),
-    },
-    collector: asString(obj.collector, "health.collector"),
-    awsConnected: asBoolean(obj.awsConnected, "health.awsConnected"),
-    teeConnected: asBoolean(obj.teeConnected, "health.teeConnected"),
-  };
+  const { ok, ready, collector, feeds } = asRecord(value, "health response", ["ok", "ready", "collector", "feeds"]);
+  if (collector !== "ready" && collector !== "unconfigured" && collector !== "unavailable") {
+    throw new Error("Invalid health.collector.");
+  }
+  if (typeof feeds !== "number" || !Number.isSafeInteger(feeds) || feeds < 0) throw new Error("Invalid health.feeds.");
+  return { ok: asBoolean(ok, "health.ok"), ready: asBoolean(ready, "health.ready"), collector, feeds };
 }
 
 const categories = ["Crypto", "FX", "Stocks", "Commodities", "Weather", "Other"] as const;
@@ -125,12 +126,11 @@ export function parseObservation(value: unknown): ObservationResult {
   };
 }
 
-function parseSession(value: unknown): SessionRecord {
+export function parseSession(value: unknown): SessionRecord {
   const obj = asRecord(value, "session record", [
-    "deploymentId", "keyHash", "publicKey", "issuedAtMs", "expiresAtMs", "registrationProof", "mock",
+    "deploymentId", "keyHash", "publicKey", "issuedAtMs", "expiresAtMs", "registrationProof",
   ]);
   const registrationProof = obj.registrationProof === undefined ? undefined : asHex(obj.registrationProof, "session.registrationProof");
-  if (obj.mock !== undefined && obj.mock !== true) throw new Error("Invalid session.mock.");
   const issuedAtMs = asPositiveInt(obj.issuedAtMs, "session.issuedAtMs");
   const expiresAtMs = asPositiveInt(obj.expiresAtMs, "session.expiresAtMs");
   const publicKey = asHex(obj.publicKey, "session.publicKey");
@@ -140,7 +140,6 @@ function parseSession(value: unknown): SessionRecord {
     keyHash: asHash(obj.keyHash, "session.keyHash"),
     publicKey, issuedAtMs, expiresAtMs,
     ...(registrationProof !== undefined && { registrationProof }),
-    ...(obj.mock === true && { mock: true as const }),
   };
 }
 
@@ -151,12 +150,37 @@ export function parseHistoryPage<T>(value: unknown, parseItem: (item: unknown) =
   return { items: obj.items.map(parseItem), nextCursor: obj.nextCursor };
 }
 
+function readPage<T extends PublicFeedValue>(parse: (item: unknown) => T, { from, to, limit = 100 }: HistoryQuery) {
+  return (value: unknown) => {
+    const page = parseHistoryPage(value, parse);
+    if (page.items.length > limit || page.items.some(({ observedAtMs: time }, i, items) =>
+      time < from || time >= to || (i > 0 && time > items[i - 1]!.observedAtMs))) {
+      throw new Error("Invalid history page range, count or order.");
+    }
+    return page;
+  };
+}
+
 export async function readApiResponse(response: Response): Promise<unknown> {
-  const raw: unknown = await response.json();
+  let raw: unknown;
+  try {
+    raw = parseStrictJson(new Uint8Array(await response.arrayBuffer()));
+  } catch {
+    throw new NanoFetchError(response.status, "INVALID_RESPONSE", "Invalid JSON response.");
+  }
   if (response.ok) return raw;
-  const obj = asRecord(raw, "error response", ["error"]);
-  const error = asRecord(obj.error, "error payload", ["code", "message"]);
-  throw new NanoFetchError(response.status, asString(error.code, "error.code"), asString(error.message, "error.message"));
+  let code: string;
+  let message: string;
+  try {
+    const obj = asRecord(raw, "error response", response.status === 402 ? undefined : ["error"]);
+    const error = asRecord(obj.error, "error payload", ["code", "message"]);
+    code = asString(error.code, "error.code");
+    message = asString(error.message, "error.message");
+    if (!/^[A-Z][A-Z0-9_]{0,63}$/.test(code)) throw new Error();
+  } catch {
+    throw new NanoFetchError(response.status, "INVALID_RESPONSE", "Invalid error payload.");
+  }
+  throw new NanoFetchError(response.status, code, message);
 }
 
 async function readPolicy(response: Response) {
@@ -182,42 +206,86 @@ async function readPolicy(response: Response) {
   return parsePolicy(bytes.subarray(0, size));
 }
 
-export function createNanoFetchClient({ baseUrl, apiKey, requestFetch = fetch }: {
+export interface ClientOptions {
   baseUrl: string;
   apiKey?: string;
-  requestFetch?: (url: URL, init: RequestInit) => Promise<Response>;
-}) {
-  async function send(path: string, paid = false, body?: ObserveRequest) {
-    const headers = new Headers();
-    if (paid) {
-      headers.set("Idempotency-Key", crypto.randomUUID());
-      if (apiKey) headers.set("X-API-Key", apiKey);
-    }
-    if (body) headers.set("Content-Type", "application/json");
-    return requestFetch(new URL("/api/" + path, baseUrl), {
-      headers, redirect: "error", ...(body && { method: "POST", body: JSON.stringify(body) }),
-    });
+  payment?: PaymentAdapter;
+  requestFetch?: RequestFetch;
+}
+
+export function createNanoFetchClient({ baseUrl, apiKey, payment, requestFetch = fetch }: ClientOptions) {
+  if (apiKey !== undefined && payment) throw new Error("Select one payment method.");
+  const adapter: PaymentAdapter | undefined = apiKey === undefined ? payment : { method: "api", authorize: () => apiKey };
+  const endpoint = (path: string) => new URL("/api/" + path, baseUrl).href;
+
+  async function request<T>(path: string, parse: (value: unknown) => T): Promise<T> {
+    return parse(await readApiResponse(await send(requestFetch, endpoint(path))));
   }
 
-  async function request<T>(path: string, parse: (value: unknown) => T, paid = false, body?: ObserveRequest): Promise<T> {
-    const response = await send(path, paid, body);
-    return parse(await readApiResponse(response));
-  }
-
-  async function getSession(keyHash: string) {
-    const session = await request("sessions/" + hashPath(keyHash), parseSession);
+  async function getSession(keyHash: Hash) {
+    const session = await request("sessions/" + asHash(keyHash), parseSession);
     if (session.keyHash !== keyHash) throw new Error("Session key hash mismatch.");
     return session;
   }
 
-  async function resolvePolicy(hash: string) {
-    const policy = await readPolicy(await send("policies/" + hashPath(hash)));
+  async function resolvePolicy(hash: Hash) {
+    const policy = await readPolicy(await send(requestFetch, endpoint("policies/" + asHash(hash))));
     const verifier = await createPolicyVerifier(policy);
     if (verifier.policyHash !== hash) throw new Error("Policy hash mismatch.");
     return { policy, verifier };
   }
 
+  function prepareObservation(input: ObserveRequest, idempotencyKey: string = crypto.randomUUID()) {
+    const observedAfterMs = asPositiveInt(input.observedAfterMs, "observedAfterMs");
+    const { policyHash } = input;
+    if ((input.policy !== undefined) === (policyHash !== undefined)) {
+      throw new Error("Provide exactly one of policy or policyHash.");
+    }
+    const body: ObserveRequest = policyHash === undefined
+      ? { policy: parsePolicy(input.policy), observedAfterMs }
+      : { policyHash: asHash(policyHash), observedAfterMs };
+    const request = { idempotencyKey, url: endpoint("observe"), product: "observation", body: JSON.stringify(body) } as const;
+    async function execute() {
+      const verifier = body.policyHash === undefined
+        ? await createPolicyVerifier(body.policy)
+        : (await resolvePolicy(body.policyHash)).verifier;
+      const result = parseObservation(await readApiResponse(await purchase(requestFetch, request, adapter)));
+      const verification = verifier.verifyLive(result, await getSession(result.keyHash), { observedAfterMs });
+      if (!verification.ok) throw new Error(verification.error);
+      return result;
+    }
+    return { idempotencyKey, execute };
+  }
+
+  function prepareHistory(params: HistoryQuery & { policyHash: Hash }, idempotencyKey: string = crypto.randomUUID()) {
+    const policyHash = asHash(params.policyHash);
+    const url = endpoint("history?" + query(params, policyHash));
+    const read = readPage(parseObservation, params);
+    const request = { idempotencyKey, url, product: "historyPage" } as const;
+    async function execute() {
+      const page = read(await readApiResponse(await purchase(requestFetch, request, adapter)));
+      if (!page.items.length) return page;
+      const { verifier } = await resolvePolicy(policyHash);
+      const sessions = new Map<Hash, SessionRecord>();
+      for (const result of page.items) {
+        const session = sessions.get(result.keyHash) ?? await getSession(result.keyHash);
+        const verification = verifier.verifyHistory(result, session);
+        if (!verification.ok) throw new Error(verification.error);
+        sessions.set(result.keyHash, session);
+      }
+      return page;
+    }
+    return { idempotencyKey, execute };
+  }
+
   return {
+    getAccess: () => request("access", parseAccess),
+    async getFeedSeries(hash: Hash, { from, to, bucket }: FeedSeriesQuery) {
+      const search = query({ from, to });
+      search.set("bucket", String(asPositiveInt(bucket, "bucket")));
+      if (to - from > 30 * 86_400_000 || (to - from) / bucket > 180) throw new Error("Invalid series range.");
+      return request(`feeds/${asHash(hash)}/series?${search}`, value => parseSeries(value, { from, to, bucket }));
+    },
     getHealth: () => request("health", parseHealth),
     getFeeds: () => request("feeds", parseFeeds),
     getFeedSummaries: () => request("feeds/summary", value => {
@@ -228,41 +296,18 @@ export function createNanoFetchClient({ baseUrl, apiKey, requestFetch = fetch }:
         return { feed: parseTrackedFeed(summary.feed), items: summary.items.map(parsePublicValue) };
       });
     }),
-    getFeedLatest: (hash: string) => request(`feeds/${hashPath(hash)}/latest`, parsePublicValue),
-    getFeedHistory: (hash: string, range: HistoryQuery) =>
-      request(`feeds/${hashPath(hash)}/history?${query(range)}`, value => parseHistoryPage(value, parsePublicValue)),
-    getPolicy: async (hash: string) => (await resolvePolicy(hash)).policy,
+    getFeedLatest: (hash: Hash) => request(`feeds/${asHash(hash)}/latest`, parsePublicValue),
+    getFeedHistory: (hash: Hash, range: HistoryQuery) =>
+      request(`feeds/${asHash(hash)}/history?${query(range)}`, readPage(parsePublicValue, range)),
+    getPolicy: async (hash: Hash) => (await resolvePolicy(hash)).policy,
     getSession,
+    prepareObservation,
+    prepareHistory,
     async observe(input: ObserveRequest) {
-      const observedAfterMs = asPositiveInt(input.observedAfterMs, "observedAfterMs");
-      const { policyHash } = input;
-      if ((input.policy !== undefined) === (policyHash !== undefined)) {
-        throw new Error("Provide exactly one of policy or policyHash.");
-      }
-      const body: ObserveRequest = policyHash === undefined
-        ? { policy: parsePolicy(input.policy), observedAfterMs }
-        : { policyHash, observedAfterMs };
-      const verifier = body.policyHash === undefined
-        ? await createPolicyVerifier(body.policy)
-        : (await resolvePolicy(body.policyHash)).verifier;
-      const result = await request("observe", parseObservation, true, body);
-      const verification = verifier.verifyLive(result, await getSession(result.keyHash), { observedAfterMs });
-      if (!verification.ok) throw new Error(verification.error);
-      return result;
+      return prepareObservation(input).execute();
     },
-    async getHistory(params: HistoryQuery & { policyHash: string }) {
-      const policyHash = hashPath(params.policyHash);
-      const page = await request("history?" + query(params), value => parseHistoryPage(value, parseObservation), true);
-      if (!page.items.length) return page;
-      const { verifier } = await resolvePolicy(policyHash);
-      const sessions = new Map<string, SessionRecord>();
-      for (const result of page.items) {
-        const session = sessions.get(result.keyHash) ?? await getSession(result.keyHash);
-        const verification = verifier.verifyHistory(result, session);
-        if (!verification.ok) throw new Error(verification.error);
-        sessions.set(result.keyHash, session);
-      }
-      return page;
+    async getHistory(params: HistoryQuery & { policyHash: Hash }) {
+      return prepareHistory(params).execute();
     },
   };
 }

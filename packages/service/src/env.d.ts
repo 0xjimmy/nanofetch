@@ -9,5 +9,5 @@ declare module "*/dist/server/index.js" {
 }
 
 declare module "worker-types" {
-  export type { D1Database, DurableObjectNamespace, ExecutionContext, R2Bucket, ScheduledController } from "@cloudflare/workers-types";
+  export type { D1Database, D1PreparedStatement, DurableObjectNamespace, ExecutionContext, KVNamespace, R2Bucket, ScheduledController } from "@cloudflare/workers-types";
 }

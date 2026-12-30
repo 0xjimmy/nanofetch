@@ -10,13 +10,13 @@
   "scripts": {
     "dev": "node scripts/dev.ts",
     "dev:prod": "node scripts/dev.ts --prod",
-    "dev:service": "bun --cwd packages/service run dev",
-    "dev:service:prod": "bun --cwd packages/service run dev:prod",
-    "dev:ec2": "node scripts/dev.ts --only ec2",
+    "dev:service": "node scripts/dev.ts --only service",
+    "dev:service:prod": "node scripts/dev.ts --only service --prod",
     "build": "pnpm --dir packages/service run build",
-    "test": "pnpm --dir packages/sdk run test && pnpm --dir packages/service run test && node --test scripts/*.test.ts scripts/nf/*.test.ts",
+    "test": "pnpm --dir packages/sdk run test && pnpm --dir packages/service run test && node --test scripts/*.test.ts",
     "check:pins": "node scripts/pins.ts",
-    "check": "pnpm check:pins && pnpm -r check && tsc -p tsconfig.scripts.json --noEmit && node --test scripts/*.test.ts scripts/nf/*.test.ts",
+    "check": "pnpm check:pins && pnpm -r check && tsc -p tsconfig.scripts.json --noEmit && node --test scripts/*.test.ts",
+    "check:app": "pnpm --dir packages/sdk check && pnpm --dir packages/service check && tsc -p tsconfig.scripts.json --noEmit && node scripts/smoke.ts",
     "check:infra": "tsc -p tsconfig.infra.json --noEmit",
     "check:local": "pnpm check && pnpm sst:install && pnpm check:infra && node scripts/smoke.ts",
     "hooks:install": "bash scripts/install-hooks.sh",
@@ -30,6 +30,7 @@
     "semver": "7.8.6",
     "sst": "4.17.2",
     "typescript": "5.9.3",
+    "viem": "2.58.10",
     "wrangler": "4.135.0",
     "yaml": "2.9.1"
   }

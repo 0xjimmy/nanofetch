@@ -4,6 +4,9 @@
   "main": "src/cloudflare/worker.ts",
   "compatibility_date": "2026-09-25",
   "compatibility_flags": ["nodejs_compat"],
+  "alias": {
+    "@modelcontextprotocol/sdk/types.js": "@nanofetch/sdk"
+  },
   "assets": {
     "directory": "dist/public",
     "html_handling": "drop-trailing-slash",
@@ -18,16 +21,11 @@
       "migrations_dir": "migrations"
     }
   ],
+  "kv_namespaces": [{ "binding": "PREVIEW_CACHE", "id": "00000000000000000000000000000000" }],
   "r2_buckets": [{ "binding": "EVIDENCE_BUCKET", "bucket_name": "nanofetch-evidence" }],
   "durable_objects": {
     "bindings": [{ "name": "POOL_COORDINATOR", "class_name": "PoolCoordinator" }]
   },
   "migrations": [{ "tag": "pool-coordinator", "new_sqlite_classes": ["PoolCoordinator"] }],
-  "triggers": { "crons": ["* * * * *"] },
-  "vars": {
-    "NANOFETCH_MODE": "mock-local",
-    "NANOFETCH_DEPLOYMENT": "nitro-local-mock",
-    "NANOFETCH_AWS_CONNECTED": "false",
-    "NANOFETCH_TEE_CONNECTED": "false"
-  }
+  "triggers": { "crons": ["* * * * *"] }
 }
