@@ -40,7 +40,7 @@ export function formatValue(label: string, value: number) {
   return unit === "USD" ? "$" + text : unit ? text + " " + unit : text;
 }
 
-// Curated V1 policies return one integer. Keep the original ABI word for inspection.
+// Curated policies return one integer. Keep the original ABI word for inspection.
 export function feedScale(category: TrackedFeed["category"]) {
   return category === "Weather" ? 10 : category === "Other" ? 1 : 1e8;
 }

@@ -3,13 +3,11 @@
 [Architecture](architecture.md) · [Protocol](protocol.md) · [Backend evidence](research/backends.md)
 
 Track development in [issue #27](https://github.com/0xjimmy/nanofetch/issues/27).
-The beta on `main` still uses the [Go enclave](../packages/tee/enclave/fetch.go),
-[parent](../packages/tee/parent/proof.go), and [gnark circuit](../packages/circuits/README.md).
 
 ## Implementation sequence
 
 1. **Freeze the test inputs.** Build the two Rust targets. Capture real boot documents on two Nitro hosts.
-   Derive the session digest and both public limbs independently. Keep the beta trust pins separate.
+   Derive the session digest and both public limbs independently.
 2. **Prove registration.** Implement the [full Nitro checks](protocol.md#nitro-validation) in Go gnark.
    Use disposable BLS12-381 Groth16 parameters for tests. Export the verifier and validate the same proof on each target.
 3. **Test both chains.** Register the same session on the EVM and Solana. Verify repeated observations on each.
@@ -39,18 +37,18 @@ nanofetch/
 │   │   │   ├── abi.rs             Schema and exact struct encoding
 │   │   │   ├── fetch.rs           TLS and bounded HTTP response
 │   │   │   ├── signing.rs         Volatile key and receipt
-│   │   │   ├── nitro.rs           Attestation, nonce and signed time
+│   │   │   ├── provider/nitro.rs  Attestation, nonce and signed time
 │   │   │   └── bin/
 │   │   │       ├── enclave.rs     Boot and collection entry points
 │   │   │       └── parent.rs      Relay, supervision and prover dispatch
-│   │   ├── proxy/v1.ts            VPC Lambda for health checks and collection
+│   │   ├── proxy/handler.ts       VPC Lambda for health checks and collection
+│   │   ├── fleet/handler.ts       Temporary prover lifecycle
 │   │   └── deploy/                Image build and host startup
-│   ├── policies/                  Policy schema, catalog and HTTPS roots
-│   ├── circuit/
+│   ├── circuits/
 │   │   ├── go.mod
-│   │   ├── registration.go        Public inputs, session digest and witness
-│   │   ├── nitro.go               COSE, DER, certificate path and ES384
-│   │   ├── prover.go              Prove, verify and export with gnark
+│   │   ├── relation/              Registration circuit
+│   │   ├── nitro/                 Nitro evidence and certificate checks
+│   │   ├── proof/                 Prove and verify with gnark
 │   │   └── cmd/prover/main.go     Job transport and runner selection
 │   ├── contracts/
 │   │   ├── evm/                   Solidity verifier, registry and example consumer
@@ -66,11 +64,13 @@ nanofetch/
 │       ├── tooling/               Bun build, dev server, UI installer, and Preact runtime
 │       └── src/
 │           ├── app.tsx            Hono routes and error pages
+│           ├── catalog.ts         Feed policies and examples
 │           ├── client.ts          Island hydration
 │           ├── cloudflare/        Worker, PoolCoordinator, archive, payments, and verifier boundary
 │           ├── routes/            API handlers, pages, and playground verifier worker
 │           └── ui/                Shared layout, components, helpers, and styles
 ├── docs/examples/                 Shared review vectors
+├── scripts/nf/ca.ts               Check and download HTTPS roots
 ├── scripts/nf.ts                  Operations CLI
 ├── nanofetch.config.json          Variant and infrastructure settings
 └── sst.config.ts                  AWS and Cloudflare stack
@@ -164,8 +164,8 @@ The [Worker](../packages/service/src/cloudflare/worker.ts) handles `/api/*` via 
 Run `pnpm dev` to start [the local app](../packages/service/README.md#run-locally).
 The [API routes](../packages/service/src/routes/api/index.ts) use D1, private R2, and Cloudflare KV (`PREVIEW_CACHE`) configured from [`nanofetch.config.json`](../nanofetch.config.json).
 Collection requires a [pinned release](nitro-operations.md) and the BLS12-381 and Groth16 verifiers.
-For hosted collection, use the [V1 VPC Lambda](../packages/tee/proxy/v1.ts) for [collector dispatch](gateway.md#collector-dispatch).
-Keep proof generation in the separate prover pool.
+For hosted collection, use the [VPC Lambda proxy](../packages/tee/proxy/handler.ts) for [collector dispatch](gateway.md#collector-dispatch).
+The [fleet Lambda](../packages/tee/fleet/handler.ts) starts and releases temporary provers.
 
 The [Hono app](../packages/service/src/app.tsx) renders Preact pages.
 The [client](../packages/service/src/client.ts) hydrates only the islands on the current page.
@@ -196,7 +196,7 @@ Use Node.js 24 and pnpm for the workspace, CLI, and SST.
 Use Bun 1.5 for tests, the web build, and the [dev server](../packages/service/tooling/dev.ts).
 The [UI installer](../packages/service/tooling/ui.ts) copies [0xjimmy/preact](https://github.com/0xjimmy/preact) files into `src/ui/`.
 Keep React, `preact/compat`, and platform built-ins out of browser and Fetch bundles.
-Use the CLI for operations. Keep the beta admin implementation and its security controls intact.
+Use the CLI for operations. Preserve the admin authentication and same-origin checks.
 
 ## Operator configuration
 
@@ -207,20 +207,19 @@ Run `pnpm check` after edits. Keep credentials in the secret store.
 
 - In `gateway.access`, set API key quotas and separate observation and history prices for each payment method.
   Use [public access terms](api.md#operator-configuration) in Builder.
-  When you migrate an older file, replace `gateway.auth` and `PRICE_ZK_USD` with these settings.
 - Set the cache lifetime, maximum age, clock tolerance, and request deadline in `gateway`.
   Use `gateway.limits` to lower the [policy limits](policy.md#policy).
 - Add reviewed policy hashes to `gateway.approvedSources`. The default list approves no policies.
   Each `tracked` entry must refer to a different approved hash in `policyHash`.
   Set `intervalSeconds` for scheduled collection. Omit it for on-demand collection.
-- When you have release artifacts, set `deployment.name`, `deployment.collector`, and `deployment.verifier` together.
-  Use `nitro` for the collector provider. Set `sessionTtlSeconds` to at most 86,400.
-  Pin the SHA-256 digests of the image and manifest in `deployment.collector.image` and `deployment.verifier.manifest`.
-  Use `0x` and 64 lowercase hex digits. Check the artifact bytes before deployment.
+- Omit `deployment` to deploy the Worker without Nitro. SST uses `gateway.collectorUrl` or an empty string.
+- For Nitro, use the hosted tier and leave `gateway.collectorUrl` empty.
+  Set the deployment name, collector, verifier, and prover together. Pin the image, parent, manifest, and release authority.
+  See the [complete example](nitro-operations.md#assemble-the-deployment).
 
 ### Fleet controls
 
-Use the [V1 operator guide](nitro-operations.md) to configure a hosted deployment.
+Use the [Nitro operations guide](nitro-operations.md) to configure a hosted deployment.
 
 - Keep public IPv4 for [outbound access](research/hosting.md#ipv4-and-ipv6) to the current feeds.
   Leave `NANOFETCH_ALLOWED_CIDR` unset. Reject parent API access from outside the proxy security group.
@@ -236,7 +235,7 @@ Use the [V1 operator guide](nitro-operations.md) to configure a hosted deploymen
 ## Verifier manifest
 
 Distribute a signed, immutable manifest independently of result responses.
-Check the [V1 body schema](schemas/verifier-manifest.schema.json) and the [runtime checks](research/experiments.md#v1-boundary).
+Check the [manifest body schema](schemas/verifier-manifest.schema.json) and the [runtime checks](research/experiments.md#manifest-and-runtime-checks).
 Use a SHA-256 digest of its canonical JSON body, excluding signatures, as `manifestDigest`.
 Verify the release authority, version, activation interval and revocation state before use.
 

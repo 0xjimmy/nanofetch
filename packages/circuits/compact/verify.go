@@ -1,4 +1,4 @@
-// Package compact verifies V1 registration proofs without the gnark backend.
+// Package compact verifies registration proofs without the gnark backend.
 package compact
 
 import (

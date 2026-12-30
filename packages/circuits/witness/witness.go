@@ -1,4 +1,4 @@
-// Package witness builds a V1 registration witness from verified boot evidence.
+// Package witness builds a registration witness from verified boot evidence.
 package witness
 
 import (

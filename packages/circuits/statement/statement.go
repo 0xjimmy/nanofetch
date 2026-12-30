@@ -1,4 +1,4 @@
-// Package statement defines the public registration record and V1 digest layout.
+// Package statement defines the public registration record and its digest layout.
 package statement
 
 import (

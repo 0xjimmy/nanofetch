@@ -1,6 +1,6 @@
 # Nitro session registration
 
-The [V1 registration circuit](../../docs/protocol.md#registration-proof) proves one session for all policies.
+The [registration circuit](../../docs/protocol.md#registration-proof) proves one session for all policies.
 The enclave keeps the signing secret. The prover receives the public key and the boot evidence.
 The two public inputs are the high and low 128 bits of the session ID, in that order.
 
@@ -16,8 +16,8 @@ go build -o nitro-prover ./cmd/prover
 
 The short tests check the native Nitro parser, the circuit binding, and the proof codecs.
 The second command also checks the five signatures in the circuit against recorded hardware evidence.
-These recordings contain beta observations. The [test vectors](testdata/v1-vectors/README.md) use disposable keys.
-Neither test qualifies a V1 deployment.
+These recordings contain beta observations. The [test vectors](testdata/vectors/README.md) use disposable keys.
+Neither test qualifies a deployment for release.
 
 On a prover host, run the following profile check before setup.
 
@@ -103,4 +103,4 @@ Compare available accelerator runners on the same relation and witnesses.
 
 Before promotion, attach the independent audit and setup replay. Run the [release tests](../../docs/implementation.md#release-tests).
 Replay identical bytes on both chains and in Rust, Node and the browser. Record fees, compute, transaction sizes and latency.
-Rehearse rotation, interruption, history, rollback and migration. The beta consumers in this directory do not qualify V1.
+Rehearse rotation, interruption, history, rollback and migration.

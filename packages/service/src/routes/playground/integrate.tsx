@@ -4,6 +4,7 @@ import { CodeBlock } from "@/components/ui/code-block";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Badge } from "@/components/ui/badge";
 import { chainInput, consumerCode } from "./consumers";
+import { Verify } from "./verify";
 
 type Props = { policy: Policy; ageMs: number; payment: string; tracked?: boolean };
 
@@ -186,7 +187,7 @@ const verifyTargets = [
 
 const tabStyle = "h-auto max-w-full flex-wrap [&_button]:h-10";
 
-export function Integration(props: Props) {
+export function Integration(props: Props & { verifierUrl: string }) {
   const { policy, ageMs, payment } = props;
   const hash = usePolicyHash(policy);
   if (!hash) return <p role="status">{hash === undefined ? "Preparing examples…" : "Could not compute the policy hash."}</p>;
@@ -218,7 +219,7 @@ export function Integration(props: Props) {
         </TabsList>
         {fetchTargets.map(({ id, file, language }) => <TabsContent key={id} value={id} class="space-y-3">
           <div class="flex flex-wrap items-center gap-2">
-            {id === "go" || id === "rust" ? <Badge variant="outline">Placeholder</Badge> : <Badge variant="secondary">Ready</Badge>}
+            {id === "go" || id === "rust" ? <Badge variant="outline">HTTP fetch</Badge> : <Badge variant="secondary">Ready</Badge>}
             <p class="muted min-w-48 flex-1">{instructions[id]}</p>
           </div>
           <CodeBlock label={file} language={language} code={requests[id]} size="sm" wrap
@@ -228,6 +229,7 @@ export function Integration(props: Props) {
     </section>
     <section class="min-w-0 space-y-3 border-t pt-6">
       <h2 class="text-xl">2. Verify and consume</h2>
+      <Verify policy={policy} ageMs={ageMs} verifierUrl={props.verifierUrl} />
       <p class="muted">After verification, decode the payload with the policy’s ABI.</p>
       <code class="block wrap-anywhere text-sm">{examples.decode}</code>
       <Tabs defaultValue="ts">

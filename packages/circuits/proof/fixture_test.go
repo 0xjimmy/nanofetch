@@ -37,7 +37,7 @@ func (c *transcript) Define(api frontend.API) error {
 	return nil
 }
 
-const vectors = "../testdata/v1-vectors"
+const vectors = "../testdata/vectors"
 
 func read(t *testing.T, path string) []byte {
 	t.Helper()

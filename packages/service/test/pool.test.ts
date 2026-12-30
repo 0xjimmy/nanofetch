@@ -9,7 +9,7 @@ import { bytesToHex, concatHex, keccak256, sha256, stringToHex, toHex } from "vi
 import observation from "../../../docs/examples/observation.json";
 import registration from "../../../docs/examples/registration.json";
 import policyExample from "../../../docs/examples/policy.json";
-import validVector from "../../circuits/testdata/v1-vectors/session-valid.json";
+import validVector from "../../circuits/testdata/vectors/session-valid.json";
 import { testManifest } from "../../sdk/test/manifest-fixture.ts";
 import { archiveScope, feedId, observationId, workKey } from "../src/cloudflare/archive.ts";
 import { CollectionQueue, PoolCoordinator } from "../src/cloudflare/collector.ts";
@@ -129,8 +129,8 @@ test("renewal recovery waits for Spot release and blocks paid launches after los
   }
 });
 
-test("unified V1 pipeline verifies circuit proof and BLS receipt across renewal, gateway and SDK", async () => {
-  const compactKey = bytesToHex(readFileSync(new URL("../../circuits/testdata/v1-vectors/compact.key", import.meta.url)));
+test("the gateway and SDK verify the registration proof and BLS receipt after renewal", async () => {
+  const compactKey = bytesToHex(readFileSync(new URL("../../circuits/testdata/vectors/compact.key", import.meta.url)));
   const verifier = testManifest(compactKey);
   const session = parseSession(validVector);
   const result = parseObservation(observation.result);
@@ -141,7 +141,7 @@ test("unified V1 pipeline verifies circuit proof and BLS receipt across renewal,
   const livePool = readPoolConfig(JSON.stringify({
     manifestDigest: verifier.pins.manifestDigest, deploymentId: session.deploymentId,
     releaseTag: observation.inputs.releaseTag, caHash: observation.inputs.caHash, ttlSeconds: 86400,
-    renewBeforeSeconds: 900, market: "spot", fleetUrl: "https://fleet.example", sharingGroup: "v1-e2e",
+    renewBeforeSeconds: 900, market: "spot", fleetUrl: "https://fleet.example", sharingGroup: "renewal-e2e",
   }));
   const { bindings, config, origin } = await import("./bindings.ts");
   const { gatewayConfig } = await import("../../../scripts/nf/config.ts");
@@ -185,7 +185,7 @@ test("unified V1 pipeline verifies circuit proof and BLS receipt across renewal,
 
   const apiKey = crypto.randomUUID();
   const keyDigest = new Bun.CryptoHasher("sha256").update(apiKey).digest("hex");
-  await service.db.prepare("INSERT INTO api_keys (id, label, key_hash, created_at_ms) VALUES (?, 'v1', ?, ?)")
+  await service.db.prepare("INSERT INTO api_keys (id, label, key_hash, created_at_ms) VALUES (?, 'renewal', ?, ?)")
     .bind(crypto.randomUUID(), keyDigest, result.observedAtMs).run();
 
   const realNow = Date.now;
@@ -210,7 +210,7 @@ test("unified V1 pipeline verifies circuit proof and BLS receipt across renewal,
       const body = init?.body ? JSON.parse(String(init.body)) : undefined;
       if (url.origin === "https://fleet.example") {
         if (body.command === "release") return Response.json({ ok: true, state: "released" });
-        return Response.json({ ok: true, state: "running", ticket: "ticket-v1" });
+        return Response.json({ ok: true, state: "running", ticket: "renewal-ticket" });
       }
       assert.equal(url.origin, "https://proxy.example");
       if (url.pathname === "/health") {

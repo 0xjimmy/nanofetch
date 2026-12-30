@@ -9,7 +9,6 @@ import { handleD1Command, handleFeedsCommand, handleKeysCommand } from "./nf/d1.
 import { handleDeployCommand } from "./nf/deploy.ts";
 import { handleDestroyCommand } from "./nf/destroy.ts";
 import { handleDoctorCommand } from "./nf/doctor.ts";
-import { handleProofCommand } from "./nf/proof.ts";
 import { handleSecretsCommand } from "./nf/secrets.ts";
 
 function printHelp(): void {
@@ -23,11 +22,10 @@ pnpm nf <command> [subcommand] [options]
   feeds                 List tracked policies, or pause or resume collection.
   sandbox --smoke-test  Build and check the local Worker.
   doctor                Check tools, configuration, credentials, quotas and proof files.
-  fleet                 Inspect, start or stop a V1 stage.
-  cost                  Estimate hourly and monthly costs.
-  proof                 Create a manifest or fetch and verify a pinned release.
+  fleet                 Inspect, start or stop a stage.
+  cost                  Estimate 30 days of collector and prover costs.
   secrets               Check, create or rotate stage secrets.
-  deploy                Deploy a prover or the hosted service.
+  deploy                Deploy the Worker and any configured Nitro resources.
   destroy               Remove a stage and check for remaining resources.
 
 Use --local or --stage <stage> with d1, keys and feeds.
@@ -90,9 +88,6 @@ async function main(): Promise<void> {
     case "cost":
       code = await handleCostCommand(rest);
       break;
-    case "proof":
-      code = await handleProofCommand(rest);
-      break;
     case "secrets":
       code = await handleSecretsCommand(rest);
       break;
@@ -117,6 +112,8 @@ async function main(): Promise<void> {
 }
 
 main().catch((err) => {
-  console.error(err instanceof Error ? err.message : String(err));
+  const error = err instanceof Error ? err.message : "Command failed.";
+  if (process.argv.includes("--json")) printJson({ ok: false, error });
+  else console.error(error);
   process.exitCode = 1;
 });

@@ -1,0 +1,17 @@
+FROM --platform=linux/amd64 golang:1.26.8-bookworm AS go
+FROM --platform=linux/amd64 nvidia/cuda:12.6.3-devel-rockylinux9 AS build
+RUN dnf install -y cmake gcc-c++ make which tar gzip && dnf clean all
+COPY --from=go /usr/local/go /usr/local/go
+ENV PATH=/usr/local/go/bin:$PATH GOTOOLCHAIN=local \
+    ICICLE_LIB_DIR=/opt/icicle/lib ICICLE_BACKEND_INSTALL_DIR=/opt/icicle/lib/backend
+WORKDIR /work/packages/circuits
+COPY packages/circuits/go.mod packages/circuits/go.sum ./
+RUN go mod download && \
+    cmake -S "$(go env GOMODCACHE)/github.com/ingonyama-zk/icicle-gnark/v3@v3.2.2/icicle" -B /build \
+      -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/opt/icicle -DCURVE=bls12_381 -DCPU_BACKEND=OFF -DCUDA_BACKEND=ON \
+      -DCMAKE_CUDA_ARCHITECTURES="75;86;89" -DCUDA_ARCH="75;86;89" && \
+    cmake --build /build --parallel 2 && cmake --install /build
+COPY packages/circuits/ ./
+RUN mkdir /release && bash release/icicle.sh /release
+FROM scratch
+COPY --from=build /release /release

@@ -10,6 +10,7 @@ import { build } from "./preact/build";
 export const entries = {
   rail: "./src/rail.ts",
   client: "./src/client.ts",
+  verifier: "./src/routes/playground/verify-worker.ts",
   style: "./src/ui/styles/ui.css",
 };
 

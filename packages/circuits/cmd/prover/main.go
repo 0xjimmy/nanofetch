@@ -1,4 +1,4 @@
-// Command nitro-prover compiles, qualifies and serves the V1 registration circuit.
+// Command nitro-prover compiles, qualifies and serves the registration circuit.
 package main
 
 import (
@@ -68,7 +68,7 @@ func run(args []string) error {
 	flags := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	dir := flags.String("dir", ".", "artifact directory")
 	out := flags.String("out", "", "new file or finalize directory")
-	pin := flags.String("manifest-digest", "", "trusted V1 digest with 0x prefix")
+	pin := flags.String("manifest-digest", "", "trusted manifest digest with 0x prefix")
 	ceremony := flags.String("ceremony-sha256", "", "trusted transcript SHA-256 without prefix")
 	addr := flags.String("listen", "127.0.0.1:8081", "private listen address")
 	count := flags.Int("attempts", 100, "warm benchmark iterations")

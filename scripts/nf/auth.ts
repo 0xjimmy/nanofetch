@@ -1,4 +1,3 @@
-import type { DeploymentTier } from "./config.ts";
 import { commandExists, runCapture, withLocalBinPath } from "./exec.ts";
 
 export interface AwsAuthResult {
@@ -22,15 +21,6 @@ export interface CloudflareAuthResult {
   remediation?: string[];
 }
 
-export interface ProviderAuthBundle {
-  ok: boolean;
-  aws?: AwsAuthResult;
-  cloudflare?: CloudflareAuthResult;
-  env: NodeJS.ProcessEnv;
-  errors: string[];
-  remediation: string[];
-}
-
 const ACCOUNT_ID_RE = /\b([0-9a-f]{32})\b/i;
 
 export function checkAwsAuth(options: { region?: string; baseEnv?: NodeJS.ProcessEnv } = {}): AwsAuthResult {
@@ -50,7 +40,7 @@ export function checkAwsAuth(options: { region?: string; baseEnv?: NodeJS.Proces
   if (!identity.ok) {
     return {
       ok: false,
-      error: `AWS CLI is not authenticated: ${identity.stderr.trim() || "sts get-caller-identity failed"}`,
+      error: "AWS CLI authentication failed.",
       remediation: [
         "Authenticate AWS CLI before deploying:",
         "  aws sso login   # (if using AWS IAM Identity Center / SSO)",
@@ -65,6 +55,7 @@ export function checkAwsAuth(options: { region?: string; baseEnv?: NodeJS.Proces
   let arn = "";
   try {
     const parsed = JSON.parse(identity.stdout) as { Account?: string; Arn?: string };
+    if (!/^\d{12}$/.test(parsed.Account ?? "")) throw new Error();
     account = parsed.Account ?? "";
     arn = parsed.Arn ?? "";
   } catch {
@@ -248,44 +239,16 @@ export function checkCloudflareAuth(options: { baseEnv?: NodeJS.ProcessEnv } = {
   };
 }
 
-export function requireProviderAuth(
-  tier: DeploymentTier,
-  options: { awsRegion?: string; baseEnv?: NodeJS.ProcessEnv } = {},
-): ProviderAuthBundle {
-  const baseEnv = options.baseEnv ?? process.env;
-  const mergedEnv: NodeJS.ProcessEnv = { ...baseEnv };
-  const errors: string[] = [];
-  const remediation: string[] = [];
-
-  if (tier === "sandbox") {
-    return { ok: true, env: mergedEnv, errors, remediation };
-  }
-
-  const aws = checkAwsAuth({ region: options.awsRegion, baseEnv });
-  if (!aws.ok) {
-    if (aws.error) errors.push(aws.error);
-    if (aws.remediation) remediation.push(...aws.remediation);
-  } else if (aws.env) {
-    Object.assign(mergedEnv, aws.env);
-  }
-
-  let cloudflare: CloudflareAuthResult | undefined;
-  if (tier === "hosted") {
-    cloudflare = checkCloudflareAuth({ baseEnv });
-    if (!cloudflare.ok) {
-      if (cloudflare.error) errors.push(cloudflare.error);
-      if (cloudflare.remediation) remediation.push(...cloudflare.remediation);
-    } else if (cloudflare.env) {
-      Object.assign(mergedEnv, cloudflare.env);
-    }
-  }
-
+export function requireProviderAuth({ awsRegion, baseEnv = process.env }: {
+  awsRegion: string;
+  baseEnv?: NodeJS.ProcessEnv;
+}) {
+  const aws = checkAwsAuth({ region: awsRegion, baseEnv });
+  const cloudflare = checkCloudflareAuth({ baseEnv });
   return {
-    ok: errors.length === 0,
+    ok: aws.ok && cloudflare.ok,
     aws,
     cloudflare,
-    env: mergedEnv,
-    errors,
-    remediation,
+    env: { ...baseEnv, ...aws.env, ...cloudflare.env },
   };
 }

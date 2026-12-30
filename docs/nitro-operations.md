@@ -1,19 +1,21 @@
-# Check a V1 Nitro release in an isolated stage
+# Check a Nitro release in an isolated stage
 
-Use a separate V1 configuration and a new stage for each rollout. Keep the beta configuration, origin and database unchanged.
+Use a separate configuration and a new stage for each rollout. Keep the production origin and database separate.
 Do not use a production hostname, a public ingress rule or an enclave in debug mode.
 
 ## Build the collector
 
 Use a Linux builder with the same architecture as the collector. Install Docker, jq and the reviewed Nitro CLI.
 Use a Rust builder image with the matching musl target, C toolchain, CMake and binutils.
+Use the [CA bundle tool](../scripts/nf/ca.ts) to fetch a candidate with `node scripts/nf/ca.ts YYYY-MM-DD > .tmp/candidate.pem` after you create `.tmp`.
+Check the digest against the approved CA pin before use.
 Pin the builder by digest. Record the builder, kernel, CLI and Nitro build image versions with the release.
 
 1. Set `NANOFETCH_BUILDER` to the full image reference. Set `NANOFETCH_NITRO_CLI_SHA256` to the approved executable digest without a prefix.
 2. Set `NANOFETCH_CA_BUNDLE` to the reviewed PEM file. Set `NANOFETCH_CA_HASH` and `NANOFETCH_RELEASE_TAG` to the approved 32-byte values. Use lowercase hex with `0x`.
-3. Run `packages/tee/deploy/build.sh .tmp/v1-release` from the repository root. The output directory must be new.
+3. Run `packages/tee/deploy/build.sh .tmp/nitro-release` from the repository root. The output directory must be new.
 4. Check the two executable comparisons and the PCR0, PCR1 and PCR2 comparison. Independently repeat the build on a second builder.
-5. Review the exact image digest and measurements before signing the release. Do not copy these measurements into the beta pin file.
+5. Review the exact image digest and measurements before signing the release.
 
 The script compares measured content. EIF metadata can differ between builds. Use the exact approved EIF for deployment.
 Confirm both real boot documents against the circuit before release.
@@ -22,14 +24,16 @@ Confirm both real boot documents against the circuit before release.
 
 Copy the circuit release files to the same directory. Include `registration.r1cs`, `registration.pk`, `registration.vk`,
 `compact.key`, `Verifier.sol` and the Linux x86-64 `nitro-prover` executable.
-Include every optional file listed in the manifest. The CLI checks each digest before SST uploads files.
+Include every optional file listed in the manifest.
+If the manifest pins `registration.pk.raw`, the [stack](../sst.config.ts) uploads that proving key. Otherwise it uploads `registration.pk`.
+The CLI checks each digest before SST uploads files.
 The collector role can read only the parent and EIF prefix. The prover role has a separate prefix and credential.
 
-Use the [V1 verifier manifest](implementation.md#verifier-manifest). Set `releaseAuthority` to the raw Ed25519 public key in lowercase hex with `0x`.
+Use the [verifier manifest](implementation.md#verifier-manifest). Set `releaseAuthority` to the raw Ed25519 public key in lowercase hex with `0x`.
 Use the canonical JSON body as the input to SHA-256 and Ed25519. Save the body as `manifest.json`.
 Save the detached 64-byte signature as `manifest.sig`. Keep the signing key outside the workspace.
 
-Copy the root configuration to `.tmp/v1.json`. Keep the approved CA pin. Set the hosted tier and leave the collector URL empty.
+Copy the root configuration to `.tmp/nitro.json`. Keep the approved CA pin. Set the hosted tier and leave the collector URL empty.
 Add the following fields to the optional deployment section. Replace the angle brackets with approved pins.
 
 ```json
@@ -43,7 +47,7 @@ Add the following fields to the optional deployment section. Replace the angle b
     "sessionTtlSeconds": 86400
   },
   "verifier": {
-    "directory": ".tmp/v1-release",
+    "directory": ".tmp/nitro-release",
     "manifest": "<0x SHA-256 of canonical manifest body>",
     "releaseAuthority": "<0x Ed25519 public key>"
   },
@@ -60,17 +64,27 @@ Add the following fields to the optional deployment section. Replace the angle b
 
 Check the [supported EC2 sizes](https://docs.aws.amazon.com/enclaves/latest/user/nitro-enclave.html) in the target region.
 For this Arm example, use `aws.instanceType` of `c6g.large`, one enclave CPU and 512 MiB of enclave memory.
-Set `aws.fleet.market` to `spot` or `on-demand` for the collector. A fallback affects only the temporary prover.
+Set `aws.market` to `spot` or `on-demand` for the collector. A fallback affects only the temporary prover.
 For a GPU prover, set `prover.runner` to `gnark-icicle` and `prover.instanceType` to `g6.2xlarge` or `g5.2xlarge`.
-In `packages/circuits`, run `go build -tags icicle -o nitro-prover ./cmd/prover` with the ICICLE libraries installed.
+Use the [CUDA builder](../packages/circuits/Dockerfile.cuda) from the repository root.
+
+```sh
+docker build --platform linux/amd64 -f packages/circuits/Dockerfile.cuda --output type=local,dest=.tmp/cuda .
+```
+
+Copy `nitro-prover` and `icicle-backend.tar.gz` from `.tmp/cuda/release` to the release directory.
+Pin both files and `registration.pk.raw` in `proof.artifacts`.
+For a native build, set `ICICLE_LIB_DIR` and `ICICLE_BACKEND_INSTALL_DIR` to the ICICLE v3.2.2 library and backend directories.
+Run `packages/circuits/release/artifacts.sh --runner gnark-icicle "$release" "$work" "$pin"` with the approved ceremony digest.
 
 The gateway caps request duration and transport timeout at 24 seconds. The proxy stops each observation or proof after 26 seconds.
 Qualify the prover with the full circuit under that deadline before rollout.
 Size the prover and renewal margin from the measured startup and proof times. Keep automatic registry publication disabled.
-The gateway requires the V1 SDK verifier and a valid registration proof before it serves observations.
+The gateway uses the SDK to verify the registration proof before it serves observations.
 
 ## Check the internal interfaces
 
+The [proxy](../packages/tee/proxy/handler.ts) connects to the private hosts. The [fleet controller](../packages/tee/fleet/handler.ts) manages prover capacity.
 Use the [Worker client](../packages/service/src/cloudflare/pool-api.ts) and the [command decoder](../packages/tee/src/wire.rs)
 as the wire contract. Keep these requests off the public gateway. Send JSON with a service bearer token.
 Use a 64-digit lowercase hex job ID without a prefix. Use the [protocol encodings](protocol.md) for hashes, keys and signatures.
@@ -108,22 +122,22 @@ A missing confirmation does not require a new proof.
 ## Rehearse and roll back
 
 Run these commands only for an authorized staging trial. A nonzero doctor result stops the trial.
-Exit code 2 requires provider authentication. Never put credentials in the configuration or command arguments.
+The doctor checks provider access, the Ed25519 signature, file digests, PCRs, CA validity, and EC2 quotas.
+Exit code 2 blocks deployment until you correct the tool, credential, or quota error. Never put credentials in the configuration or command arguments.
 
 ```sh
 pnpm build
-pnpm nf proof verify --config .tmp/v1.json --json
-pnpm nf doctor --config .tmp/v1.json --tier hosted --stage v1-review --json
-pnpm nf secrets ensure --config .tmp/v1.json --stage v1-review
-pnpm nf deploy --config .tmp/v1.json --stage v1-review --stop-after-verify
+pnpm nf doctor --config .tmp/nitro.json --tier hosted --stage release-review --json
+pnpm nf secrets ensure --config .tmp/nitro.json --stage release-review
+pnpm nf deploy --config .tmp/nitro.json --stage release-review --stop-after-verify
 ```
 
-Check that the collector stops after the health check. This check alone does not qualify a release.
+The CLI stops the collector and releases temporary provers by default. Check the stage after the health check. This check alone does not qualify a release.
 For an authorized continuous service test, start the stage collector. This incurs EC2 charges until you stop it.
 
 ```sh
-pnpm nf fleet status --config .tmp/v1.json --stage v1-review
-pnpm nf fleet start --config .tmp/v1.json --stage v1-review --yes
+pnpm nf fleet status --config .tmp/nitro.json --stage release-review
+pnpm nf fleet start --config .tmp/nitro.json --stage release-review --yes
 ```
 
 Submit an authorized observation or configure an approved schedule to start registration. Health reads cannot start a prover.
@@ -135,8 +149,8 @@ Inspect the stage for running provers after each trial. The scheduled cleanup fu
 Stop the trial after the last observation. This also terminates the temporary prover.
 
 ```sh
-pnpm nf fleet stop --config .tmp/v1.json --stage v1-review --yes
-pnpm nf fleet status --config .tmp/v1.json --stage v1-review
+pnpm nf fleet stop --config .tmp/nitro.json --stage release-review --yes
+pnpm nf fleet status --config .tmp/nitro.json --stage release-review
 ```
 
 For rollback, keep the previous verified stage available. Direct the test client back to its original endpoint.
@@ -144,8 +158,8 @@ Check its signed observations and history before you remove the replacement.
 Do not restore signing keys or copy unscoped archive rows into a trusted deployment.
 
 ```sh
-pnpm nf doctor --config .tmp/v1.json --tier hosted --stage v1-review --json
-pnpm nf destroy --config .tmp/v1.json --stage v1-review --yes
+pnpm nf doctor --config .tmp/nitro.json --tier hosted --stage release-review --json
+pnpm nf destroy --config .tmp/nitro.json --stage release-review --yes
 ```
 
 Confirm that the stage has no remaining instances, volumes, interfaces or artifact bucket.
@@ -160,7 +174,7 @@ Set the renewal margin from cold starts, key loading, proving, verification, a r
 Use the rates for the selected region and the measured billable seconds for each attempt.
 
 ```sh
-pnpm nf cost --config .tmp/v1.json --collector-usd-hour "$COLLECTOR_RATE" \
+pnpm nf cost --config .tmp/nitro.json --collector-usd-hour "$COLLECTOR_RATE" \
   --prover-usd-hour "$PROVER_RATE" --prover-seconds "$PROVER_SECONDS" \
   --fallback-usd-hour "$FALLBACK_RATE" --fallback-seconds "$FALLBACK_SECONDS"
 ```

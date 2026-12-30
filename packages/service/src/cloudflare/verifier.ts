@@ -30,9 +30,10 @@ function active({ activation, collector, offline }: Lifetime, now: number, key?:
 
 type Verification = { ok: true } | { ok: false; code: string; message: string };
 
-const cache = new WeakMap<WorkerEnv, VerifierTrust>();
+export type VerifierEnv = Pick<WorkerEnv, "NANOFETCH_POOL_CONFIG" | "NANOFETCH_VERIFIER_PARTS" | `NANOFETCH_VERIFIER_PART_${number}`>;
+const cache = new WeakMap<VerifierEnv, VerifierTrust>();
 
-function resolveTrust(env: WorkerEnv) {
+export function resolveTrust(env: VerifierEnv) {
   const cached = cache.get(env);
   if (cached) return cached;
   const count = Number(env.NANOFETCH_VERIFIER_PARTS);

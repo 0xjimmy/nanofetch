@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import observation from "../docs/examples/observation.json" with { type: "json" };
@@ -97,7 +98,12 @@ function rejectExtraField(manifest: object, section: object) {
   Reflect.deleteProperty(section, "extra");
 }
 
-test("v1 accepts the required pins and the optional history, raw key and confirmation settings", () => {
+test("the published manifest schema matches the schema embedded in the prover", () => {
+  assert.deepEqual(readFileSync("docs/schemas/verifier-manifest.schema.json"),
+    readFileSync("packages/circuits/release/verifier-manifest.schema.json"));
+});
+
+test("the manifest schema accepts the required pins and optional history, ICICLE, raw key and confirmation settings", () => {
   assert.ok(validate(body), JSON.stringify(validate.errors));
   const cutoff = { revokedAtMs: expiresAtMs, effectiveCutoffMs: issuedAtMs };
   const extended = {
@@ -113,7 +119,7 @@ test("v1 accepts the required pins and the optional history, raw key and confirm
       setup: { ...proof.setup, phase1Source: "filecoin-challenge-19", phase1Beacon: digest, phase2Beacon: digest },
       artifacts: {
         ...proof.artifacts, "registration.pk.raw": digest, "nitro-prover": digest,
-        "vk.json": digest, "ceremony.json": digest,
+        "vk.json": digest, "ceremony.json": digest, "icicle-backend.tar.gz": digest,
       },
     },
     consumers: {
@@ -155,7 +161,7 @@ function reject(change: object) {
   assert.equal(validate({ ...body, ...change }), false, JSON.stringify(change));
 }
 
-test("v1 rejects other providers, suites, codecs, domains and proof layouts", () => {
+test("the manifest schema rejects other providers, suites, codecs, domains and proof layouts", () => {
   reject({ manifestVersion: 2 });
   reject({ experimental: true });
   reject({ signature: digest });
@@ -176,12 +182,13 @@ test("v1 rejects other providers, suites, codecs, domains and proof layouts", ()
     { constraints: 0 }, { constraints: 2_097_152 }, { constraints: 4_194_304 }, { domainSize: 8_388_608 },
     { setup: { ...proof.setup, phase1Source: "disposable" } },
     { artifacts: { ...proof.artifacts, "nitro-prover": "unverified" } },
+    { artifacts: { ...proof.artifacts, "icicle-backend.tar.gz": "unverified" } },
     { artifacts: { ...proof.artifacts, "experimental.key": digest } },
   ]) reject({ proof: { ...proof, ...change } });
   reject({ offline: { ...offline, compactKeyEncoding: "bls12-381-unpadded-c1c0-1440" } });
 });
 
-test("v1 rejects malformed pins, time bounds, chain settings and revocations", () => {
+test("the manifest schema rejects malformed pins, time bounds, chain settings and revocations", () => {
   reject({ releaseAuthority: " " });
   reject({ activation: { ...activation, activeFromMs: 0 } });
   reject({ activation: { ...activation, retireAtMs: 2 ** 53 } });

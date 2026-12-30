@@ -1,194 +1,110 @@
-import { timingSafeEqual } from "node:crypto";
-import { Writable } from "node:stream";
+import {
+  authorized, header, isManifest, isPrivateHost, objectBody, proverIp, response, verifyTicket, type Request,
+} from "../fleet/service.ts";
 
-export type ProxyEvent = {
-  rawPath?: string;
-  path?: string;
+type GatewayEvent = Request & {
   httpMethod?: string;
-  requestContext?: { http?: { method?: string; path?: string } };
-  headers?: Record<string, string | undefined>;
-  body?: string;
-  isBase64Encoded?: boolean;
+  path?: string;
+  queryStringParameters?: unknown;
+  multiValueQueryStringParameters?: unknown;
 };
 
-export interface StreamTarget {
-  write(chunk: Uint8Array | string): boolean;
-  end(): void;
-}
-
-export type StreamFactory = (
-  baseStream: StreamTarget,
-  metadata: { statusCode: number; headers: Record<string, string> },
-) => StreamTarget;
-
-declare global {
-  const awslambda: {
-    streamifyResponse: (
-      fn: (event: ProxyEvent, responseStream: StreamTarget, context: unknown) => Promise<void>,
-    ) => unknown;
-    HttpResponseStream: {
-      from: StreamFactory;
-    };
-  } | undefined;
-}
-
-const ALLOWED_ROUTES = new Map<string, string>([
-  ["GET /health", "/health"],
-  ["POST /observe", "/observe"],
+const routes = new Map([
+  ["GET /health", { prover: false, path: "/health" }],
+  ["POST /observe", { prover: false, path: "/observe" }],
+  ["GET /prover/health", { prover: true, path: "/health" }],
+  ["POST /prover/prove", { prover: true, path: "/prove" }],
 ]);
 
-function getHeader(headers: ProxyEvent["headers"], name: string): string | undefined {
-  const lower = name.toLowerCase();
-  for (const [key, value] of Object.entries(headers ?? {})) {
-    if (key.toLowerCase() === lower) return value;
+const MAX_COMMAND = 65_536 + 1024;
+const generation = ["command", "replicaId", "bootGeneration", "sessionGeneration"];
+const selector = [...generation, "keyHash"];
+const commands = new Map([
+  ["boot", [...generation, "ttlSeconds"]],
+  ["activate", selector],
+  ["retire", selector],
+  ["collect", [...selector, "jobId", "attemptGeneration", "policyHash", "policy", "programLimits"]],
+]);
+const proofFields = ["jobId", "sessionGeneration", "manifestDigest", "evidenceDigest", "releaseTag", "caHash",
+  "keyHash", "publicKey", "ttlSeconds", "attestationDocument"];
+
+function exactFields(data: object, names: string[] | undefined) {
+  return names && Object.keys(data).length === names.length && names.every(name => Object.hasOwn(data, name));
+}
+
+async function readResponse(upstream: Response, maxBytes: number) {
+  const reader = upstream.body?.getReader();
+  if (!reader) throw new Error("Empty response");
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > maxBytes) throw new Error("Response too large");
+      chunks.push(value);
+    }
+  } finally {
+    await reader.cancel();
   }
-  return undefined;
+  const body = new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks));
+  if (!objectBody({ body }, maxBytes)) throw new Error("Invalid response");
+  return body;
 }
 
-function authorized(headers: ProxyEvent["headers"], token: string): boolean {
-  const header = getHeader(headers, "authorization") ?? "";
-  const supplied = Buffer.from(header);
-  const expected = Buffer.from("Bearer " + token);
-  return supplied.length === expected.length && timingSafeEqual(supplied, expected);
-}
-
-function sendJson(
-  makeStream: StreamFactory,
-  baseStream: StreamTarget,
-  statusCode: number,
-  body: object,
-) {
-  const out = makeStream(baseStream, {
-    statusCode,
-    headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
-  });
-  out.write(JSON.stringify(body));
-  out.end();
-}
-
-export function createProverProxy(options: {
-  targetOrigin: string;
-  token: string;
-  upstreamToken?: string;
-  fetchImpl?: typeof fetch;
-  makeStream?: StreamFactory;
-}) {
-  const token = options.token.trim();
-  const origin = options.targetOrigin.replace(/\/+$/, "");
-  const fetchImpl = options.fetchImpl ?? fetch;
-  const makeStream: StreamFactory = options.makeStream ?? ((base, meta) => {
-    if (typeof awslambda !== "undefined" && awslambda?.HttpResponseStream) {
-      return awslambda.HttpResponseStream.from(base, meta);
+export function createProxy(env: NodeJS.ProcessEnv, send = fetch) {
+  const { COLLECTOR_TOKEN, COLLECTOR_IP, PROVER_TOKEN, TICKET_SECRET, MANIFEST_DIGEST } = env;
+  return async (event: GatewayEvent) => {
+    if (!COLLECTOR_TOKEN?.trim() || !PROVER_TOKEN?.trim() || !TICKET_SECRET?.trim() ||
+        !isManifest(MANIFEST_DIGEST) || !isPrivateHost(COLLECTOR_IP) || COLLECTOR_IP === proverIp) {
+      return response(503, { code: "proxy_not_configured" });
     }
-    return base;
-  });
-
-  return async (event: ProxyEvent, responseStream: StreamTarget): Promise<void> => {
-    if (!token || !origin) {
-      sendJson(makeStream, responseStream, 503, {
-        stage: "prover", code: "proxy_not_configured", message: "The prover proxy is not configured.",
-      });
-      return;
+    if (!authorized(event, COLLECTOR_TOKEN)) return response(401, { code: "unauthorized" });
+    const route = routes.get(`${event.httpMethod} ${event.path}`);
+    if (!route || event.queryStringParameters || event.multiValueQueryStringParameters) {
+      return response(404, { code: "not_found" });
     }
-    if (!authorized(event.headers, token)) {
-      sendJson(makeStream, responseStream, 401, {
-        stage: "auth", code: "unauthorized", message: "Prover bearer authorization required.",
-      });
-      return;
-    }
+    const ticket = route.prover
+      ? verifyTicket(header(event, "x-prover-ticket"), TICKET_SECRET, MANIFEST_DIGEST) : undefined;
+    if (route.prover && !ticket) return response(403, { code: "invalid_ticket" });
 
-    const method = (event.httpMethod ?? event.requestContext?.http?.method ?? "").toUpperCase();
-    const rawPath = event.path ?? event.rawPath ?? event.requestContext?.http?.path ?? "";
-    const route = ALLOWED_ROUTES.get(`${method} ${rawPath}`);
-    if (!route) {
-      sendJson(makeStream, responseStream, 404, {
-        stage: "prover", code: "not_found", message: "Unsupported prover route.",
-      });
-      return;
-    }
-
-    const forwardHeaders = new Headers();
-    const accept = getHeader(event.headers, "accept");
-    if (accept) forwardHeaders.set("Accept", accept);
-    const contentType = getHeader(event.headers, "content-type");
-    if (contentType) forwardHeaders.set("Content-Type", contentType);
-    const upstreamToken = options.upstreamToken?.trim() || token;
-    forwardHeaders.set("Authorization", `Bearer ${upstreamToken}`);
-
-    let body: string | Uint8Array | undefined;
-    if (method === "POST" && event.body !== undefined) {
-      body = event.isBase64Encoded ? Buffer.from(event.body, "base64") : event.body;
-    }
-
-    const timeoutMs = route === "/health" ? 5_000 : 420_000;
-    let upstream: Response;
-    try {
-      upstream = await fetchImpl(`${origin}${route}`, {
-        method,
-        headers: forwardHeaders,
-        ...(body !== undefined ? { body } : {}),
-        redirect: "manual",
-        signal: AbortSignal.timeout(timeoutMs),
-      });
-    } catch {
-      sendJson(makeStream, responseStream, 502, {
-        stage: "prover", code: "prover_unreachable", message: "The Nitro parent is unreachable inside the VPC.",
-      });
-      return;
-    }
-
-    const outHeaders: Record<string, string> = {
-      "Content-Type": upstream.headers.get("content-type") ?? "application/json",
-      "Cache-Control": "no-store",
-    };
-    const serverTiming = upstream.headers.get("server-timing");
-    if (serverTiming) outHeaders["Server-Timing"] = serverTiming;
-
-    const out = makeStream(responseStream, {
-      statusCode: upstream.status,
-      headers: outHeaders,
-    });
-
-    if (!upstream.body) {
-      out.end();
-      return;
-    }
-    const reader = upstream.body.getReader();
-    try {
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (value && value.byteLength > 0) {
-          out.write(value);
-        }
+    const health = route.path === "/health";
+    if (health) {
+      if (event.body || event.isBase64Encoded) return response(400, { code: "invalid_request" });
+    } else {
+      const data = objectBody(event, MAX_COMMAND);
+      if (!data || (ticket
+        ? data.jobId !== ticket.jobId || data.manifestDigest !== MANIFEST_DIGEST || !exactFields(data, proofFields)
+        : typeof data.command !== "string" || !exactFields(data, commands.get(data.command)))) {
+        return response(400, { code: "invalid_request" });
       }
-    } finally {
-      reader.releaseLock();
-      out.end();
+    }
+
+    const origin = ticket ? `http://${ticket.ip}:8081` : `http://${COLLECTOR_IP}:8080`;
+    const signal = AbortSignal.timeout(health ? 5000 : 26_000);
+    try {
+      const upstream = await send(origin + route.path, {
+        method: health ? "GET" : "POST",
+        headers: {
+          Authorization: "Bearer " + (ticket ? PROVER_TOKEN : COLLECTOR_TOKEN),
+          Accept: "application/json",
+          "Content-Type": "application/json",
+        },
+        ...(health ? {} : { body: event.body }),
+        redirect: "error",
+        signal,
+      });
+      if (!upstream.ok || upstream.redirected) {
+        await upstream.body?.cancel();
+        return response(upstream.status >= 400 ? upstream.status : 502, { code: "upstream_failed" });
+      }
+      const body = await readResponse(upstream, route.path === "/observe" ? 140_000 : 16_384);
+      return response(upstream.status, body);
+    } catch {
+      return response(signal.aborted ? 504 : 502, { code: "upstream_unavailable" });
     }
   };
 }
 
-const privateIp = process.env["NANOFETCH_PROVER_PRIVATE_IP"]?.trim() ?? "";
-const parentPort = process.env["NANOFETCH_PARENT_PORT"]?.trim() || "8080";
-const proverToken = process.env["NANOFETCH_PROVER_TOKEN"]?.trim() ?? "";
-
-const proxyFn = createProverProxy({
-  targetOrigin: privateIp ? `http://${privateIp}:${parentPort}` : "",
-  token: proverToken,
-  upstreamToken: proverToken,
-});
-
-export const handler = typeof awslambda !== "undefined" && awslambda?.streamifyResponse
-  ? awslambda.streamifyResponse(proxyFn)
-  : async (event: ProxyEvent) => {
-    const chunks: Buffer[] = [];
-    const sink = new Writable({
-      write(chunk, _enc, cb) {
-        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-        cb();
-      },
-    });
-    await proxyFn(event, sink);
-    return { statusCode: 200, body: Buffer.concat(chunks).toString("utf8") };
-  };
+export const handler = createProxy(process.env);

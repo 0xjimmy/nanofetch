@@ -1,20 +1,16 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { test } from "bun:test";
-import { bytesToHex, isHash } from "viem";
+import { isHash } from "viem";
 import { parsePolicy } from "@nanofetch/sdk";
 import example from "../../../docs/examples/policy.json";
 import observation from "../../../docs/examples/observation.json";
-import registration from "../../../docs/examples/registration.json";
-import { testManifest } from "../../sdk/test/manifest-fixture.ts";
+import { body, pins, session } from "./registration.ts";
 import { consumerCode, chainInput } from "../src/routes/playground/consumers.ts";
 import { integrationCode } from "../src/routes/playground/integrate.tsx";
 
 // Run the copied snippets in a separate process. Only the HTTP transport and clock are synthetic.
 test("Builder SDK and HTTP examples verify and pack the shared chain input", () => {
-  const fixture = (name: string) => bytesToHex(readFileSync(new URL("../../contracts/testdata/" + name, import.meta.url)));
-  const { body, pins } = testManifest(fixture("compact.key"));
-  const session = { ...registration.session, registrationProof: fixture("proof.bin") };
   const { policyHash } = observation.request;
   assert.ok(isHash(policyHash));
   const policy = parsePolicy(example);

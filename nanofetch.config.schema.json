@@ -56,32 +56,27 @@
   },
   "type": "object",
   "additionalProperties": false,
-  "required": ["schemaVersion", "variant", "tier", "feeds", "trust", "aws", "cloudflare", "gateway", "tracked"],
-  "if": {
-    "required": ["deployment"],
-    "properties": {"deployment": {"properties": {"collector": {"required": ["architecture"]}}}}
-  },
+  "required": ["schemaVersion", "variant", "tier", "trust", "aws", "cloudflare", "gateway", "tracked"],
+  "if": {"required": ["deployment"]},
   "then": {
     "properties": {
       "tier": {"const": "hosted"},
-      "gateway": {"properties": {"collectorUrl": {"const": ""}}},
-      "aws": {"properties": {"parentPort": {"const": 8080}, "enclaveMemoryMib": {"minimum": 512, "multipleOf": 2}}}
+      "gateway": {"type": "object", "properties": {"collectorUrl": {"const": ""}}}
     }
   },
-  "else": {"properties": {"aws": {"properties": {"enclaveCpus": {"minimum": 2}}}}},
   "properties": {
     "$schema": { "type": "string" },
     "schemaVersion": { "const": 1 },
     "deployment": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["name", "collector", "verifier"],
+      "required": ["name", "collector", "verifier", "prover"],
       "properties": {
         "name": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,63}$"},
         "collector": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["provider", "image", "sessionTtlSeconds"],
+          "required": ["provider", "architecture", "image", "parent", "sessionTtlSeconds"],
           "properties": {
             "provider": {"const": "nitro"},
             "image": {"$ref": "#/$defs/pin"},
@@ -93,7 +88,7 @@
         "verifier": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["manifest"],
+          "required": ["manifest", "directory", "releaseAuthority"],
           "properties": {
             "manifest": {"$ref": "#/$defs/pin"},
             "releaseAuthority": {"$ref": "#/$defs/pin"},
@@ -121,7 +116,7 @@
         "publisher": {"type": "string", "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$"},
         "renewBeforeSeconds": {"type": "integer", "minimum": 1, "maximum": 86399, "default": 900}
       },
-      "if": {"required": ["autoRegister"], "properties": {"autoRegister": {"minItems": 1}}},
+      "if": {"required": ["autoRegister"], "properties": {"autoRegister": {"type": "array", "minItems": 1}}},
       "then": {"required": ["publisher"]},
       "else": {"not": {"required": ["publisher"]}}
     },
@@ -148,20 +143,11 @@
         "themeColor": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" }
       }
     },
-    "tier": { "enum": ["sandbox", "prover-only", "hosted"] },
-    "feeds": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["dir"],
-      "properties": {
-        "dir": { "type": "string", "minLength": 1 },
-        "defaultFeed": { "type": "string" }
-      }
-    },
+    "tier": { "enum": ["sandbox", "hosted"] },
     "trust": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["ca", "measurementsPath", "proofRelease"],
+      "required": ["ca"],
       "properties": {
         "ca": {
           "type": "object",
@@ -174,9 +160,9 @@
                 "type": "object", "additionalProperties": false,
                 "required": ["activeFromMs","retireAtMs","distrustFromMs"],
                 "properties": {
-                  "activeFromMs": { "type": "integer", "minimum": 0 },
-                  "retireAtMs": { "type": "integer", "minimum": 0 },
-                  "distrustFromMs": { "type": "integer", "minimum": 0 }
+                  "activeFromMs": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+                  "retireAtMs": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+                  "distrustFromMs": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
                 }
               }
             },
@@ -187,51 +173,19 @@
               "items": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
             }
           }
-        },
-        "measurementsPath": { "type": "string", "minLength": 1 },
-        "proofRelease": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["vkSha256", "manifestSha256"],
-          "properties": {
-            "url": { "type": "string" },
-            "localDir": { "type": "string" },
-            "vkSha256": { "type": "string", "pattern": "^(|[0-9a-f]{64})$" },
-            "manifestSha256": { "type": "string", "pattern": "^(|[0-9a-f]{64})$" }
-          }
         }
       }
     },
     "aws": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["region", "instanceType", "enclaveCpus", "enclaveMemoryMib", "parentPort", "proofMaxAgeMs", "fleet", "verifier"],
+      "required": ["region", "instanceType", "enclaveCpus", "enclaveMemoryMib"],
       "properties": {
         "region": { "type": "string", "pattern": "^[a-z]{2}(-[a-z]+)+-\\d+$" },
         "instanceType": { "type": "string", "minLength": 3 },
-        "enclaveCpus": { "type": "integer", "minimum": 1 },
-        "enclaveMemoryMib": { "type": "integer", "minimum": 256 },
-        "parentPort": { "type": "integer", "minimum": 1, "maximum": 65535 },
-        "proofMaxAgeMs": { "type": "integer", "minimum": 10000 },
-        "fleet": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["enabled", "idleSeconds"],
-          "properties": {
-            "enabled": { "type": "boolean" },
-            "market": { "enum": ["spot", "on-demand"] },
-            "idleSeconds": { "type": "integer", "minimum": 30 }
-          }
-        },
-        "verifier": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["mode"],
-          "properties": {
-            "mode": { "enum": ["aws-lambda", "external"] },
-            "externalUrl": { "type": "string" }
-          }
-        }
+        "enclaveCpus": {"$ref": "#/$defs/positive"},
+        "enclaveMemoryMib": {"type": "integer", "minimum": 512, "multipleOf": 2, "maximum": 9007199254740991},
+        "market": {"enum": ["spot", "on-demand"], "default": "spot"}
       }
     },
     "cloudflare": {
@@ -306,14 +260,6 @@
             "emails": { "type": "array", "items": { "type": "string" } },
             "emailFrom": { "type": "string" },
             "emailDelivery": { "enum": ["cloudflare", "resend"] }
-          }
-        },
-        "contracts": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "chainId": { "type": "integer", "minimum": 1 },
-            "consumerAddress": { "type": "string" }
           }
         }
       }

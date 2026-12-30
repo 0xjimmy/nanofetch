@@ -1,12 +1,19 @@
 import { createHash, createPublicKey, verify } from "node:crypto";
+import { createReadStream } from "node:fs";
 import { lstat, readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import * as sdk from "@nanofetch/sdk";
 import { requireDeployment, type NanoFetchConfig } from "./config.ts";
-import { fileDigest } from "./proof.ts";
+
+export async function fileDigest(path: string) {
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(path)) hash.update(chunk);
+  return hash.digest("hex");
+}
 
 const required = ["registration.r1cs", "registration.pk", "registration.vk", "compact.key", "Verifier.sol", "nitro-prover"];
-const allowed = new Set([...required, "registration.pk.raw", "vk.json", "ceremony.json"]);
+const icicle = ["icicle-backend.tar.gz", "registration.pk.raw"];
+const allowed = new Set([...required, ...icicle, "vk.json", "ceremony.json"]);
 
 function fields(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid release object.");
@@ -26,12 +33,12 @@ export function authenticateManifest(
   if (body.signatures !== undefined || body.manifestVersion !== 1 || body.experimental === true ||
       body.releaseAuthority !== authority || signature.length !== 64 ||
       "0x" + createHash("sha256").update(canonical).digest("hex") !== expected) {
-    throw new Error("V1 manifest identity mismatch.");
+    throw new Error("Release manifest identity mismatch.");
   }
   const key = createPublicKey({
     key: Buffer.from("302a300506032b6570032100" + digest(authority).slice(2), "hex"), type: "spki", format: "der",
   });
-  if (!verify(null, canonical, key, signature)) throw new Error("Invalid V1 release signature.");
+  if (!verify(null, canonical, key, signature)) throw new Error("Invalid release signature.");
   return { body, canonical };
 }
 
@@ -76,6 +83,11 @@ export async function verifyRelease(cfg: NanoFetchConfig) {
   const hashes = fields(fields(body.proof).artifacts);
   if (Object.keys(hashes).some(name => !allowed.has(name)) || required.some(name => !Object.hasOwn(hashes, name))) {
     throw new Error("Unsupported or incomplete prover release.");
+  }
+  if (deployment.prover.runner === "gnark-icicle") {
+    for (const name of icicle) {
+      if (!Object.hasOwn(hashes, name)) throw new Error("Missing ICICLE artifact: " + name);
+    }
   }
   const files = new Map<string, { path: string; sha256: string }>();
   const pins = { ...hashes, "collector.eif": deployment.collector.image, "nanofetch-parent": deployment.collector.parent };

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -9,13 +9,10 @@ import { getAddress, zeroAddress } from "viem";
 import { parse } from "yaml";
 import { checkAwsAuth, checkCloudflareAuth } from "./nf/auth.ts";
 import { gatewayConfig, isValidStageName, loadConfig, publicAccess, validateConfig } from "./nf/config.ts";
-import { estimateCost } from "./nf/cost.ts";
 import { applyLocalD1Migrations } from "./nf/d1.ts";
-import { nitroHostPolicy, selectNitroAvailabilityZone } from "./nf/ec2-placement.ts";
-import { ENV_SCHEMA, redactValue, renderEnvExample, requiredSstSecretsForTier } from "./nf/env-schema.ts";
+import { redactValue, renderEnvExample, stageSecrets } from "./nf/env-schema.ts";
 import { commandFailureDetail, runCapture, runStreaming } from "./nf/exec.ts";
 import { gatewayDomain } from "./nf/gateway-domain.ts";
-import { fetchOrLocateProofRelease, fileDigest, proverFiles, writeManifest } from "./nf/proof.ts";
 import { parseSstStateOutputs } from "./nf/state.ts";
 import { checkDependencies } from "./pins.ts";
 
@@ -59,29 +56,26 @@ test("the gateway and public API publish the same prices on each network", () =>
 });
 
 test("optional EVM addresses accept empty strings and reject invalid recipients", () => {
-  function variant(recipient: string, consumerAddress: string) {
+  function variant(recipient: string) {
     return validateConfig({ ...config, gateway: {
-      ...gateway, payments: { ...gateway.payments, recipient }, contracts: { consumerAddress },
+      ...gateway, payments: { ...gateway.payments, recipient },
     } });
   }
   for (const address of ["", "0x" + "aB".repeat(20)]) {
-    const result = variant(address, address);
+    const result = variant(address);
     assert.ok(result.valid, result.errors.join(", "));
     assert.equal(gatewayConfig(result.config).payments.recipient, address ? getAddress(address) : "");
   }
-  assert.equal(variant("", "0xff").valid, false);
   for (const recipient of [zeroAddress, "0xff"]) {
-    assert.equal(variant(recipient, "").valid, false);
+    assert.equal(variant(recipient).valid, false);
     assert.throws(() => gatewayConfig(config, { recipient }), /Invalid payment recipient/);
   }
 });
 
 const policyHash = "0x" + "ab".repeat(32);
-test("deployment pins, CA windows and tracked policies must be valid", () => {
-  const collector = { provider: "nitro", image: "0x" + "aa".repeat(32), sessionTtlSeconds: 86400 };
-  const deployment = { name: "test", collector, verifier: { manifest: "0x" + "bb".repeat(32) } };
+test("CA windows and tracked policies must be valid", () => {
   const raw = {
-    ...config, deployment, tracked: [{ policyHash }],
+    ...config, tracked: [{ policyHash }],
     gateway: { ...gateway, approvedSources: [policyHash], limits: { maxSteps: 8192 } },
   };
   const parsed = validateConfig(raw);
@@ -91,16 +85,11 @@ test("deployment pins, CA windows and tracked policies must be valid", () => {
   assert.equal(parsed.config.gateway.limits.maxSteps, 8192);
   assert.ok(validateConfig({ ...raw, tracked: [{ policyHash, intervalSeconds: 10 }] }).valid);
   for (const patch of [
-    { schemaVersion: 2 }, { version: 1 }, { $schema: undefined },
-    { deployment: { ...deployment, verifier: { manifest: "latest" } } },
-    { deployment: { ...deployment, collector: { ...collector, sessionTtlSeconds: 86401 } } },
-    { deployment: { ...deployment, collector: { ...collector, image: "latest" } } },
-    { trust: { ...trust, proofRelease: { ...trust.proofRelease, vkSha256: "short" } } },
+    { schemaVersion: 2 }, { version: 1 }, { tracked: [{ policyHash, intervalSeconds: 0 }] },
     { trust: { ...trust, ca: { ...trust.ca, windows: {} } } },
     { trust: { ...trust, ca: { ...trust.ca, additionalTrustedHashes: ["a".repeat(64)] } } },
     { tracked: [...raw.tracked, { policyHash, intervalSeconds: 15 }] },
-    { tracked: [{ policyHash, intervalSeconds: 0 }] }, { tracked: [{ policyHash, intervalSeconds: undefined }] },
-    { tracked: [{ policyHash: collector.image }] },
+    { tracked: [{ policyHash: "0x" + "cd".repeat(32) }] },
   ]) assert.equal(validateConfig({ ...raw, ...patch }).valid, false, JSON.stringify(patch));
 });
 
@@ -136,10 +125,9 @@ test("dependencies require exact versions or known workspace links", () => {
 const ci = parse(readFileSync(".github/workflows/ci.yml", "utf8"));
 const deploy = parse(readFileSync(".github/workflows/deploy.yml", "utf8"));
 
-test("check v1 pushes and PRs, reserve deployment artifacts for main pushes", () => {
+test("CI checks pull requests and pushes to main and v1. Only main pushes upload deployment artifacts", () => {
   assert.deepEqual(ci.on.push.branches, ["main", "v1"]);
   assert.equal(ci.on.pull_request, null);
-  assert.match(ci.jobs.proof.if, /github\.event_name == 'workflow_dispatch'/);
   let uploads = 0;
   for (const step of ci.jobs.verify.steps) {
     if (step.uses?.startsWith("actions/upload-artifact@")) {
@@ -149,6 +137,8 @@ test("check v1 pushes and PRs, reserve deployment artifacts for main pushes", ()
   }
   assert.equal(uploads, 2);
   assert.deepEqual(deploy.on.workflow_run.branches, ["main"]);
+  const commands = deploy.jobs.deploy.steps.map((step: { run?: string }) => step.run).join("\n");
+  assert.match(commands, /nf doctor --tier hosted .*--json[\s\S]*nf deploy .*--stop-after-verify/);
   assert.equal(deploy.jobs.deploy.needs, "revision");
   assert.equal(deploy.jobs.deploy.if, "needs.revision.outputs.deploy == 'true'");
 });
@@ -174,54 +164,8 @@ test("only main can authorize production, even if v1 points at the same commit",
   assert.ok(!allowed("workflow_dispatch", "refs/tags/main"));
 });
 
-test("authenticates a verifier-only installation without the proving key", async (t) => {
-  const dir = await temporaryDirectory(t);
-  for (const name of proverFiles) await writeFile(join(dir, name), "test file " + name);
-  await writeFile(
-    join(dir, "ceremony.json"),
-    JSON.stringify({
-      circuitSha256: await fileDigest(join(dir, "observation.r1cs")),
-    }),
-  );
-  const ceremony = await fileDigest(join(dir, "ceremony.json"));
-  await assert.rejects(writeManifest(dir, "0".repeat(64)), /Ceremony/);
-  const cfg = structuredClone(config);
-  cfg.trust.proofRelease = { ...cfg.trust.proofRelease, ...(await writeManifest(dir, ceremony)) };
-  const verify = (verifierOnly = false) =>
-    fetchOrLocateProofRelease(cfg, { overrideDir: dir, verifierOnly, localOnly: true });
-  assert.equal((await verify()).ok, true);
-  await rm(join(dir, "observation.pk"));
-  assert.equal((await verify()).ok, false);
-  assert.equal((await verify(true)).ok, true);
-  await writeFile(join(dir, "compact.key"), "altered");
-  assert.match((await verify(true)).errors.join(" "), /Digest mismatch/);
-  await writeFile(join(dir, "manifest.json"), "{}");
-  assert.match((await verify(true)).errors.join(" "), /manifest digest mismatch/);
-  cfg.trust.proofRelease.manifestSha256 = "";
-  assert.match((await verify(true)).errors.join(" "), /Publish and pin/);
-});
-
-test("Nitro capacity, placement and idle costs follow fleet settings", () => {
-  assert.deepEqual(nitroHostPolicy("production", 180), { market: "spot", quotaCode: "L-34B43A08", idleSeconds: 180 });
-  assert.deepEqual(nitroHostPolicy("production", 180, "on-demand"), {
-    market: "on-demand", quotaCode: "L-1216C47A", idleSeconds: 180,
-  });
-  assert.equal(nitroHostPolicy("staging", 450).idleSeconds, 450);
-  const instanceType = "c6i.2xlarge";
-  const zones = ["us-east-1f", "us-east-1b", "us-east-1a"];
-  assert.equal(selectNitroAvailabilityZone(instanceType, zones, "us-east-1e"), "us-east-1a");
-  assert.equal(selectNitroAvailabilityZone(instanceType, zones, "us-east-1b"), "us-east-1b");
-  assert.throws(() => selectNitroAvailabilityZone(instanceType, []), /No available Availability Zone/);
-  const options = { instanceType, fleetEnabled: true, activeHoursPerDay: 1, verifierMode: "aws-lambda" } as const;
-  const sandbox = estimateCost({ ...options, tier: "sandbox" });
-  assert.equal(sandbox.idleMonthlyUsd, 0);
-  assert.equal(sandbox.projectedMonthlyUsd, 0);
-  assert.ok(estimateCost({ ...options, tier: "hosted" }).idleMonthlyUsd < 10);
-  assert.ok(estimateCost({ ...options, tier: "hosted", fleetEnabled: false }).idleMonthlyUsd > 200);
-});
-
 test("SST and Pulumi exports expose only nonempty stack strings", () => {
-  const outputs = { stage: "production", d1Id: "uuid", fleetControlUrl: "https://fleet.example.com" };
+  const outputs = { stage: "production", d1Id: "uuid", workerUrl: "https://worker.example.com" };
   const latest = { resources: [
     { type: "aws:ec2/instance:Instance", outputs: { id: "i-123" } },
     { type: "pulumi:pulumi:Stack", outputs: { ...outputs, empty: "", count: 42 } },
@@ -268,11 +212,7 @@ test("requires enabled outbound sending and never provisions the apex domain", (
 });
 
 test("hosted secrets and the example environment match the schema", () => {
-  const hosted = requiredSstSecretsForTier("hosted").map(secret => secret.sstSecretName);
-  for (const name of ["ProverToken", "FleetControlToken", "VerifierToken", "MppSecretKey", "AuthSecret", "AuthResendKey"]) {
-    assert.ok(hosted.includes(name), name);
-  }
-  for (const name of ["CLOUDFLARE_API_TOKEN", "ADMIN_EMAILS"]) assert.ok(ENV_SCHEMA.some(entry => entry.name === name));
+  assert.deepEqual(stageSecrets(config).map(secret => secret.sstSecretName), ["MppSecretKey", "AuthSecret", "AuthResendKey"]);
   assert.equal(readFileSync(".env.selfhost.example", "utf8"), renderEnvExample());
 });
 
@@ -304,13 +244,10 @@ function cli(...args: string[]) {
   return execFileSync(process.execPath, ["scripts/nf.ts", ...args], { encoding: "utf8" });
 }
 
-test("CLI help, stage names, costs and sandbox diagnostics", () => {
+test("CLI help, stage names and sandbox diagnostics", () => {
   for (const stage of ["production", "dev-alice-1"]) assert.ok(isValidStageName(stage));
   for (const stage of ["BadStage", "1starts-digit", "a".repeat(33)]) assert.ok(!isValidStageName(stage));
   assert.match(cli("--help"), /sandbox --smoke-test/);
-  const cost = JSON.parse(cli("cost", "--json"));
-  assert.equal(cost.currency, "USD");
-  assert.equal(typeof cost.idleMonthlyUsd, "number");
   const doctor = JSON.parse(cli("doctor", "--tier", "sandbox", "--json"));
   assert.partialDeepStrictEqual(doctor, { ok: true, exitCode: 0, tier: "sandbox", checks: [{ id: "config", status: "pass" }] });
 });

@@ -2,10 +2,10 @@
 
 [Issue #40](https://github.com/0xjimmy/nanofetch/issues/40) · [Timing rules](README.md#timing-contract) · [Release tests](../implementation.md#release-tests)
 
-Keep Nitro, gnark Groth16 on BLS12-381 and one BLS G1 signature per observation for V1.
-The historical trials used different statements. No alternative here has verified a private V1 registration on both chains.
+Keep Nitro, gnark Groth16 on BLS12-381 and one BLS G1 signature per observation.
+The historical trials used different statements. None of the alternatives has verified a private Nitro registration on both chains.
 
-## V1 boundary
+## Manifest and runtime checks
 
 The [manifest schema](../schemas/verifier-manifest.schema.json) covers the unsigned JSON body.
 Compute `manifestDigest = SHA256(JCS(body))`. Keep the digest and detached signature outside the body.
@@ -25,13 +25,13 @@ Verify the authority, signature, artifact bytes, derived deployment ID, interval
 Apply the [release requirements](../implementation.md#verifier-manifest), including code, upgrade and execution limits.
 Scope caches by manifest digest and key hash. Keep registry confirmations specific to the chain and registry.
 
-The [experiments](../../packages/research) have no production imports or release keys.
+The [experiments](https://github.com/0xjimmy/nanofetch/tree/388937959e2f8a9721704b3cb8d99a382a7d4440/packages/research) have no production imports or release keys.
 A new provider, scheme or suite needs a separate release tag, deployment ID, feed IDs and verifier set.
 Use separate setup material, artifact paths, test vectors and storage. Never load a verifier named by a result.
 
 ## Reproduce the historical comparison
 
-Run the commands at the repository root with the [workspace tools](../../README.md#check-the-workspace).
+Run the commands in this guide at [revision `3889379`](https://github.com/0xjimmy/nanofetch/tree/388937959e2f8a9721704b3cb8d99a382a7d4440) with the [workspace tools](../../README.md#check-the-workspace).
 
 ```sh
 pnpm install --frozen-lockfile
@@ -61,13 +61,13 @@ Empty cells indicate missing data. Never add separate medians to estimate end-to
    Exclude a candidate on any incorrect result. Save rejected cases separately.
 3. Start with the [CPU and GPU hosts](hosting.md#prover-selection). Record worker count, affinity, driver, transfers, device use and CPU fallback.
    Record solve and proof timers separately. Measure cold key loading with both encodings.
-4. Save one JSON file per candidate. Use the exact [metadata fields](../../packages/research/bench-proving/matrix.ts).
+4. Save one JSON file per candidate. Use the exact [metadata fields](https://github.com/0xjimmy/nanofetch/blob/388937959e2f8a9721704b3cb8d99a382a7d4440/packages/research/bench-proving/matrix.ts).
    Include the digest of the candidate artifact index. Use `none` for absent wrappers and zero for absent key or device bytes.
    Report total proof bytes including wrappers, peak memory and measured verifier costs. Record any extra disclosure separately.
 5. Run the comparison with the candidate files.
 
 ```sh
-node packages/research/bench-proving/matrix.ts .tmp/trials/*.json > .tmp/v1-proving-matrix.csv
+node packages/research/bench-proving/matrix.ts .tmp/trials/*.json > .tmp/proving-matrix.csv
 ```
 
 Each file has exactly three fields.
@@ -90,11 +90,11 @@ Budget the renewal margin for launch, retry, verification, publication and confi
 
 ## Compare receipt signatures
 
-On 30 December 2026 the [signature program](../../packages/research/signatures.ts) used the same 32-byte
+On 30 December 2026 the [signature program](https://github.com/0xjimmy/nanofetch/blob/388937959e2f8a9721704b3cb8d99a382a7d4440/packages/research/signatures.ts) used the same 32-byte
 [example message](../examples/observation.json) in Node 24.18.0 and Chrome 159 on Linux x86-64.
 Each sample generates a disposable key, signs once, verifies and checks rejection of a changed message.
 The hybrid requires both checks on the same message. The trial omits the binding of both keys to a new credential.
-Only the BLS row uses the V1 point encoding. The secp256k1 row compares a recovered key with the compressed key.
+Only the BLS row uses the NanoFetch point encoding. The secp256k1 row compares a recovered key with the compressed key.
 
 ```sh
 node packages/research/signatures.ts
@@ -121,16 +121,16 @@ The [earlier EVM controls](signatures.md#signature-options) used different crede
 Repeat the full transaction with key lookup, payload verification and a write. Measure compute and serialized transaction size on Solana.
 The last three receipts alone exceed the [1,232-byte legacy transaction limit](https://solana.com/docs/core/transactions).
 Measure upload, account validation and cleanup before considering a separate transport.
-Keep all alternatives out of V1 pending tests inside Nitro, in Wasm and on both chains.
+Test each alternative inside Nitro, in Wasm and on both chains before you use it in a release.
 
 ## Compare Confidential Space with Nitro
 
-The [trial](../../packages/research/confidential-space.ts) checks a Google Cloud Attestation OIDC token for a TDX workload.
-The [tests](../../scripts/research.test.ts) sign tokens with a disposable RSA key. No Google workload ran.
+The [trial](https://github.com/0xjimmy/nanofetch/blob/388937959e2f8a9721704b3cb8d99a382a7d4440/packages/research/confidential-space.ts) checks a Google Cloud Attestation OIDC token for a TDX workload.
+The [tests](https://github.com/0xjimmy/nanofetch/blob/388937959e2f8a9721704b3cb8d99a382a7d4440/scripts/research.test.ts) sign tokens with a disposable RSA key. No Google workload ran.
 See Google's [token claims](https://docs.cloud.google.com/confidential-computing/confidential-space/docs/reference/token-claims)
 and [token validation procedure](https://docs.cloud.google.com/confidential-computing/confidential-space/docs/connect-external-resources).
 
-| Requirement | Nitro V1 | Confidential Space trial |
+| Requirement | Nitro | Confidential Space trial |
 | --- | --- | --- |
 | Identity | Pinned root, COSE ES384, PCRs 0 to 2 | Verify RS256 on the original JWT with an independently pinned issuer key. Require TDX, Secure Boot, disabled debug, exact OS version and image digest. |
 | Key binding | Signed boot digest and fresh enclave nonce | Require one custom nonce. Hash the trial audience, 32-byte boot digest and 32-byte challenge in order. The digest binds the release, CA bundle, key hash and TTL. |
@@ -138,6 +138,6 @@ and [token validation procedure](https://docs.cloud.google.com/confidential-comp
 | Restart | A restart loses the volatile keys | Require launcher policy `Never`. This claim cannot establish key erasure or prevent snapshot replay. A live test must check reboot, restore and challenge reuse. |
 | Release | Nitro relation, root and image pins | A new profile needs its own evidence kind, issuer key rotation, workload configuration, trust cutoffs, relation and verifier. Never encode TDX claims as PCRs. |
 
-**Do not use this provider for V1.** The trial returns only token time and a negative clock result.
+**Do not use Confidential Space for session registration.** The trial returns only token time and a negative clock result.
 A live trial must authenticate the issuer key source, pin workload arguments and consume each challenge once.
 Treat direct TDX quotes and SEV-SNP reports as separate profiles. Neither inherits this token validation.

@@ -1,4 +1,4 @@
-//! NanoFetch verification for the synthetic v1 deployment.
+//! NanoFetch session and receipt verification on Solana.
 mod curve;
 mod message;
 mod program;
@@ -15,12 +15,29 @@ pub use program::{process_instruction, Price, PRICE_FEED};
 #[cfg(not(feature = "no-entrypoint"))]
 solana_program::entrypoint!(process_instruction);
 
+#[cfg(nanofetch_release_pins)]
+include!(concat!(env!("OUT_DIR"), "/release_pins.rs"));
+
+#[cfg(all(not(nanofetch_release_pins), any(test, feature = "test-pins")))]
 pub const REGISTRY: Pubkey = Pubkey::new_from_array([35; 32]);
+#[cfg(all(not(nanofetch_release_pins), any(test, feature = "test-pins")))]
 pub const DEPLOYMENT: [u8; 32] =
     hex!("4333ef9a2b793716584c8c83792a68983fd791aab1973d5b3de64a8b1f09a880");
+#[cfg(all(not(nanofetch_release_pins), any(test, feature = "test-pins")))]
+const MAX_TTL_SECONDS: u64 = 86_400;
+#[cfg(all(not(nanofetch_release_pins), any(test, feature = "test-pins")))]
+const TRUST: Trust = Trust {
+    from: 1_799_913_600_000,
+    until: 1_800_172_800_000,
+    revoked_at: None,
+    revoked_keys: &[],
+};
+
+#[cfg(not(any(nanofetch_release_pins, test, feature = "test-pins")))]
+compile_error!("Set NANOFETCH_SVM_RELEASE_DIR or enable test-pins for local tests.");
+
 pub const MAX_PAYLOAD: usize = 65_536;
 const MAX_MS: u64 = (1 << 53) - 1;
-const MAX_TTL_SECONDS: u64 = 86_400;
 
 #[repr(u32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,14 +78,6 @@ struct Trust {
     revoked_at: Option<u64>,
     revoked_keys: &'static [([u8; 32], u64)],
 }
-
-// Immutable release policy. A change to the revocation list requires a new build.
-const TRUST: Trust = Trust {
-    from: 1_799_913_600_000,
-    until: 1_800_172_800_000,
-    revoked_at: None,
-    revoked_keys: &[],
-};
 
 impl Trust {
     fn check(&self, key: &[u8; 32], issued: u64, latest: u64) -> Result<()> {

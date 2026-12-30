@@ -5,12 +5,6 @@ on:
   push:
     branches: [main, v1]
   workflow_dispatch:
-    inputs:
-      run_proof_verification:
-        description: "Also verify the archived Groth16 proof on Go, EVM, and Solana"
-        required: false
-        default: true
-        type: boolean
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -37,9 +31,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: packages/circuits/go.mod
-          cache-dependency-path: |
-            packages/tee/go.sum
-            packages/circuits/go.sum
+          cache-dependency-path: packages/circuits/go.sum
 
       - name: Install workspace dependencies
         run: pnpm install --frozen-lockfile
@@ -66,7 +58,7 @@ jobs:
           retention-days: 3
 
   nitro:
-    name: Check the two V1 collector targets
+    name: Check both collector targets
     runs-on: ubuntu-latest
     timeout-minutes: 25
     defaults:
@@ -85,45 +77,3 @@ jobs:
             echo "Parent includes measured dependencies"
             exit 1
           fi
-
-  proof:
-    if: github.event_name == 'workflow_dispatch' && inputs.run_proof_verification != false
-    name: Verify the archived proof on Go, EVM and Solana (manual)
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: packages/circuits/go.mod
-          cache-dependency-path: packages/circuits/go.sum
-      - name: Verify the public fixture and export consumer inputs
-        working-directory: packages/circuits
-        env:
-          NANOFETCH_ARCHIVED_TEST_DIR: ${{ runner.temp }}/hardware-proof
-        run: |
-          mkdir "$NANOFETCH_ARCHIVED_TEST_DIR"
-          go test -count=1 -v -run '^TestArchivedHardwareProof$' ./proof
-
-      - name: Verify the same hardware proof on EVM and Solana
-        working-directory: packages/circuits/consumers
-        env:
-          CARGO_TARGET_DIR: ${{ runner.temp }}/sbf-target
-          SOLANA_PLATFORM_TOOLS: ${{ runner.temp }}/platform-tools
-          SOLC: ${{ runner.temp }}/solc
-        run: |
-          set -euo pipefail
-          cd "$RUNNER_TEMP"
-          curl --fail --location --retry 3 -o solc https://github.com/ethereum/solidity/releases/download/v0.8.30/solc-static-linux
-          curl --fail --location --retry 3 -o sdk.tar.bz2 https://github.com/anza-xyz/platform-tools/releases/download/v1.58/platform-tools-linux-x86_64.tar.bz2
-          echo "f3e987dc6ecebd4bd350c48edcbc320b46cf9e3109bd3fc3d88f1acaf4c428f7  solc" | sha256sum -c -
-          echo "7b82eb420b5aebd1e5590db0ae25c523eca06724d4238ae02139690535636c37  sdk.tar.bz2" | sha256sum -c -
-          chmod +x solc
-          mkdir "$SOLANA_PLATFORM_TOOLS"
-          tar -xjf sdk.tar.bz2 -C "$SOLANA_PLATFORM_TOOLS"
-          python3 -m venv chain-test
-          chain-test/bin/pip install web3==8.0.0 eth-tester==0.14.0b1 py-evm==0.12.1b1 solders==0.29.0
-          cd "$GITHUB_WORKSPACE/packages/circuits/consumers"
-          solana/build.sh "$RUNNER_TEMP/consumer.so"
-          "$RUNNER_TEMP/chain-test/bin/python" test/evm.py "$RUNNER_TEMP/hardware-proof"
-          "$RUNNER_TEMP/chain-test/bin/python" test/solana.py "$RUNNER_TEMP/hardware-proof" "$RUNNER_TEMP/consumer.so"

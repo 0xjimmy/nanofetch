@@ -290,16 +290,10 @@ fn verify_chain(chain: &[&[u8]; 5], timestamp: u64) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use base64::{Engine, engine::general_purpose::STANDARD};
 
     #[test]
     fn verify_historical_nsm_document_and_reject_substitutions() {
-        // Consume the original Nitro bytes only, never a beta proof.
-        let json: serde_json::Value =
-            serde_json::from_slice(include_bytes!("../../verify/testdata/nitro-v2.json")).unwrap();
-        let mut doc = STANDARD
-            .decode(json["attestationDoc"].as_str().unwrap())
-            .unwrap();
+        let mut doc = include_bytes!("../../tests/vectors/nitro.cose").to_vec();
         let mut d = Decoder::new(&doc);
         d.array().unwrap();
         d.bytes().unwrap();

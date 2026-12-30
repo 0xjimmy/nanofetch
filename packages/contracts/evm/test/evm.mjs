@@ -6,7 +6,7 @@ import { createLegacyTx } from "@ethereumjs/tx";
 import { createAccount, createAddressFromPrivateKey, createAddressFromString } from "@ethereumjs/util";
 import { createVM, runTx } from "@ethereumjs/vm";
 import { concat, getBytes, hexlify, Interface, keccak256, id } from "ethers";
-import solc from "solc";
+import { compile } from "../release.mjs";
 import { strictVerifier } from "../strict-verifier.mjs";
 
 const sources = {};
@@ -16,19 +16,9 @@ for (const file of ["src/BLS12381.sol", "src/SessionRegistry.sol", "src/ReceiptV
 const gnark = readFileSync("../testdata/Verifier.sol", "utf8");
 sources["Verifier.sol"] = { content: strictVerifier(gnark) };
 sources["Raw.sol"] = { content: gnark };
-const output = JSON.parse(solc.compile(JSON.stringify({
-  language: "Solidity",
-  sources,
-  settings: {
-    viaIR: true,
-    optimizer: { enabled: true, runs: 200 },
-    evmVersion: "prague",
-    outputSelection: { "*": { "*": ["abi", "evm.bytecode.object", "evm.deployedBytecode.object"] } },
-  },
-})));
-for (const error of output.errors ?? []) assert.fail(error.formattedMessage);
+const contracts = compile(sources);
 
-export const verifierHash = keccak256("0x" + output.contracts["Verifier.sol"].Verifier.evm.deployedBytecode.object);
+export const verifierHash = keccak256("0x" + contracts["Verifier.sol"].Verifier.evm.deployedBytecode.object);
 export const now = 1_800_000_000;
 export const address = createAddressFromString;
 
@@ -59,7 +49,7 @@ export async function chain() {
   }
 
   async function deploy(file, name, args = [], options) {
-    const { abi, evm } = output.contracts[file][name];
+    const { abi, evm } = contracts[file][name];
     const iface = new Interface(abi);
     const target = await send(undefined, concat(["0x" + evm.bytecode.object, iface.encodeDeploy(args)]), options);
     if (!target) return;
@@ -72,5 +62,5 @@ export async function chain() {
     };
   }
 
-  return { vm, deploy, sender: sender.toString() };
+  return { vm, deploy, send, sender: sender.toString() };
 }

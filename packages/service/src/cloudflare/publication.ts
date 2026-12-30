@@ -20,7 +20,7 @@ export async function submitToRegistry(
   if (!publisher) throw new Error("Missing chain publisher.");
   const id = sha256(stringToHex(canonicalJson([scope, target, session.keyHash])));
   const response = await publisher.fetch("https://publisher/register", {
-    method: "POST", redirect: "error", signal: AbortSignal.timeout(4000),
+    method: "POST", redirect: "manual", signal: AbortSignal.timeout(4000),
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ id, target, manifestDigest, session }),
   });
@@ -50,13 +50,15 @@ export async function reconcilePublications(env: WorkerEnv, config: GatewayConfi
     if (typeof target !== "string" || !/^(evm|solana):[^:]+:[^:]+$/.test(target)) return false;
     const [kind, network, registry] = target.split(":");
     const result = await submitToRegistry(env.NANOFETCH_PUBLISHER, scope, pool.manifestDigest, session, target).catch(() => null);
+    // An existing entry proves the session times but does not identify the original transaction.
+    const transaction = result?.transaction === "existing" ? null : result?.transaction ?? null;
     await env.SERVICE_DB.prepare(`INSERT INTO publications
       (scope, chain, registry, key_hash, status, transaction_id, failure)
       VALUES (?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(scope, chain, registry, key_hash) DO UPDATE SET status = excluded.status,
         transaction_id = COALESCE(excluded.transaction_id, transaction_id), failure = excluded.failure`)
       .bind(scope, kind + ":" + network, registry, hexToBytes(session.keyHash),
-        result?.status ?? "failed", result?.transaction ?? null, result ? null : "PUBLISHER_UNAVAILABLE").run();
+        result?.status ?? "failed", transaction, result ? null : "PUBLISHER_UNAVAILABLE").run();
     return result?.status === "confirmed";
   }));
   if (results.some(r => r.status === "rejected" || r.value !== true)) {

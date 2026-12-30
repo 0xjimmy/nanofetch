@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { canonicalJson } from "@nanofetch/sdk";
 import { authenticateManifest } from "./nf/release.ts";
 
-test("V1 authority signs canonical bytes and the deployment independently pins those bytes", () => {
+test("the release authority signs the canonical manifest bytes and the deployment pins them independently", () => {
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
   const authority = `0x${publicKey.export({ format: "der", type: "spki" }).subarray(-32).toString("hex")}` as const;
   const body = { releaseAuthority: authority, manifestVersion: 1, proof: { artifacts: { "compact.key": "abc" } } };

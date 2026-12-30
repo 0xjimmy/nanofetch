@@ -1,4 +1,4 @@
-// Package relation defines the V1 Nitro registration circuit.
+// Package relation defines the Nitro registration circuit.
 package relation
 
 import (

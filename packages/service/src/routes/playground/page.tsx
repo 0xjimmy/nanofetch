@@ -21,9 +21,9 @@ import { previewRequest, usePreview } from "./preview";
 
 const steps = ["Choose", "Configure", "Access", "Integrate"] as const;
 type Step = typeof steps[number];
-type Props = { feeds: TrackedFeed[]; initial: Template | null };
+type Props = { feeds: TrackedFeed[]; initial: Template | null; verifierUrl: string };
 
-export default function Playground({ feeds, initial }: Props) {
+export default function Playground({ feeds, initial, verifierUrl }: Props) {
   const step = useSignal<Step>(initial ? "Configure" : "Choose");
   const search = useSignal("");
   const loading = useSignal(false);
@@ -186,7 +186,7 @@ export default function Playground({ feeds, initial }: Props) {
       <p class="muted">{title} · Maximum age {age.value} {unit.value}</p>
       {ageMs.value && (step.value === "Access" ? <Access previous={selection.value}
         next={choice => { selection.value = choice; navigate("Integrate"); }} />
-        : <Integration policy={current} ageMs={ageMs.value} {...selection.value}
+        : <Integration verifierUrl={verifierUrl} policy={current} ageMs={ageMs.value} {...selection.value}
           tracked={template.value.kind === "feed" && canonicalJson(template.value.policy) === canonicalJson(current)} />)}
     </div>}
   </section>;

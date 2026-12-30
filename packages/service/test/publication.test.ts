@@ -13,7 +13,7 @@ test("publisher retries bind one session and one registry across a lost confirma
   const publisher: NonNullable<WorkerEnv["NANOFETCH_PUBLISHER"]> = {
     async fetch(url, init) {
       assert.equal(url, "https://publisher/register");
-      assert.equal(init.redirect, "error");
+      assert.equal(init.redirect, "manual");
       const { id, target, session: sent } = JSON.parse(String(init.body));
       assert.deepEqual(sent, session);
       ids.add(id);
