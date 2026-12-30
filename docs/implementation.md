@@ -235,6 +235,7 @@ These are design requirements for the deployment tools. The current loader rejec
 ## Verifier manifest
 
 Distribute a signed, immutable manifest independently of result responses.
+Check the [V1 body schema](schemas/verifier-manifest.schema.json) and the [runtime checks](research/experiments.md#v1-boundary).
 Use a SHA-256 digest of its canonical JSON body, excluding signatures, as `manifestDigest`.
 Verify the release authority, version, activation interval and revocation state before use.
 

@@ -10,6 +10,8 @@ One registration covers every admitted policy in a session. Measure the cost per
 The trial circuits used an earlier, fixed feed. Their timings give a baseline for the new statement.
 PLONK, direct proofs and hash-based alternatives remain research topics.
 
+[Reproduce the comparisons](experiments.md) for proving, receipt signatures and a second provider.
+
 ## Research plan
 
 | Question | Evidence available | Next experiment |

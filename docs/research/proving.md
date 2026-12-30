@@ -156,7 +156,8 @@ The laptop mock used another computer and a variable issuer. Their times cannot 
 
 - Across five warm runs, the medians were 2.620 s to prove, 0.288 s to verify and 3.189 s total including preparation and encoding.
   The CSV records durations in seconds. Separate packing reduced the median size from 374,384 to 353,474 bytes.
-- Sending the packed proof alone to an empty account cost 14,115,410 gas at the median under Osaka rules.
+- Sending the packed proof alone to an empty account cost 14,103,025 gas at the median across all six Osaka samples.
+  The five warm samples had a median of 14,115,410 gas.
   This [calldata floor](https://eips.ethereum.org/EIPS/eip-7623) excludes public inputs and any verifier.
   No contract verified WHIR. A BLS12-381 wrapper would need its own proof, time and gas measurements.
 
