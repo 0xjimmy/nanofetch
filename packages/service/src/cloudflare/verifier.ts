@@ -1,5 +1,7 @@
-import * as sdk from "@nanofetch/sdk";
-import type { Hash, Hex, ObservationResult, Policy, SessionRecord } from "@nanofetch/sdk";
+import {
+  createPolicyVerifier, createVerifierTrust,
+  type Hash, type Hex, type ObservationResult, type Policy, type SessionRecord, type VerifierTrust,
+} from "@nanofetch/sdk";
 import { readGatewayConfig, readPoolConfig, type WorkerEnv } from "./config.ts";
 
 declare module "./config.ts" {
@@ -9,7 +11,6 @@ declare module "./config.ts" {
   }
 }
 
-type Pins = { manifestDigest: Hash; releaseAuthority: string; compactKey: Hex };
 type Lifetime = {
   activation: { activeFromMs: number; retireAtMs: number; distrustFromMs?: number };
   collector: { releaseTag: Hash };
@@ -29,15 +30,7 @@ function active({ activation, collector, offline }: Lifetime, now: number, key?:
 
 type Verification = { ok: true } | { ok: false; code: string; message: string };
 
-// The #52 SDK lacks the registration verifier. Never fall back to its ABI-only checks.
-function sdkTrust(body: unknown, pins: Pins) {
-  if (!("createVerifierTrust" in sdk) || typeof sdk.createVerifierTrust !== "function") {
-    throw new Error("Registration verifier unavailable");
-  }
-  return sdk.createVerifierTrust(body, pins);
-}
-
-const cache = new WeakMap<WorkerEnv, ReturnType<typeof sdkTrust>>();
+const cache = new WeakMap<WorkerEnv, VerifierTrust>();
 
 function resolveTrust(env: WorkerEnv) {
   const cached = cache.get(env);
@@ -52,7 +45,7 @@ function resolveTrust(env: WorkerEnv) {
   }
   const bytes = Uint8Array.from(atob(parts.join("")), char => char.charCodeAt(0));
   const { body, pins } = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
-  const trust = sdkTrust(body, pins);
+  const trust = createVerifierTrust(body, pins);
   if (env.NANOFETCH_POOL_CONFIG !== undefined) {
     const pool = readPoolConfig(env.NANOFETCH_POOL_CONFIG);
     const { collector } = trust.manifest;
@@ -81,10 +74,7 @@ export async function verifyCollectedObservation({ env, policy, policyHash, resu
   try {
     const trust = resolveTrust(env);
     const config = readGatewayConfig(env.NANOFETCH_GATEWAY_CONFIG);
-    // Accept the additive trust argument when the registration SDK is linked.
-    const create: (policy: Policy, trust: ReturnType<typeof sdkTrust>) =>
-      ReturnType<typeof sdk.createPolicyVerifier> = sdk.createPolicyVerifier;
-    const verifier = await create(policy, trust);
+    const verifier = await createPolicyVerifier(policy, trust);
     if (verifier.policyHash !== policyHash) {
       return { ok: false, code: "INVALID_POLICY", message: "The policy hash does not match." };
     }

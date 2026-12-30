@@ -138,6 +138,7 @@ case "${tool} $*" in
   "aws configure "*) echo '{}';;
   "aws service-quotas "*) if [ "$FAIL" = quota ]; then echo 1; else echo 64; fi;;
   "sst secret list "*) echo ProverToken=efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef;;
+  "sst secret set "*) cat >/dev/null;;
   "sst deploy "*) if [ "$FAIL" = deploy ]; then echo test-only >&2; exit 1; fi;;
   "sst state export "*) echo '{"latest":{"resources":[{"type":"pulumi:pulumi:Stack","outputs":{"stage":"${stage}","variantId":"nanofetch","artifactBucket":"test-bucket","manifestDigest":"${deployment.verifier.manifest}","workerUrl":"https://test.workers.dev","d1Id":"db","collectorUrl":"${endpoint}","instanceId":"${instance}"}}]}}';;
   "aws s3api head-bucket "*) echo 404 >&2; exit 1;;

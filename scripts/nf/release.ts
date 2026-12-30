@@ -88,9 +88,6 @@ export async function verifyRelease(cfg: NanoFetchConfig) {
   const compactKey = await readFile(join(dir, "compact.key"));
   if (compactKey.length !== 1440) throw new Error("Invalid compact verifier key.");
   const verifier = { body, pins: { manifestDigest, releaseAuthority, compactKey: `0x${compactKey.toString("hex")}` as const } };
-  if (!("createVerifierTrust" in sdk) || typeof sdk.createVerifierTrust !== "function") {
-    throw new Error("Install the V1 verification SDK before deploying a collector.");
-  }
   const trust = sdk.createVerifierTrust(body, verifier.pins);
   const { activation, offline } = trust.manifest;
   if (trust.manifestDigest !== manifestDigest || now < activation.activeFromMs || now >= activation.retireAtMs ||
