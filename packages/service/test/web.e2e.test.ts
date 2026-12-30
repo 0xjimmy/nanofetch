@@ -24,6 +24,7 @@ test("production pages report an empty archive, an unconfigured collector and ga
     const body = await response.text();
     assert.doesNotMatch(body, simulation, path);
     assert.ok(body.includes(assets.client) && body.includes(assets.style), path);
+    if (path === "/playground") assert.ok(assets.verifier && body.includes(assets.verifier));
     return body;
   }
 
@@ -47,7 +48,7 @@ test("production assets exist and contain no payment simulation", async () => {
   await ensureBuild();
   const manifest = await Bun.file(join(dist, "manifest.json")).json();
   const paths = new Set<string>(["index.html", "docs/index.html"]);
-  for (const asset of ["client", "style", "rail"]) paths.add(manifest.assets[asset]);
+  for (const asset of ["client", "style", "rail", "verifier"]) paths.add(manifest.assets[asset]);
   for (const { path, imports } of manifest.files) {
     paths.add(path);
     for (const dependency of imports) paths.add(dependency);

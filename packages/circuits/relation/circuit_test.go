@@ -39,7 +39,7 @@ func paddedMessage(raw []byte) [MaxMessage]uints.U8 {
 }
 
 // The beta hardware signed an observation. Test all five signatures separately
-// from the V1 binding, which requires new hardware evidence.
+// from the session key binding, which requires new hardware evidence.
 type hardwareCircuit struct {
 	Message   [MaxMessage]uints.U8
 	Signature [96]uints.U8

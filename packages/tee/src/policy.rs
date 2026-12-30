@@ -1,4 +1,4 @@
-//! Parse a PolicyV1 once. Hash and transmit the same immutable HTTP request.
+//! Parse each policy once. Hash and transmit the same immutable HTTP request.
 pub(crate) mod json;
 
 use anyhow::{Context, Result, ensure};

@@ -2,10 +2,10 @@
 
 [Issue #40](https://github.com/0xjimmy/nanofetch/issues/40) · [Timing rules](README.md#timing-contract) · [Release tests](../implementation.md#release-tests)
 
-Keep Nitro, gnark Groth16 on BLS12-381 and one BLS G1 signature per observation for V1.
-The historical trials used different statements. No alternative here has verified a private V1 registration on both chains.
+Keep Nitro, gnark Groth16 on BLS12-381 and one BLS G1 signature per observation.
+The historical trials used different statements. None of the alternatives has verified a private Nitro registration on both chains.
 
-## V1 boundary
+## Manifest and runtime checks
 
 The [manifest schema](../schemas/verifier-manifest.schema.json) covers the unsigned JSON body.
 Compute `manifestDigest = SHA256(JCS(body))`. Keep the digest and detached signature outside the body.
@@ -67,7 +67,7 @@ Empty cells indicate missing data. Never add separate medians to estimate end-to
 5. Run the comparison with the candidate files.
 
 ```sh
-node packages/research/bench-proving/matrix.ts .tmp/trials/*.json > .tmp/v1-proving-matrix.csv
+node packages/research/bench-proving/matrix.ts .tmp/trials/*.json > .tmp/proving-matrix.csv
 ```
 
 Each file has exactly three fields.
@@ -94,7 +94,7 @@ On 30 December 2026 the [signature program](https://github.com/0xjimmy/nanofetch
 [example message](../examples/observation.json) in Node 24.18.0 and Chrome 159 on Linux x86-64.
 Each sample generates a disposable key, signs once, verifies and checks rejection of a changed message.
 The hybrid requires both checks on the same message. The trial omits the binding of both keys to a new credential.
-Only the BLS row uses the V1 point encoding. The secp256k1 row compares a recovered key with the compressed key.
+Only the BLS row uses the NanoFetch point encoding. The secp256k1 row compares a recovered key with the compressed key.
 
 ```sh
 node packages/research/signatures.ts
@@ -121,7 +121,7 @@ The [earlier EVM controls](signatures.md#signature-options) used different crede
 Repeat the full transaction with key lookup, payload verification and a write. Measure compute and serialized transaction size on Solana.
 The last three receipts alone exceed the [1,232-byte legacy transaction limit](https://solana.com/docs/core/transactions).
 Measure upload, account validation and cleanup before considering a separate transport.
-Keep all alternatives out of V1 pending tests inside Nitro, in Wasm and on both chains.
+Test each alternative inside Nitro, in Wasm and on both chains before you use it in a release.
 
 ## Compare Confidential Space with Nitro
 
@@ -130,7 +130,7 @@ The [tests](https://github.com/0xjimmy/nanofetch/blob/388937959e2f8a9721704b3cb8
 See Google's [token claims](https://docs.cloud.google.com/confidential-computing/confidential-space/docs/reference/token-claims)
 and [token validation procedure](https://docs.cloud.google.com/confidential-computing/confidential-space/docs/connect-external-resources).
 
-| Requirement | Nitro V1 | Confidential Space trial |
+| Requirement | Nitro | Confidential Space trial |
 | --- | --- | --- |
 | Identity | Pinned root, COSE ES384, PCRs 0 to 2 | Verify RS256 on the original JWT with an independently pinned issuer key. Require TDX, Secure Boot, disabled debug, exact OS version and image digest. |
 | Key binding | Signed boot digest and fresh enclave nonce | Require one custom nonce. Hash the trial audience, 32-byte boot digest and 32-byte challenge in order. The digest binds the release, CA bundle, key hash and TTL. |
@@ -138,6 +138,6 @@ and [token validation procedure](https://docs.cloud.google.com/confidential-comp
 | Restart | A restart loses the volatile keys | Require launcher policy `Never`. This claim cannot establish key erasure or prevent snapshot replay. A live test must check reboot, restore and challenge reuse. |
 | Release | Nitro relation, root and image pins | A new profile needs its own evidence kind, issuer key rotation, workload configuration, trust cutoffs, relation and verifier. Never encode TDX claims as PCRs. |
 
-**Do not use this provider for V1.** The trial returns only token time and a negative clock result.
+**Do not use Confidential Space for session registration.** The trial returns only token time and a negative clock result.
 A live trial must authenticate the issuer key source, pin workload arguments and consume each challenge once.
 Treat direct TDX quotes and SEV-SNP reports as separate profiles. Neither inherits this token validation.

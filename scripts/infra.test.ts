@@ -125,7 +125,7 @@ test("dependencies require exact versions or known workspace links", () => {
 const ci = parse(readFileSync(".github/workflows/ci.yml", "utf8"));
 const deploy = parse(readFileSync(".github/workflows/deploy.yml", "utf8"));
 
-test("check v1 pushes and PRs, reserve deployment artifacts for main pushes", () => {
+test("CI checks pull requests and pushes to main and v1. Only main pushes upload deployment artifacts", () => {
   assert.deepEqual(ci.on.push.branches, ["main", "v1"]);
   assert.equal(ci.on.pull_request, null);
   let uploads = 0;

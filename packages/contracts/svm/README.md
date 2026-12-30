@@ -1,6 +1,6 @@
 # NanoFetch on Solana
 
-This test program uses the [synthetic session](../../../docs/examples/registration.json),
+Local tests use the [synthetic session](../../../docs/examples/registration.json),
 [price receipt](../../../docs/examples/observation.json), and [shared proof](../testdata/proof.bin).
 The disposable [verification key](../testdata/compact.key) does not certify Nitro evidence.
 Do not deploy these pins. The test program ID consists of 32 bytes with value 35.
@@ -20,8 +20,8 @@ It stores exactly `issuedAtMs || expiresAtMs` in 16 bytes.
 A matching retry leaves the account unchanged. A conflict fails.
 The program can initialize a PDA that already holds lamports.
 
-The deployment, verification key digest, trust interval, revocation cutoffs, and 86,400-second lifetime cap are build constants.
-Trust starts at 1799913600000 ms and ends before 1800172800000 ms.
+The build fixes the deployment, verification key digest, trust interval, revocation cutoffs, and lifetime cap.
+In tests, trust starts at 1799913600000 ms and ends before 1800172800000 ms.
 The example has no revoked keys or deployment. A cutoff change requires a new build of the registry and each linked consumer.
 Each live check uses the Clock sysvar in whole seconds converted to milliseconds.
 
@@ -53,14 +53,36 @@ Use `payload_slice` for an account range. Pass that same slice to `verify_live` 
 The verifier checks the schema by decoding and encoding the payload again. It hashes the original slice.
 Use only the returned values. Check the observation time against persistent stream state before any write.
 
+## Build for release
+
+Authenticate the manifest first. Set the following environment variables from the approved release.
+
+| Variable | Value |
+| --- | --- |
+| `NANOFETCH_SVM_RELEASE_DIR` | Absolute path to the directory with the 1,440-byte `compact.key` |
+| `NANOFETCH_SVM_PROGRAM_ID` | Program ID as 64 lowercase hex digits without a prefix |
+| `NANOFETCH_SVM_DEPLOYMENT_ID` | `collector.deploymentId` as 64 lowercase hex digits with `0x` |
+| `NANOFETCH_SVM_VK_SHA256` | SHA-256 of `compact.key` as 64 lowercase hex digits with `0x` |
+| `NANOFETCH_SVM_TRUST_FROM_MS` | Inclusive trust start in Unix milliseconds |
+| `NANOFETCH_SVM_TRUST_UNTIL_MS` | Exclusive trust end in Unix milliseconds |
+| `NANOFETCH_SVM_MAX_TTL_SECONDS` | Session lifetime cap from 1 to 86,400 seconds |
+| `NANOFETCH_SVM_REVOKED_AT_MS` | Optional deployment cutoff in Unix milliseconds |
+| `NANOFETCH_SVM_REVOKED_KEYS` | Optional comma-separated list of `0x<64 lowercase hex digits>@<cutoff ms>` |
+
+Run this command without `test-pins`.
+
+```sh
+cargo +1.95.0-sbpf-solana-v1.58 build --locked --target sbpf-solana-solana --release
+```
+
 ## Local checks
 
 Use Solana platform tools v1.58 and the host Rust toolchain.
-Run these commands in this directory. The VM test loads the release ELF from the default Cargo target directory.
+Unset `NANOFETCH_SVM_RELEASE_DIR`. Run these commands in this directory. The VM test loads the release ELF from the default Cargo target directory.
 
 ```sh
 cargo test --locked
-cargo +1.95.0-sbpf-solana-v1.58 build --locked --target sbpf-solana-solana --release
+cargo +1.95.0-sbpf-solana-v1.58 build --locked --target sbpf-solana-solana --release --features test-pins
 cargo test --manifest-path vm/Cargo.toml --locked -- --nocapture
 ```
 

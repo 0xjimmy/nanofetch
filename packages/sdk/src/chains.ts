@@ -7,6 +7,8 @@ import {
   allowed, assertTrust, registryPin, u64, type RegistryPin, type RegistryTarget, type VerifierTrust,
 } from "./sessions.ts";
 
+export { base58 as solanaBase58 };
+
 export const registryAbi = [
   { type: "function", name: "register", stateMutability: "nonpayable", outputs: [], inputs: [
     { type: "bytes32", name: "keyHash" }, { type: "uint64", name: "issuedAtMs" },

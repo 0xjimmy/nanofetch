@@ -140,7 +140,7 @@ export default function createApp(assets: AssetMap<typeof entries>) {
     const initial = url || c.req.query("custom") === "1" ? customTemplate(url ?? "")
       : chosen ? await feedTemplate(api, chosen) : null;
     return html(c, <Layout active="Playground" {...layout()}><Builder props={{
-      feeds, initial,
+      feeds, initial, verifierUrl: assets.verifier,
     }} /></Layout>, options("Builder", publicPageCache(c)));
   });
   app.get("/status", async c => {

@@ -7,7 +7,7 @@ type Host = { id: string; state: string };
 
 export function stageHosts(cfg: NanoFetchConfig, stage: string, env: NodeJS.ProcessEnv) {
   validateDeploymentStage(cfg, stage, cfg.tier, env);
-  if (!cfg.deployment) throw new Error("Missing V1 deployment.");
+  if (!cfg.deployment) throw new Error("Missing Nitro deployment.");
   const project = cfg.variant.id;
   let started: string | undefined;
   function ec2(args: string[]) {

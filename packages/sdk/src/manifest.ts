@@ -129,7 +129,7 @@ const parseBody = object({
     }),
     artifacts: object({
       "registration.r1cs": hash, "registration.pk": hash, "registration.vk": hash, "compact.key": hash, "Verifier.sol": hash,
-    }, { "registration.pk.raw": hash, "vk.json": hash, "ceremony.json": hash, "nitro-prover": hash }),
+    }, { "icicle-backend.tar.gz": hash, "registration.pk.raw": hash, "vk.json": hash, "ceremony.json": hash, "nitro-prover": hash }),
   }),
   consumers: object({
     evm: list(object({

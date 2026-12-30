@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import { bls12_381 as bls } from "@noble/curves/bls12-381.js";
-import { concat, getBytes, hexlify, keccak256, toBeHex, ZeroHash } from "ethers";
+import { concat, getAddress, getBytes, getCreateAddress, hexlify, keccak256, toBeHex, ZeroAddress, ZeroHash } from "ethers";
+import { prepareEvmRelease } from "../release.mjs";
 import { address, chain, now, verifierHash } from "./evm.mjs";
 
 const example = (name) => JSON.parse(readFileSync(`../../../docs/examples/${name}.json`, "utf8"));
@@ -14,6 +18,45 @@ const proof = hexlify(readFileSync("../testdata/proof.bin"));
 const registration = [keyHash, issuedAtMs, expiresAtMs, proof];
 const packet = concat([expected.receipt, publicKey, payload]);
 const price = [400000100n, BigInt(now * 1000), BigInt(observedAtMs)];
+
+test("release bytecode deploys with the pinned strict verifier", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "nf-evm-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const artifacts = {};
+  for (const name of ["Verifier.sol", "compact.key"]) {
+    const bytes = readFileSync("../testdata/" + name);
+    writeFileSync(join(dir, name), bytes);
+    artifacts[name] = "0x" + createHash("sha256").update(bytes).digest("hex");
+  }
+  const manifest = {
+    collector: { deploymentId, maxSessionTtlSeconds: 86400 },
+    activation: { activeFromMs: issuedAtMs, retireAtMs: expiresAtMs },
+    proof: { artifacts },
+  };
+  writeFileSync(join(dir, "manifest.json"), JSON.stringify(manifest));
+  const { vm, send, sender } = await chain();
+  const revoker = getAddress(sender);
+  const verifierAddress = getCreateAddress({ from: sender, nonce: 0 });
+  const first = prepareEvmRelease({ dir, revoker });
+  assert.equal(first.registryDeployData, null);
+  const release = prepareEvmRelease({ dir, revoker, verifierAddress });
+  assert.equal(first.verifierBytecode, release.verifierBytecode);
+  assert.equal(release.verifierCodeHash, verifierHash);
+  const target = await send(undefined, release.verifierBytecode);
+  assert.equal(getAddress(target), verifierAddress);
+  assert.equal(hexlify(await vm.stateManager.getCode(address(target))), release.verifierDeployedBytecode);
+  assert.deepEqual(release.constructorArgs, [deploymentId, verifierAddress, verifierHash, 86400, issuedAtMs, expiresAtMs, revoker]);
+  assert.ok(await send(undefined, release.registryDeployData));
+  assert.throws(() => prepareEvmRelease({ dir, revoker: ZeroAddress }), /revoker/);
+  assert.throws(() => prepareEvmRelease({ dir, revoker, verifierAddress: ZeroAddress }), /verifier/);
+  writeFileSync(join(dir, "manifest.json"), JSON.stringify({ ...manifest, activation: { activeFromMs: 1, retireAtMs: 1 } }));
+  assert.throws(() => prepareEvmRelease({ dir, revoker }), /activation/);
+  writeFileSync(join(dir, "manifest.json"), JSON.stringify(manifest));
+  writeFileSync(join(dir, "Verifier.sol"), "tampered");
+  assert.throws(() => prepareEvmRelease({ dir, revoker }), /digest.*Verifier.sol/);
+  writeFileSync(join(dir, "compact.key"), "tampered");
+  assert.throws(() => prepareEvmRelease({ dir, revoker }), /digest.*compact.key/);
+});
 
 async function setup() {
   const { vm, sender, deploy } = await chain();

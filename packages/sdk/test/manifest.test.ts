@@ -101,7 +101,7 @@ test("the parser rejects accessors and non-JSON properties without reading them"
   reject({ activation: { ...activation, distrustFromMs: undefined } });
 });
 
-test("deployment, suite and proof pins must match the v1 profile", () => {
+test("deployment, suite and proof pins must match the registration profile", () => {
   for (const change of [
     { evidenceKind: 2 }, { provider: "tdx" }, { deploymentId: digest }, { releaseTag: digest },
     { rootDerSha256: digest }, { caBundleSha256: digest }, { maxSessionTtlSeconds: 2 ** 32 },

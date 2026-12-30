@@ -25,7 +25,7 @@ export async function handleFleetCommand(argv: string[]) {
     throw new Error("Choose fleet status, start or stop with --stage. Include --yes for start or stop.");
   }
   const { config, path } = loadConfig(values.config);
-  if (!config.deployment) throw new Error("Supply a V1 deployment configuration.");
+  if (!config.deployment) throw new Error("Supply a Nitro deployment configuration.");
   validateDeploymentStage(config, stage, config.tier);
   // Inspection and shutdown must remain available after a local artifact expires.
   const { report, env, release } = await deploymentDoctor(config, path, stage, action === "start" ? "deploy" : "destroy");

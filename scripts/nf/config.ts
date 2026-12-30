@@ -321,7 +321,7 @@ export function requireDeployment(cfg: NanoFetchConfig) {
   const parsed = validateConfig(cfg);
   if (!parsed.valid) throw new Error(parsed.errors.join(" "));
   const deployment = parsed.config.deployment;
-  if (!deployment) throw new Error("Configure a V1 deployment.");
+  if (!deployment) throw new Error("Configure a Nitro deployment.");
   const { prover } = deployment;
   return {
     ...deployment,

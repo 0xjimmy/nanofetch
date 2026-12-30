@@ -9,7 +9,7 @@ import (
 
 func TestRegistrationExample(t *testing.T) {
 	var s Session
-	raw, err := os.ReadFile("../testdata/v1-vectors/session-valid.json")
+	raw, err := os.ReadFile("../testdata/vectors/session-valid.json")
 	if err != nil {
 		t.Fatal(err)
 	}

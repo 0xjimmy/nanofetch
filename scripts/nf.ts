@@ -22,7 +22,7 @@ pnpm nf <command> [subcommand] [options]
   feeds                 List tracked policies, or pause or resume collection.
   sandbox --smoke-test  Build and check the local Worker.
   doctor                Check tools, configuration, credentials, quotas and proof files.
-  fleet                 Inspect, start or stop a V1 stage.
+  fleet                 Inspect, start or stop a stage.
   cost                  Estimate 30 days of collector and prover costs.
   secrets               Check, create or rotate stage secrets.
   deploy                Deploy the Worker and any configured Nitro resources.

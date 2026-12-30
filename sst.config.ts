@@ -205,7 +205,8 @@ ${script}`;
 
   const parent = host("Collector", 8080, collectorToken.value, ["collector.eif", "nanofetch-parent"]);
   const runner = host("Prover", 8081, proverToken, ["manifest.json", "nitro-prover", "registration.r1cs",
-    files.has("registration.pk.raw") ? "registration.pk.raw" : "registration.pk", "registration.vk", "compact.key"]);
+    files.has("registration.pk.raw") ? "registration.pk.raw" : "registration.pk", "registration.vk", "compact.key",
+    ...(prover.runner === "gnark-icicle" ? ["icicle-backend.tar.gz"] : [])]);
   const ami = (arch: string) => aws.ssm.getParameterOutput({
     name: "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-" + arch,
   }).value;

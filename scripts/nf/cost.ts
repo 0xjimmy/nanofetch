@@ -8,7 +8,7 @@ export function fleetCost(config: NanoFetchConfig, flags: Map<string, string | b
     const text = String(flags.get(name) ?? "");
     const value = Number(text);
     if (!/^\d+(?:\.\d+)?$/.test(text) || !Number.isFinite(value) || value <= 0 || value > max) {
-      throw new Error("Supply a positive --" + name + " for the V1 estimate.");
+      throw new Error("Supply a positive --" + name + " for the cost estimate.");
     }
     return value;
   }
@@ -39,10 +39,10 @@ export async function handleCostCommand(argv: string[]): Promise<number> {
     console.log(`Usage: pnpm nf cost [options]
 
 Options:
-  --collector-usd-hour <rate>         V1 collector hourly rate
-  --prover-usd-hour <rate>            V1 primary prover hourly rate
+  --collector-usd-hour <rate>         Collector hourly rate
+  --prover-usd-hour <rate>            Primary prover hourly rate
   --prover-seconds <seconds>          Measured billable seconds per registration
-  --fallback-usd-hour <rate>          V1 On-Demand fallback hourly rate when enabled
+  --fallback-usd-hour <rate>          On-Demand fallback hourly rate when enabled
   --fallback-seconds <seconds>        Measured extra billable seconds per fallback
   --config <path>                      Alternate nanofetch.config.json path
   --json                               Emit machine-readable JSON output`);

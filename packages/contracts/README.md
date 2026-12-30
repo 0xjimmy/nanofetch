@@ -1,4 +1,4 @@
-# NanoFetch V1 verifier tests
+# NanoFetch verifier tests
 
 **Do not use the test keys in a deployment.** These tests check interoperability.
 They do not establish that an observation came from Nitro.
@@ -21,7 +21,7 @@ These files let the contract tests run independently of the circuits checkout.
 | [Verifier.sol](testdata/Verifier.sol) | `bddf1dbe72bba287e882a67c0b82e49585cc76392ecdb2bc48073a1187bf018f` |
 | [proof.bin](testdata/proof.bin) | `20a51c03a3811588b9cb8f00732842c539c7326811cb7d3031157e0213391f1f` |
 
-The key and Solidity source match the exports from `packages/circuits/testdata/v1-vectors`.
+The key and Solidity source match the exports from `packages/circuits/testdata/vectors`.
 The proof contains the decoded `registrationProof` from `session-valid.json`.
 The proof stores G2 components in c1, c0 order. The compact key and the receipt public key use c0, c1 order.
 

@@ -1,4 +1,4 @@
-// Package proof proves and verifies V1 registrations with BLS12-381 Groth16.
+// Package proof proves and verifies session registrations with BLS12-381 Groth16.
 package proof
 
 import (

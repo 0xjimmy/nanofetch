@@ -67,9 +67,9 @@ export async function deploymentDoctor(
   try {
     const { releaseTag, caHash } = await verifyRelease(cfg);
     release = { releaseTag, caHash };
-    checks.push({ id: "v1-release", status: "pass", summary: "Verified the signed V1 release and local artifacts." });
+    checks.push({ id: "release", status: "pass", summary: "Verified the signed release and local artifacts." });
   } catch {
-    checks.push({ id: "v1-release", status: "fixable", summary: "V1 release verification failed. Check the local artifacts and pins." });
+    checks.push({ id: "release", status: "fixable", summary: "Release verification failed. Check the local artifacts and pins." });
     return result();
   }
 
@@ -84,7 +84,7 @@ export async function deploymentDoctor(
     checks.push({
       id: "aws:vcpu-quota:" + market + (gpu ? ":gpu" : ""),
       status: !readable || value < needed ? "blocker" : "pass",
-      summary: `V1 needs ${needed} ${market}${gpu ? " G/VT" : ""} vCPUs. Quota is ${readable ? value : "unknown"}.`,
+      summary: `Deployment needs ${needed} ${market}${gpu ? " G/VT" : ""} vCPUs. Quota is ${readable ? value : "unknown"}.`,
     });
   }
   for (const market of ["spot", "on-demand"] as const) {

@@ -49,7 +49,7 @@ abstract contract Consumer {
         applyVerified(payload);
     }
 
-    // Implement with the pinned V1 verifier. Revert on any failed check.
+    // Implement with the pinned verifier. Revert on any failed check.
     function verifyLive(bytes32 policy, bytes calldata receipt,
         bytes calldata payload, bytes calldata publicKey, uint256 nowMs)
         internal view virtual returns (uint64 observedAtMs);
@@ -63,7 +63,7 @@ const MAX_AGE_MS: u64 = ${ageMs};
 
 // Implement inside the program using the pinned registry and Clock sysvar.
 pub trait Consumer {
-    // Return the signed observation time only after full V1 verification.
+    // Return the signed observation time only after all checks pass.
     fn verify_live(&self, policy: &[u8; 32], receipt: &[u8],
         payload: &[u8], public_key: &[u8], now_ms: u64) -> Result<u64, &'static str>;
     fn clock_ms(&self) -> Result<u64, &'static str>;
@@ -109,7 +109,7 @@ import { hexToBytes, keccak256 } from "viem";
 import { result, session } from "./observe";
 
 if (session.keyHash !== result.keyHash || keccak256(session.publicKey) !== result.keyHash) {
-  throw new Error("Expected the matching V1 session");
+  throw new Error("Session key does not match the observation");
 }
 export const input = {
   receipt: hexToBytes(encodeReceipt(result)),

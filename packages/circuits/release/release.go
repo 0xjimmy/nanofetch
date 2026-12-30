@@ -1,4 +1,4 @@
-// Package release authenticates the V1 manifest and the artifacts used by gnark.
+// Package release authenticates the release manifest and the artifacts used by gnark.
 package release
 
 import (

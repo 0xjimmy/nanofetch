@@ -164,7 +164,7 @@ The [Worker](../packages/service/src/cloudflare/worker.ts) handles `/api/*` via 
 Run `pnpm dev` to start [the local app](../packages/service/README.md#run-locally).
 The [API routes](../packages/service/src/routes/api/index.ts) use D1, private R2, and Cloudflare KV (`PREVIEW_CACHE`) configured from [`nanofetch.config.json`](../nanofetch.config.json).
 Collection requires a [pinned release](nitro-operations.md) and the BLS12-381 and Groth16 verifiers.
-For hosted collection, use the [V1 VPC Lambda](../packages/tee/proxy/handler.ts) for [collector dispatch](gateway.md#collector-dispatch).
+For hosted collection, use the [VPC Lambda proxy](../packages/tee/proxy/handler.ts) for [collector dispatch](gateway.md#collector-dispatch).
 The [fleet Lambda](../packages/tee/fleet/handler.ts) starts and releases temporary provers.
 
 The [Hono app](../packages/service/src/app.tsx) renders Preact pages.
@@ -219,7 +219,7 @@ Run `pnpm check` after edits. Keep credentials in the secret store.
 
 ### Fleet controls
 
-Use the [V1 operator guide](nitro-operations.md) to configure a hosted deployment.
+Use the [Nitro operations guide](nitro-operations.md) to configure a hosted deployment.
 
 - Keep public IPv4 for [outbound access](research/hosting.md#ipv4-and-ipv6) to the current feeds.
   Leave `NANOFETCH_ALLOWED_CIDR` unset. Reject parent API access from outside the proxy security group.
@@ -235,7 +235,7 @@ Use the [V1 operator guide](nitro-operations.md) to configure a hosted deploymen
 ## Verifier manifest
 
 Distribute a signed, immutable manifest independently of result responses.
-Check the [V1 body schema](schemas/verifier-manifest.schema.json) and the [runtime checks](research/experiments.md#v1-boundary).
+Check the [manifest body schema](schemas/verifier-manifest.schema.json) and the [runtime checks](research/experiments.md#manifest-and-runtime-checks).
 Use a SHA-256 digest of its canonical JSON body, excluding signatures, as `manifestDigest`.
 Verify the release authority, version, activation interval and revocation state before use.
 

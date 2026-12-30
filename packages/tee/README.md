@@ -1,4 +1,4 @@
-# NanoFetch V1 collector
+# NanoFetch collector
 
 The Rust enclave checks the HTTPS response and signs each observation with a session key.
 The EC2 parent relays encrypted traffic. A separate prover creates one registration proof per session.

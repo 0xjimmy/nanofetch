@@ -10,6 +10,7 @@
 !packages/circuits/go.mod
 !packages/circuits/go.sum
 !packages/circuits/cmd/**
+!packages/circuits/nitro/**
 !packages/circuits/relation/**
 !packages/circuits/witness/**
 !packages/circuits/proof/**

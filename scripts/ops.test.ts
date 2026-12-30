@@ -7,6 +7,7 @@ import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { canonicalJson } from "@nanofetch/sdk";
 import { Ajv2020 } from "ajv/dist/2020.js";
+import manifestFixture from "../packages/circuits/release/testdata/manifest.json" with { type: "json" };
 import schema from "../nanofetch.config.schema.json" with { type: "json" };
 import { gatewayConfig, loadConfig, requireDeployment, validateConfig, validateDeploymentStage, type NanoFetchConfig } from "./nf/config.ts";
 import { fleetCost } from "./nf/cost.ts";
@@ -23,7 +24,7 @@ const deployment = {
   prover: { runner: "gnark-cpu", instanceType: "c8a.8xlarge", market: "spot" },
 } satisfies NonNullable<NanoFetchConfig["deployment"]>;
 const cfg = { ...worker, deployment };
-const stage = "v1-review";
+const stage = "release-review";
 const instance = "i-0123456789abcdef0";
 const identity = { replicaId: instance, releaseTag: pin("ab"), caHash: pin("ac") };
 const endpoint = "https://abc123.execute-api.us-east-1.amazonaws.com/api";
@@ -58,27 +59,62 @@ test("the Worker needs no deployment and Nitro requires all pins and a prover", 
     { ...limits, maxRequestDurationMs: 24000 });
 });
 
-test("a valid signature cannot authorize debug PCRs or a retired CA", async t => {
+function releaseSigner(t: TestContext) {
   const directory = mkdtempSync(join(tmpdir(), "nf-pins-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
   const releaseAuthority = `0x${publicKey.export({ format: "der", type: "spki" }).subarray(-32).toString("hex")}` as const;
-  const ca = structuredClone(cfg.trust.ca);
-  ca.windows[ca.sha256].retireAtMs = 1;
-  const pcr = "0x" + "ab".repeat(48);
-  for (const debug of ["pcr0", "pcr1", "pcr2", ""]) {
-    const pcrs = { pcr0: pcr, pcr1: pcr, pcr2: pcr, ...(debug && { [debug]: "0x" + "00".repeat(48) }) };
-    const bytes = Buffer.from(canonicalJson({ manifestVersion: 1, releaseAuthority, collector: {
-      pcrs, rootDerSha256: "0x641a0321a3e244efe456463195d606317ed7cdcc3c1756e09893f3c68f79bb5b",
-      imageSha256: deployment.collector.image, caBundleSha256: "0x" + ca.sha256,
-      releaseTag: pin("11"), deploymentId: pin("22"), maxSessionTtlSeconds: 86400,
-    } }));
+  function signed(body: object) {
+    const bytes = Buffer.from(canonicalJson({ ...body, releaseAuthority }));
     writeFileSync(join(directory, "manifest.json"), bytes);
     writeFileSync(join(directory, "manifest.sig"), sign(null, bytes, privateKey));
     const manifest = `0x${createHash("sha256").update(bytes).digest("hex")}` as const;
-    const verifier = { directory, manifest, releaseAuthority };
+    return { directory, manifest, releaseAuthority };
+  }
+  return { directory, signed };
+}
+
+test("a valid signature cannot authorize debug PCRs or a retired CA", async t => {
+  const { signed } = releaseSigner(t);
+  const ca = structuredClone(cfg.trust.ca);
+  ca.windows[ca.sha256].retireAtMs = 1;
+  for (const debug of ["pcr0", "pcr1", "pcr2", ""]) {
+    const pcrs = { ...manifestFixture.collector.pcrs, ...(debug && { [debug]: "0x" + "00".repeat(48) }) };
+    const verifier = signed({ ...manifestFixture, collector: {
+      ...manifestFixture.collector, pcrs, imageSha256: deployment.collector.image, caBundleSha256: "0x" + ca.sha256,
+    } });
     await assert.rejects(verifyRelease({ ...cfg, trust: { ca }, deployment: { ...deployment, verifier } }),
       debug ? /debug-mode/ : /Collector pins/);
+  }
+});
+
+test("ICICLE requires signed digests for the backend and raw key and checks both files", async t => {
+  const { directory, signed } = releaseSigner(t);
+  const prover = { ...deployment.prover, runner: "gnark-icicle", instanceType: "g6.2xlarge" } as const;
+  const sha256 = manifestFixture.collector.caBundleSha256.slice(2);
+  const ca = { ...cfg.trust.ca, sha256, windows: { [sha256]: { activeFromMs: 1, retireAtMs: 0, distrustFromMs: 0 } } };
+  const activation = { activeFromMs: 1, retireAtMs: Number.MAX_SAFE_INTEGER };
+  const gpu = ["icicle-backend.tar.gz", "registration.pk.raw"];
+  const artifacts: Record<string, string> = {};
+  function save(name: string) {
+    const bytes = ["Verifier.sol", "compact.key", "registration.vk"].includes(name)
+      ? readFileSync(join("packages/circuits/testdata/vectors", name)) : Buffer.from(name);
+    writeFileSync(join(directory, name), bytes);
+    return `0x${createHash("sha256").update(bytes).digest("hex")}` as const;
+  }
+  for (const name of [...Object.keys(manifestFixture.proof.artifacts), "nitro-prover", ...gpu]) artifacts[name] = save(name);
+  const collector = { ...deployment.collector, image: save("collector.eif"), parent: save("nanofetch-parent") };
+  function verify(pins: Record<string, string>) {
+    const verifier = signed({ ...manifestFixture, activation, collector: { ...manifestFixture.collector, imageSha256: collector.image },
+      proof: { ...manifestFixture.proof, artifacts: pins } });
+    return verifyRelease({ ...cfg, trust: { ca }, deployment: { ...deployment, collector, prover, verifier } });
+  }
+  const release = await verify(artifacts);
+  for (const name of gpu) {
+    assert.equal(release.files.get(name)?.sha256, artifacts[name].slice(2));
+    const { [name]: omitted, ...rest } = artifacts;
+    await assert.rejects(verify(rest), { message: "Missing ICICLE artifact: " + name });
+    await assert.rejects(verify({ ...rest, [name]: pin("ff") }), { message: "Release digest mismatch: " + name });
   }
 });
 
@@ -114,7 +150,7 @@ test("collector reservations leave a full core for the parent", () => {
   assert.throws(placement("arm64", "c6g.large", 1, 513));
 });
 
-test("V1 rejects invalid pins, timing, overrides and unsupported runners", () => {
+test("deployment configuration rejects invalid pins, timing, overrides and unsupported runners", () => {
   for (const patch of [
     { collector: { ...deployment.collector, parent: pin("00") } },
     { verifier: { ...deployment.verifier, directory: "https://example.org" } },
@@ -126,7 +162,7 @@ test("V1 rejects invalid pins, timing, overrides and unsupported runners", () =>
   ]) assert.equal(validateConfig({ ...cfg, deployment: { ...deployment, ...patch } }).valid, false);
   assert.throws(() => requireDeployment({ ...cfg, tier: "sandbox" }));
   assert.throws(() => requireDeployment({ ...cfg, gateway: { ...cfg.gateway, collectorUrl: "https://example.org" } }));
-  for (const name of ["production", "main", "v1-review", "test", "a".repeat(32)]) {
+  for (const name of ["production", "main", stage, "test", "a".repeat(32)]) {
     validateDeploymentStage(cfg, name);
     validateDeploymentStage(worker, name);
   }
@@ -250,7 +286,7 @@ test("secret rotation writes only the selected value through stdin", t => {
   assert.doesNotMatch(invalid.calls, /sst secret set/);
 });
 
-test("doctor rejects ingress and missing local V1 releases", t => {
+test("doctor rejects ingress and missing local release files", t => {
   const { cli } = fixture(t);
   const ingress = cli(["doctor"], { NANOFETCH_ALLOWED_CIDR: "203.0.113.10/32" });
   assert.equal(ingress.code, 1);
@@ -260,7 +296,7 @@ test("doctor rejects ingress and missing local V1 releases", t => {
   assert.equal(override.calls, "");
   const result = cli(["doctor"]);
   assert.equal(result.code, 1);
-  assert.match(result.output, /v1-release/);
+  assert.match(result.output, /"id":\s*"release"/);
 });
 
 test("cleanup checks all tags, stops collectors and terminates only stage provers before removal", t => {
@@ -274,8 +310,8 @@ test("cleanup checks all tags, stops collectors and terminates only stage prover
   }
   const result = cli(["destroy", "--yes"], { HOSTS: hosts("temporary-prover"), COLLECTORS: "[]" });
   assert.equal(result.code, 0, result.calls);
-  assert.match(result.calls, /Name=tag:Project,Values=nanofetch Name=tag:Stage,Values=v1-review Name=tag:Role,Values=temporary-prover/);
-  assert.match(result.calls, /terminate-instances.*\naws ec2 wait instance-terminated.*\n[\s\S]*sst remove --stage v1-review[\s\S]*head-bucket/);
+  assert.match(result.calls, /Name=tag:Project,Values=nanofetch Name=tag:Stage,Values=release-review Name=tag:Role,Values=temporary-prover/);
+  assert.match(result.calls, /terminate-instances.*\naws ec2 wait instance-terminated.*\n[\s\S]*sst remove --stage release-review[\s\S]*head-bucket/);
 });
 
 // Only the child CLI process sees the synthetic release, build files and collector.
@@ -325,7 +361,7 @@ test("doctor checks G/VT Spot and fallback quotas separately from the collector"
   assert.match(output, /needs 8 on-demand G\/VT vCPUs/);
 });
 
-test("V1 builds, migrates and checks health, and also stops the collector after a failed SST deploy", t => {
+test("deploy builds, migrates, checks health and stops the collector if SST fails", t => {
   const { cli } = fixture(t);
   const args = ["deploy", "--stop-after-verify"];
   const env = { TEST_RELEASE: "1", HOSTS: "[]", COLLECTORS: hosts("collector") };
@@ -349,7 +385,7 @@ test("V1 builds, migrates and checks health, and also stops the collector after 
   assert.match(deployed.calls, /aws ec2 wait instance-running.*\naws ec2 stop-instances.*\naws ec2 wait instance-stopped/);
 });
 
-test("V1 fleet commands require explicit start and stop and separate both roles", t => {
+test("fleet commands separate collectors from provers and require confirmation to start or stop", t => {
   const { cli } = fixture(t);
   const env = { TEST_RELEASE: "1", HOSTS: "[]", COLLECTORS: hosts("collector") };
   for (const action of ["start", "stop"]) {

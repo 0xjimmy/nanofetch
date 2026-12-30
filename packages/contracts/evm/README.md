@@ -37,6 +37,19 @@ Use the same compiler, settings and source paths. Do not use a proxy.
 The registry checks that the verifier has code at construction and checks its hash on each registration.
 The verifier must implement `verifyProof(bytes,uint256[2])`. It must revert on failure and return no bytes on success.
 
+## Prepare a release
+
+Authenticate the manifest and review the release files first. Use a nonzero checksummed revoker address.
+
+```sh
+node release.mjs --dir "$release" --revoker "$revoker"
+node release.mjs --dir "$release" --revoker "$revoker" --verifier "$verifier"
+```
+
+The first command checks the source and key digests and prints JSON with the bytecode and runtime hash.
+Deploy `verifierBytecode`. Supply its address to the second command to encode `registryDeployData`.
+Check the deployed code against `verifierCodeHash` before you deploy the registry.
+
 ## Register a session
 
 Configure [SessionRegistry](src/SessionRegistry.sol) with the deployment ID, verifier address, runtime code hash,
@@ -72,15 +85,15 @@ The contract checks observation age. Applications that need a separate trade tim
 
 ## Local measurements
 
-The tests use Solidity 0.8.30 with IR, 200 optimizer runs and Prague bytecode.
+The tests use Solidity 0.8.30 with IR, 200 optimizer runs and Osaka bytecode.
 EthereumJS VM 10.2.0 runs Osaka rules with the real precompiles.
 Each row measures one signed legacy transaction on the shared example.
 
 | Transaction | Gas | Calldata bytes | Signed transaction bytes |
 | --- | ---: | ---: | ---: |
 | Register and store the session | 387,228 | 740 | 846 |
-| Verify the live receipt | 170,616 | 612 | 718 |
-| Verify and write the first price | 192,521 | 580 | 686 |
+| Verify the live receipt | 170,205 | 612 | 718 |
+| Verify and write the first price | 192,110 | 580 | 686 |
 
 Gas includes the transaction base cost and calldata. The last row includes verification.
 The read-only call takes an extra cutoff argument.

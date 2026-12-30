@@ -47,10 +47,17 @@ else
   args="serve --listen 0.0.0.0:8081 --dir /opt/nanofetch/release --manifest-digest $manifest"
   extra="RuntimeMaxSec=1200"
   if [[ ${runner:-gnark-cpu} == gnark-icicle ]]; then
+    [[ -s icicle-backend.tar.gz ]]
+    rm -rf backend
+    mkdir -m 755 backend
+    libs=(libicicle_{device,field_bls12_381,curve_bls12_381}.so cuda/libicicle_backend_cuda_device.so
+      bls12_381/cuda/libicicle_backend_cuda_{field,curve}_bls12_381.so)
+    (umask 022 && tar --no-same-owner --no-same-permissions -xzf icicle-backend.tar.gz -C backend "${libs[@]}")
+    for lib in "${libs[@]}"; do
+      [[ -f backend/$lib && -s backend/$lib && ! -L backend/$lib ]]
+    done
     extra+=$'\nEnvironment=NANOFETCH_GPU_PIN_KEYS=1 ICICLE_MSM_MAX_WINDOW=13'
-    if [[ -d /opt/nanofetch/release/backend ]]; then
-      extra+=" ICICLE_BACKEND_INSTALL_DIR=/opt/nanofetch/release/backend"
-    fi
+    extra+=" LD_LIBRARY_PATH=$PWD/backend:$PWD/backend/bls12_381/cuda ICICLE_BACKEND_INSTALL_DIR=$PWD/backend"
   fi
   after=
   variable=NANOFETCH_PROVER_TOKEN
