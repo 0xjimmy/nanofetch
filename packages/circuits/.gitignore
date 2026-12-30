@@ -2,3 +2,6 @@ target/
 *.vk
 *.proof
 *.gz
+/registration.r1cs
+/registration.pk*
+/nitro-prover

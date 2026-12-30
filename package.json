@@ -25,8 +25,12 @@
   },
   "devDependencies": {
     "@nanofetch/sdk": "workspace:*",
+    "@noble/curves": "2.5.2",
+    "@noble/post-quantum": "0.8.1",
     "@types/node": "24.19.4",
     "@types/semver": "7.7.1",
+    "ajv": "8.21.0",
+    "jose": "6.3.1",
     "semver": "7.8.6",
     "sst": "4.17.2",
     "typescript": "5.9.3",

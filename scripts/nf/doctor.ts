@@ -1,10 +1,12 @@
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { requireProviderAuth } from "./auth.ts";
-import { loadConfig, type DeploymentTier } from "./config.ts";
+import { instanceVcpus, loadConfig, requireDeployment, validateDeploymentStage, type DeploymentTier, type NanoFetchConfig } from "./config.ts";
 import { commandExists, findRepoRoot, flagBool, flagString, parseArgs, printJson, runCapture, withLocalBinPath } from "./exec.ts";
 import { nitroHostPolicy, type HostMarket } from "./ec2-placement.ts";
 import { fetchOrLocateProofRelease } from "./proof.ts";
+import { verifyRelease } from "./release.ts";
+import { buildSstEnv } from "./secrets.ts";
 
 function hostMarket(env: Record<string, string | undefined>, configured?: HostMarket): HostMarket | undefined {
   const v = env["NANOFETCH_HOST_MARKET"]?.trim();
@@ -51,7 +53,13 @@ export async function runDoctor(options: {
   // Config load & schema check
   let cfg;
   try {
-    cfg = loadConfig(options.configPath).config;
+    const loaded = loadConfig(options.configPath);
+    cfg = loaded.config;
+    if (options.stage) validateDeploymentStage(cfg, options.stage, options.tier ?? cfg.tier);
+    if (cfg.deployment) {
+      if ((options.tier ?? cfg.tier) !== "hosted" || options.serviceOnly) throw new Error("V1 requires the full hosted stack.");
+      return (await deploymentDoctor(cfg, loaded.path, options.stage, "doctor", env)).report;
+    }
     checks.push({
       id: "config",
       status: "pass",
@@ -241,6 +249,83 @@ export async function runDoctor(options: {
 
   const exitCode = computeExitCode(checks);
   return { ok: exitCode === 0, exitCode, tier, stage: options.stage, checks };
+}
+
+// Keep provider credentials separate from the printable doctor report.
+export async function deploymentDoctor(
+  cfg: NanoFetchConfig, configPath: string, stage: string | undefined,
+  operation: "doctor" | "deploy" | "destroy", baseEnv = withLocalBinPath(),
+) {
+  const checks: DoctorCheck[] = [];
+  function result(env?: NodeJS.ProcessEnv, release?: { releaseTag: string; caHash: string }) {
+    const exitCode = computeExitCode(checks);
+    const report: DoctorReport = { ok: exitCode === 0, exitCode, tier: "hosted", stage, checks };
+    return { report, env: report.ok ? env : undefined, release };
+  }
+  const { prover } = requireDeployment(cfg);
+  if (baseEnv.NANOFETCH_ALLOWED_CIDR || baseEnv.NANOFETCH_DOMAIN || baseEnv.NANOFETCH_HOST_MARKET ||
+      baseEnv.NANOFETCH_SERVICE_ONLY === "1" || baseEnv.NANOFETCH_COLLECTOR_URL) {
+    checks.push({ id: "config", status: "fixable", summary: "Remove ingress, domain, market, service and collector overrides for V1." });
+    return result();
+  }
+  checks.push({ id: "config", status: "pass", summary: "Validated the V1 deployment." });
+  const tools = operation === "destroy" ? ["aws", "wrangler", "sst"] : ["aws", "wrangler", "sst", "pnpm", "bun"];
+  for (const tool of tools) {
+    if (!commandExists(tool, baseEnv)) checks.push({ id: "tool:" + tool, status: "blocker", summary: "Install " + tool + "." });
+  }
+  if (Number(process.versions.node.split(".")[0]) < 24) {
+    checks.push({ id: "node", status: "blocker", summary: "Install Node.js 24 or later." });
+  }
+  const auth = requireProviderAuth("hosted", { awsRegion: cfg.aws.region, baseEnv });
+  for (const provider of ["aws", "cloudflare"] as const) {
+    checks.push(auth[provider]?.ok
+      ? { id: "auth:" + provider, status: "pass", summary: "Authenticated with " + provider + "." }
+      : { id: "auth:" + provider, status: "blocker", summary: "Authenticate with " + provider + " before continuing." });
+  }
+  if (!auth.ok || computeExitCode(checks) === 2) return result();
+  const env = buildSstEnv(cfg, "hosted", auth.env, { NANOFETCH_CONFIG: configPath });
+  if (operation === "destroy") return result(env);
+
+  let release;
+  try {
+    const { releaseTag, caHash } = await verifyRelease(cfg);
+    release = { releaseTag, caHash };
+    checks.push({ id: "v1-release", status: "pass", summary: "Verified the signed V1 release and local artifacts." });
+  } catch {
+    checks.push({ id: "v1-release", status: "fixable", summary: "V1 release verification failed. Check the local artifacts and pins." });
+    return result();
+  }
+
+  function checkQuota(market: HostMarket, needed: number, gpu = false) {
+    if (!needed) return;
+    const quotaCode = gpu ? (market === "spot" ? "L-3819A6DF" : "L-DB2E81BA")
+      : nitroHostPolicy(stage, cfg.aws.fleet.idleSeconds, market).quotaCode;
+    const quota = runCapture("aws", ["service-quotas", "get-service-quota", "--service-code", "ec2",
+      "--quota-code", quotaCode, "--query", "Quota.Value", "--output", "text"], { env });
+    const value = Number(quota.stdout.trim());
+    const readable = quota.ok && !!quota.stdout.trim() && Number.isFinite(value);
+    checks.push({
+      id: "aws:vcpu-quota:" + market + (gpu ? ":gpu" : ""),
+      status: !readable ? "warn" : value < needed ? "blocker" : "pass",
+      summary: `V1 needs ${needed} ${market}${gpu ? " G/VT" : ""} vCPUs. Quota is ${readable ? value : "unknown"}.`,
+    });
+  }
+  for (const market of ["spot", "on-demand"] as const) {
+    const collector = (cfg.aws.fleet.market ?? "spot") === market ? instanceVcpus(cfg.aws.instanceType) : 0;
+    const runner = prover.market === market || (market === "on-demand" && prover.onDemandFallback)
+      ? instanceVcpus(prover.instanceType) : 0;
+    const gpu = prover.runner === "gnark-icicle";
+    checkQuota(market, collector + (gpu ? 0 : runner));
+    if (gpu) checkQuota(market, runner, true);
+  }
+  if (operation === "doctor" && !serviceBuilt()) {
+    checks.push({ id: "web-dist", status: "fixable", summary: "Run pnpm build before the trial." });
+  }
+  return result(env, release);
+}
+
+export function serviceBuilt() {
+  return ["public/index.html", "server/index.js"].every(file => existsSync(resolve(findRepoRoot(), "packages/service/dist", file)));
 }
 
 function computeExitCode(checks: readonly DoctorCheck[]): 0 | 1 | 2 {

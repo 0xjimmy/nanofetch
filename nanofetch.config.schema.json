@@ -4,6 +4,7 @@
   "title": "NanoFetch Variant & Self-Hosting Configuration",
   "$defs": {
     "hash": {"type": "string", "pattern": "^0x[0-9a-f]{64}$"},
+    "pin": {"type": "string", "pattern": "^0x(?!0{64}$)[0-9a-f]{64}$"},
     "positive": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
     "price": {
       "type": "object",
@@ -56,6 +57,18 @@
   "type": "object",
   "additionalProperties": false,
   "required": ["schemaVersion", "variant", "tier", "feeds", "trust", "aws", "cloudflare", "gateway", "tracked"],
+  "if": {
+    "required": ["deployment"],
+    "properties": {"deployment": {"properties": {"collector": {"required": ["architecture"]}}}}
+  },
+  "then": {
+    "properties": {
+      "tier": {"const": "hosted"},
+      "gateway": {"properties": {"collectorUrl": {"const": ""}}},
+      "aws": {"properties": {"parentPort": {"const": 8080}, "enclaveMemoryMib": {"minimum": 512, "multipleOf": 2}}}
+    }
+  },
+  "else": {"properties": {"aws": {"properties": {"enclaveCpus": {"minimum": 2}}}}},
   "properties": {
     "$schema": { "type": "string" },
     "schemaVersion": { "const": 1 },
@@ -71,7 +84,9 @@
           "required": ["provider", "image", "sessionTtlSeconds"],
           "properties": {
             "provider": {"const": "nitro"},
-            "image": {"$ref": "#/$defs/hash"},
+            "image": {"$ref": "#/$defs/pin"},
+            "architecture": {"enum": ["arm64", "x86_64"]},
+            "parent": {"$ref": "#/$defs/pin"},
             "sessionTtlSeconds": {"type": "integer", "minimum": 1, "maximum": 86400}
           }
         },
@@ -79,9 +94,36 @@
           "type": "object",
           "additionalProperties": false,
           "required": ["manifest"],
-          "properties": {"manifest": {"$ref": "#/$defs/hash"}}
-        }
-      }
+          "properties": {
+            "manifest": {"$ref": "#/$defs/pin"},
+            "releaseAuthority": {"$ref": "#/$defs/pin"},
+            "directory": {"type": "string", "pattern": "^(?![a-zA-Z][a-zA-Z0-9+.-]*:)(?!//)(?=.*\\S)[^\\u0000-\\u001f]+$"}
+          }
+        },
+        "prover": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["runner", "instanceType", "market"],
+          "properties": {
+            "runner": {"enum": ["gnark-cpu", "gnark-icicle"]},
+            "instanceType": {"type": "string"},
+            "market": {"enum": ["spot", "on-demand"]},
+            "onDemandFallback": {"type": "boolean", "description": "Defaults to true for Spot."}
+          },
+          "if": {"properties": {"runner": {"const": "gnark-icicle"}}},
+          "then": {"properties": {"instanceType": {"type": "string", "pattern": "^g[56]\\.(xlarge|(2|4|8|12|16|24|48)xlarge)$"}}},
+          "else": {"properties": {"instanceType": {"type": "string", "pattern": "^[cmr][678][ai]\\.(2|4|8|12|16|24|32|48)xlarge$"}}}
+        },
+        "autoRegister": {
+          "type": "array", "uniqueItems": true, "maxItems": 8, "default": [],
+          "items": {"type": "string", "pattern": "^(evm:[1-9][0-9]*:0x(?!0{40}$)[0-9a-f]{40}|solana:[a-z0-9][a-z0-9-]*:[1-9A-HJ-NP-Za-km-z]{32,44})$"}
+        },
+        "publisher": {"type": "string", "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$"},
+        "renewBeforeSeconds": {"type": "integer", "minimum": 1, "maximum": 86399, "default": 900}
+      },
+      "if": {"required": ["autoRegister"], "properties": {"autoRegister": {"minItems": 1}}},
+      "then": {"required": ["publisher"]},
+      "else": {"not": {"required": ["publisher"]}}
     },
     "tracked": {
       "type": "array",
@@ -167,7 +209,7 @@
       "properties": {
         "region": { "type": "string", "pattern": "^[a-z]{2}(-[a-z]+)+-\\d+$" },
         "instanceType": { "type": "string", "minLength": 3 },
-        "enclaveCpus": { "type": "integer", "minimum": 2 },
+        "enclaveCpus": { "type": "integer", "minimum": 1 },
         "enclaveMemoryMib": { "type": "integer", "minimum": 256 },
         "parentPort": { "type": "integer", "minimum": 1, "maximum": 65535 },
         "proofMaxAgeMs": { "type": "integer", "minimum": 10000 },

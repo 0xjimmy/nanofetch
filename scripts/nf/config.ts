@@ -42,8 +42,23 @@ export interface NanoFetchConfig {
   schemaVersion: 1;
   deployment?: {
     name: string;
-    collector: { provider: "nitro"; image: Hash; sessionTtlSeconds: number };
-    verifier: { manifest: Hash };
+    collector: {
+      provider: "nitro";
+      image: Hash;
+      sessionTtlSeconds: number;
+      architecture?: "arm64" | "x86_64";
+      parent?: Hash;
+    };
+    verifier: { manifest: Hash; directory?: string; releaseAuthority?: Hash };
+    prover?: {
+      runner: "gnark-cpu" | "gnark-icicle";
+      instanceType: string;
+      market: "spot" | "on-demand";
+      onDemandFallback?: boolean;
+    };
+    autoRegister?: string[];
+    publisher?: string;
+    renewBeforeSeconds?: number;
   };
   tracked: GatewayConfig["tracked"];
   variant: {
@@ -339,7 +354,11 @@ export function gatewayConfig(config: NanoFetchConfig, overrides: {
     maxLiveAgeSeconds: gateway.maxLiveAgeSeconds,
     maxFutureSkewMs: gateway.maxFutureSkewMs,
     deadlineSeconds: gateway.deadlineSeconds,
-    limits: gateway.limits,
+    limits: config.deployment ? {
+      ...gateway.limits,
+      timeoutMs: Math.min(24000, gateway.limits.timeoutMs ?? 30000),
+      maxRequestDurationMs: Math.min(24000, gateway.limits.maxRequestDurationMs ?? 30000),
+    } : gateway.limits,
     approvedSources: gateway.approvedSources,
     tracked,
     access: accessTerms(gateway.access, network, recipient),
@@ -378,14 +397,39 @@ export function validateConfig(raw: unknown): ConfigValidationResult {
     if (!isRecord(d) || !isRecord(d.collector) || !isRecord(d.verifier)) {
       errors.push("deployment: specify a name, collector and verifier");
     } else {
-      checkAllowedKeys(d, ["name", "collector", "verifier"], "deployment", errors);
+      checkAllowedKeys(d, ["name", "collector", "verifier", "prover", "autoRegister", "publisher", "renewBeforeSeconds"], "deployment", errors);
       requireString(d, "name", "deployment", errors, { pattern: /^[a-z][a-z0-9-]{0,63}$/ });
-      checkAllowedKeys(d.collector, ["provider", "image", "sessionTtlSeconds"], "deployment.collector", errors);
+      checkAllowedKeys(d.collector, ["provider", "image", "sessionTtlSeconds", "architecture", "parent"], "deployment.collector", errors);
       if (d.collector.provider !== "nitro") errors.push("deployment.collector.provider: expected nitro");
       requireString(d.collector, "image", "deployment.collector", errors, { pattern: DIGEST_RE });
       requireInt(d.collector, "sessionTtlSeconds", "deployment.collector", errors, { min: 1, max: 86400 });
-      checkAllowedKeys(d.verifier, ["manifest"], "deployment.verifier", errors);
+      optionalString(d.collector, "architecture", "deployment.collector", errors, { pattern: /^(arm64|x86_64)$/ });
+      optionalString(d.collector, "parent", "deployment.collector", errors, { pattern: DIGEST_RE });
+      checkAllowedKeys(d.verifier, ["manifest", "directory", "releaseAuthority"], "deployment.verifier", errors);
       requireString(d.verifier, "manifest", "deployment.verifier", errors, { pattern: DIGEST_RE });
+      optionalString(d.verifier, "releaseAuthority", "deployment.verifier", errors, { pattern: DIGEST_RE });
+      optionalString(d.verifier, "directory", "deployment.verifier", errors, { pattern: /^(?![a-zA-Z][a-zA-Z0-9+.-]*:)(?!\/\/)(?=.*\S)[^\x00-\x1f]+$/ });
+      if (d.prover !== undefined) {
+        if (!isRecord(d.prover)) errors.push("deployment.prover: expected an object");
+        else {
+          checkAllowedKeys(d.prover, ["runner", "instanceType", "market", "onDemandFallback"], "deployment.prover", errors);
+          const runner = requireString(d.prover, "runner", "deployment.prover", errors, { pattern: /^gnark-(cpu|icicle)$/ });
+          const pattern = runner === "gnark-icicle" ? GPU_PROVER_TYPE : CPU_PROVER_TYPE;
+          requireString(d.prover, "instanceType", "deployment.prover", errors, { pattern });
+          requireString(d.prover, "market", "deployment.prover", errors, { pattern: /^(spot|on-demand)$/ });
+          if (d.prover.onDemandFallback !== undefined) requireBool(d.prover, "onDemandFallback", "deployment.prover", errors);
+        }
+      }
+      if (d.renewBeforeSeconds !== undefined) requireInt(d, "renewBeforeSeconds", "deployment", errors, { min: 1, max: 86399 });
+      const targets = d.autoRegister === undefined ? [] : d.autoRegister;
+      if (!Array.isArray(targets) || targets.length > 8 || new Set(targets).size !== targets.length ||
+          !targets.every(target => typeof target === "string" && validRegistry(target))) {
+        errors.push("deployment.autoRegister: specify up to eight distinct EVM or Solana registries");
+      } else if (targets.length) {
+        requireString(d, "publisher", "deployment", errors, { pattern: /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/ });
+      } else if (d.publisher !== undefined) {
+        errors.push("deployment.publisher requires registry targets");
+      }
     }
   }
 
@@ -484,7 +528,7 @@ export function validateConfig(raw: unknown): ConfigValidationResult {
     );
     requireString(raw.aws, "region", "aws", errors, { pattern: AWS_REGION_RE });
     requireString(raw.aws, "instanceType", "aws", errors, { minLength: 3 });
-    requireInt(raw.aws, "enclaveCpus", "aws", errors, { min: 2 });
+    requireInt(raw.aws, "enclaveCpus", "aws", errors, { min: raw.deployment ? 1 : 2 });
     requireInt(raw.aws, "enclaveMemoryMib", "aws", errors, { min: 256 });
     requireInt(raw.aws, "parentPort", "aws", errors, { min: 1, max: 65535 });
     requireInt(raw.aws, "proofMaxAgeMs", "aws", errors, { min: 10000 });
@@ -644,6 +688,7 @@ export function validateConfig(raw: unknown): ConfigValidationResult {
       errors.push("gateway.access: invalid quota, method or price");
     }
   }
+  if (!errors.length && config.deployment) validatePlacement(config, errors);
   return errors.length === 0
     ? { valid: true, errors: [], config: structuredClone(config) }
     : { valid: false, errors };
@@ -667,4 +712,95 @@ export function loadConfig(explicitPath?: string): { path: string; config: NanoF
 
 export function isValidStageName(stage: string): boolean {
   return /^[a-z][a-z0-9-]{0,31}$/.test(stage);
+}
+
+// The released prover runs on x86-64. The collector uses its own AMI and CPU layout.
+const CPU_PROVER_TYPE = /^[cmr][678][ai]\.(?:2|4|8|12|16|24|32|48)xlarge$/;
+const GPU_PROVER_TYPE = /^g[56]\.(?:xlarge|(?:2|4|8|12|16|24|48)xlarge)$/;
+const COLLECTOR_TYPE = /^(c6g|c7g|c8g|c8a|c6i|c7i|m6i)\.(large|xlarge|2xlarge|4xlarge|8xlarge)$/;
+
+export function instanceVcpus(type: string): number {
+  const size = type.split(".")[1];
+  return size === "large" ? 2 : 4 * (parseInt(size ?? "", 10) || 1);
+}
+
+function validRegistry(target: string): boolean {
+  if (/^evm:[1-9][0-9]*:0x[0-9a-f]{40}$/.test(target)) return !target.endsWith(zeroAddress);
+  const match = /^solana:[a-z0-9][a-z0-9-]*:([1-9A-HJ-NP-Za-km-z]{32,44})$/.exec(target);
+  if (!match) return false;
+  // Each leading '1' encodes one zero byte. The full program ID must occupy 32 bytes.
+  const program = match[1]!;
+  let value = 0n;
+  for (const char of program) {
+    value = value * 58n + BigInt("123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz".indexOf(char));
+  }
+  const leading = program.match(/^1*/)![0].length;
+  return leading + (value ? Math.ceil(value.toString(16).length / 2) : 0) === 32;
+}
+
+function validatePlacement(cfg: NanoFetchConfig, errors: string[]) {
+  const { collector, verifier, renewBeforeSeconds, prover } = cfg.deployment!;
+  const { instanceType, enclaveCpus, enclaveMemoryMib, parentPort } = cfg.aws;
+  const family = COLLECTOR_TYPE.exec(instanceType)?.[1];
+  const threads = family?.endsWith("i") ? 2 : 1;
+  const cpus = instanceVcpus(instanceType);
+  const memory = cpus * (family === "m6i" ? 4096 : 2048);
+  if (!collector.architecture && enclaveCpus < 2) errors.push("One CPU requires a collector architecture.");
+  if (collector.architecture) {
+    if (!family || collector.architecture !== (family.endsWith("g") ? "arm64" : "x86_64") ||
+        enclaveCpus % threads !== 0 || enclaveCpus > cpus - threads) {
+      errors.push("Choose a compatible Nitro instance and reserve at least one complete core for the parent.");
+    }
+    if (enclaveMemoryMib < 512 || enclaveMemoryMib % 2 || enclaveMemoryMib > memory - 1024) {
+      errors.push("Reserve at least 512 MiB in whole 2 MiB pages for Nitro and leave 1 GiB for the parent.");
+    }
+  }
+  if ([collector.image, collector.parent, verifier.manifest, verifier.releaseAuthority].some(pin => pin && /^0x0+$/.test(pin))) {
+    errors.push("Deployment pins must be nonzero.");
+  }
+  if (prover || renewBeforeSeconds !== undefined || collector.architecture) {
+    const renewal = renewBeforeSeconds ?? 900;
+    const margin = cfg.gateway.deadlineSeconds + Math.ceil(cfg.gateway.maxFutureSkewMs / 1000);
+    if (renewal <= margin || collector.sessionTtlSeconds - renewal <= margin) {
+      errors.push("Leave time for a complete request and clock skew before and after the renewal threshold.");
+    }
+    if (cfg.tier !== "hosted" || cfg.gateway.collectorUrl || parentPort !== 8080) {
+      errors.push("V1 requires hosted mode, an empty gateway.collectorUrl and aws.parentPort 8080.");
+    }
+  }
+}
+
+export function requireDeployment(cfg: NanoFetchConfig) {
+  const parsed = validateConfig(cfg);
+  if (!parsed.valid) throw new Error(parsed.errors.join(" "));
+  const deployment = parsed.config.deployment;
+  if (!deployment) throw new Error("Configure a V1 deployment.");
+  const { collector, verifier, prover } = deployment;
+  if (!collector.architecture || !collector.parent || !verifier.directory || !verifier.releaseAuthority || !prover) {
+    throw new Error("Set the collector architecture and parent digest, verifier directory and release authority, and prover.");
+  }
+  if (process.env.NANOFETCH_ALLOWED_CIDR || process.env.NANOFETCH_HOST_MARKET || process.env.NANOFETCH_COLLECTOR_URL) {
+    throw new Error("Unset NANOFETCH_ALLOWED_CIDR, NANOFETCH_HOST_MARKET and NANOFETCH_COLLECTOR_URL for V1.");
+  }
+  return {
+    ...deployment,
+    collector: { ...collector, architecture: collector.architecture, parent: collector.parent },
+    verifier: { ...verifier, directory: verifier.directory, releaseAuthority: verifier.releaseAuthority },
+    prover: { ...prover, onDemandFallback: prover.onDemandFallback ?? (prover.market === "spot") },
+    autoRegister: deployment.autoRegister ?? [],
+    renewBeforeSeconds: deployment.renewBeforeSeconds ?? 900,
+  };
+}
+
+export function validateDeploymentStage(cfg: NanoFetchConfig, stage: string, tier: DeploymentTier) {
+  if (!isValidStageName(stage)) throw new Error("Invalid stage name.");
+  if (tier !== "sandbox" && tier !== "prover-only" && tier !== "hosted") throw new Error("Invalid deployment tier.");
+  if (!cfg.deployment) {
+    if (stage.startsWith("v1-")) throw new Error("The v1- prefix is reserved for V1 deployments.");
+    return;
+  }
+  if (tier !== "hosted" || !/^v1-[a-z0-9]+(?:-[a-z0-9]+)*$/.test(stage)) {
+    throw new Error("Use a hosted V1 deployment with an isolated v1- stage.");
+  }
+  requireDeployment(cfg);
 }

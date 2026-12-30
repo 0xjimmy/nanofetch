@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { requireProviderAuth } from "./auth.ts";
-import { isValidStageName, loadConfig, type DeploymentTier, type NanoFetchConfig } from "./config.ts";
+import { isValidStageName, loadConfig, validateDeploymentStage, type DeploymentTier, type NanoFetchConfig } from "./config.ts";
 import { requiredSstSecretsForTier } from "./env-schema.ts";
 import { flagBool, flagString, parseArgs, printJson, runCapture, withLocalBinPath } from "./exec.ts";
 
@@ -69,6 +69,7 @@ export function ensureStageSecrets(options: {
   dryRun?: boolean;
   rotateName?: string;
 }): SecretsEnsureResult {
+  validateDeploymentStage(options.cfg, options.stage, options.tier);
   const sstEnv = buildSstEnv(options.cfg, options.tier, options.authEnv);
   const existing = readStageSecretsMap(options.stage, sstEnv);
   const specs = requiredSstSecretsForTier(options.tier);
@@ -80,6 +81,11 @@ export function ensureStageSecrets(options: {
     const current = existing.get(sstName);
     const isPresent = Boolean(current && current !== "unset");
     const envOverride = options.authEnv[spec.name]?.trim();
+    if (options.cfg.deployment && ["ProverToken", "FleetControlToken", "VerifierToken"].includes(sstName) &&
+        envOverride && !/^[0-9a-f]{64}$/.test(envOverride)) {
+      errors.push(sstName + " requires 32 random bytes in lowercase hexadecimal.");
+      continue;
+    }
     const shouldRotate = options.rotateName === sstName || options.rotateName === spec.name;
 
     if (shouldRotate) {
@@ -157,6 +163,7 @@ Options:
 
   const { config } = loadConfig(flagString(flags, "config"));
   const tier = (flagString(flags, "tier") ?? config.tier) as DeploymentTier;
+  validateDeploymentStage(config, stage, tier);
   const auth = requireProviderAuth(tier, { awsRegion: config.aws.region });
   if (!auth.ok) {
     if (asJson) {

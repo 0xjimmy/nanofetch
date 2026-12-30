@@ -302,6 +302,23 @@ test("health has four public fields and gateway errors preserve status, code and
   await assert.rejects(readApiResponse(new Response('{"ok":true,"ok":false}')), /Invalid JSON/);
 });
 
+test("the SDK checks response size before parsing JSON", async () => {
+  const body = "0".padStart(2 * 1024 * 1024);
+  assert.equal(await readApiResponse(new Response(body)), 0);
+  await assert.rejects(readApiResponse(new Response(body + " ")), { code: "INVALID_RESPONSE" });
+  const client = createNanoFetchClient({ baseUrl, requestFetch: async () => new Response(body) });
+  await assert.rejects(client.getPolicy(policyHash), /exceeds 65,536 bytes/);
+});
+
+test("paid observations require verifier trust before any request", async () => {
+  for (const method of ["x402", "mpp"] as const) {
+    const client = createNanoFetchClient({
+      baseUrl, payment: { method, authorize: () => assert.fail() }, requestFetch: async () => assert.fail(),
+    });
+    await assert.rejects(client.observe(request), /VERIFIER_UNAVAILABLE/);
+  }
+});
+
 test("explicit API key retry keeps the original request, cutoff and key and checks live freshness", async () => {
   const attempts: RequestInit[] = [];
   const client = createNanoFetchClient({ baseUrl, apiKey: "key", async requestFetch(url, init) {

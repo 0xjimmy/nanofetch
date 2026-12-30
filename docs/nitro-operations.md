@@ -1,0 +1,169 @@
+# Check a V1 Nitro release in an isolated stage
+
+Use a separate V1 configuration and a new stage for each rollout. Keep the beta configuration, origin and database unchanged.
+Do not use a production hostname, a public ingress rule or an enclave in debug mode.
+
+## Build the collector
+
+Use a Linux builder with the same architecture as the collector. Install Docker, jq and the reviewed Nitro CLI.
+Use a Rust builder image with the matching musl target, C toolchain, CMake and binutils.
+Pin the builder by digest. Record the builder, kernel, CLI and Nitro build image versions with the release.
+
+1. Set `NANOFETCH_BUILDER` to the full image reference. Set `NANOFETCH_NITRO_CLI_SHA256` to the approved executable digest without a prefix.
+2. Set `NANOFETCH_CA_BUNDLE` to the reviewed PEM file. Set `NANOFETCH_CA_HASH` and `NANOFETCH_RELEASE_TAG` to the approved 32-byte values. Use lowercase hex with `0x`.
+3. Run `packages/tee/deploy/build.sh .tmp/v1-release` from the repository root. The output directory must be new.
+4. Check the two executable comparisons and the PCR0, PCR1 and PCR2 comparison. Independently repeat the build on a second builder.
+5. Review the exact image digest and measurements before signing the release. Do not copy these measurements into the beta pin file.
+
+The script compares measured content. EIF metadata can differ between builds. Use the exact approved EIF for deployment.
+Confirm both real boot documents against the circuit before release.
+
+## Assemble the deployment
+
+Copy the circuit release files to the same directory. Include `registration.r1cs`, `registration.pk`, `registration.vk`,
+`compact.key`, `Verifier.sol` and the Linux x86-64 `nitro-prover` executable.
+Include every optional file listed in the manifest. The CLI checks each digest before SST uploads files.
+The collector role can read only the parent and EIF prefix. The prover role has a separate prefix and credential.
+
+Use the [V1 verifier manifest](implementation.md#verifier-manifest). Set `releaseAuthority` to the raw Ed25519 public key in lowercase hex with `0x`.
+Use the canonical JSON body as the input to SHA-256 and Ed25519. Save the body as `manifest.json`.
+Save the detached 64-byte signature as `manifest.sig`. Keep the signing key outside the workspace.
+
+Copy the root configuration to `.tmp/v1.json`. Keep the approved CA pin. Set the hosted tier and leave the collector URL empty.
+Add the following fields to the optional deployment section. Replace the angle brackets with approved pins.
+
+```json
+{
+  "name": "nitro-review",
+  "collector": {
+    "provider": "nitro",
+    "architecture": "arm64",
+    "image": "<0x SHA-256 of collector.eif>",
+    "parent": "<0x SHA-256 of nanofetch-parent>",
+    "sessionTtlSeconds": 86400
+  },
+  "verifier": {
+    "directory": ".tmp/v1-release",
+    "manifest": "<0x SHA-256 of canonical manifest body>",
+    "releaseAuthority": "<0x Ed25519 public key>"
+  },
+  "prover": {
+    "runner": "gnark-cpu",
+    "instanceType": "c8a.8xlarge",
+    "market": "spot",
+    "onDemandFallback": true
+  },
+  "renewBeforeSeconds": 900,
+  "autoRegister": []
+}
+```
+
+Check the [supported EC2 sizes](https://docs.aws.amazon.com/enclaves/latest/user/nitro-enclave.html) in the target region.
+For this Arm example, use `aws.instanceType` of `c6g.large`, one enclave CPU and 512 MiB of enclave memory.
+Set `aws.fleet.market` to `spot` or `on-demand` for the collector. A fallback affects only the temporary prover.
+For a GPU prover, set `prover.runner` to `gnark-icicle` and `prover.instanceType` to `g6.2xlarge` or `g5.2xlarge`.
+In `packages/circuits`, run `go build -tags icicle -o nitro-prover ./cmd/prover` with the ICICLE libraries installed.
+
+The gateway caps request duration and transport timeout at 24 seconds. The proxy stops each observation or proof after 26 seconds.
+Qualify the prover with the full circuit under that deadline before rollout.
+Size the prover and renewal margin from the measured startup and proof times. Keep automatic registry publication disabled.
+The gateway requires the V1 SDK verifier and a valid registration proof before it serves observations.
+
+## Check the internal interfaces
+
+Use the [Worker client](../packages/service/src/cloudflare/pool-api.ts) and the [command decoder](../packages/tee/src/wire.rs)
+as the wire contract. Keep these requests off the public gateway. Send JSON with a service bearer token.
+Use a 64-digit lowercase hex job ID without a prefix. Use the [protocol encodings](protocol.md) for hashes, keys and signatures.
+
+1. Read `GET /health`. Check protocol version 2, the replica, boot generation, release tag, CA hash and key inventory.
+2. Send `POST /` to the fleet function with `command`, `jobId`, `market` and `manifestDigest`.
+   Reuse the job ID for `start`, `status` and `release`. Wait for `running` and use the returned ticket in `X-Prover-Ticket`.
+   Check `GET /prover/health` for the expected digest, a loaded key and an idle prover.
+3. Send `POST /observe` with `command` set to `boot`, plus `replicaId`, `bootGeneration`, `sessionGeneration` and `ttlSeconds`.
+   Check [bootUserData](protocol.md#boot-credential). Decode the standard base64 `attestationDocument` and hash the raw COSE bytes with SHA-256.
+   Keep that digest for retries. Do not log the document or the ticket.
+4. Send `POST /prover/prove` with `jobId`, `sessionGeneration`, `manifestDigest`, `evidenceDigest`, `releaseTag`, `caHash`,
+   `keyHash`, `publicKey`, `ttlSeconds` and `attestationDocument`. Check `ok`, `jobId`, `manifestDigest`, `session` and `metrics`.
+   Verify and store the session before releasing the prover. Require a 576-byte registration proof.
+5. For `activate` and `retire`, send the three generation identifiers and `keyHash` to `POST /observe` with the command.
+   For `collect`, also send `jobId`, `attemptGeneration`, `policyHash`, `policy` and `programLimits`.
+   The attempt limits cover JSON depth, expression depth, steps, array bytes and payload bytes.
+   Check all echoed identifiers, the selected key, the signed result and the buyer cutoff before settlement.
+
+## Configure optional registry publication
+
+Use an empty `autoRegister` list for local verification only.
+For publication, set `deployment.publisher` to a private Cloudflare Worker service in the same account.
+Give the signing service its own credentials and release pins. Keep chain keys out of the gateway.
+Each target must match a signed registry. Use `evm:<chainId>:<registryAddress>` or `solana:<cluster>:<programId>`.
+
+The gateway sends `POST /register` through the service binding. The JSON request contains
+`id`, `target`, `manifestDigest` and the verified `session` record. Check the target and proof before signing.
+Use `id` to reconcile an earlier submission. Read the registry again after a reorganization.
+Return `pending` until the registry confirms the exact session times.
+Return a JSON object with `id`, `target`, `deploymentId`, `keyHash`, `issuedAtMs`, `expiresAtMs`,
+`transaction` and `status` equal to `pending` or `confirmed`.
+A missing confirmation does not require a new proof.
+
+## Rehearse and roll back
+
+Run these commands only for an authorized staging trial. A nonzero doctor result stops the trial.
+Exit code 2 requires provider authentication. Never put credentials in the configuration or command arguments.
+
+```sh
+pnpm build
+pnpm nf proof verify --config .tmp/v1.json --json
+pnpm nf doctor --config .tmp/v1.json --tier hosted --stage v1-review --json
+pnpm nf secrets ensure --config .tmp/v1.json --stage v1-review
+pnpm nf deploy --config .tmp/v1.json --stage v1-review --stop-after-verify
+```
+
+Check that the collector stops after the health check. This check alone does not qualify a release.
+For an authorized continuous service test, start the stage collector. This incurs EC2 charges until you stop it.
+
+```sh
+pnpm nf fleet status --config .tmp/v1.json --stage v1-review
+pnpm nf fleet start --config .tmp/v1.json --stage v1-review --yes
+```
+
+Submit an authorized observation or configure an approved schedule to start registration. Health reads cannot start a prover.
+Verify two policies with one key.
+Confirm that a renewal uses one proof. Interrupt a Spot prover and verify one On-Demand attempt.
+Check the old key during handover. Verify that the old key rejects new work after activation.
+Inspect the stage for running provers after each trial. The scheduled cleanup function checks for expired hosts every minute.
+
+Stop the trial after the last observation. This also terminates the temporary prover.
+
+```sh
+pnpm nf fleet stop --config .tmp/v1.json --stage v1-review --yes
+pnpm nf fleet status --config .tmp/v1.json --stage v1-review
+```
+
+For rollback, keep the previous verified stage available. Direct the test client back to its original endpoint.
+Check its signed observations and history before you remove the replacement.
+Do not restore signing keys or copy unscoped archive rows into a trusted deployment.
+
+```sh
+pnpm nf doctor --config .tmp/v1.json --tier hosted --stage v1-review --json
+pnpm nf destroy --config .tmp/v1.json --stage v1-review --yes
+```
+
+Confirm that the stage has no remaining instances, volumes, interfaces or artifact bucket.
+Preserve the approved manifest and release artifacts outside the stage.
+
+## Measure the trial
+
+Record each collector start, proof attempt, release, renewal and missed collection. Compare scheduled intervals with the archived observation times.
+Keep gaps in the report. Include Spot failures and the time until EC2 confirms termination.
+Set the renewal margin from cold starts, key loading, proving, verification, a retry, publication and clock skew.
+
+Use the rates for the selected region and the measured billable seconds for each attempt.
+
+```sh
+pnpm nf cost --config .tmp/v1.json --collector-usd-hour "$COLLECTOR_RATE" \
+  --prover-usd-hour "$PROVER_RATE" --prover-seconds "$PROVER_SECONDS" \
+  --fallback-usd-hour "$FALLBACK_RATE" --fallback-seconds "$FALLBACK_SECONDS"
+```
+
+The estimate covers 30 days of EC2 compute. The fallback case adds one On-Demand attempt to every cycle.
+Reconcile the trial with provider bills. Include storage, public IPs, network, Worker, database and registry fees.

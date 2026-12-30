@@ -1,4 +1,4 @@
-import { loadConfig, type DeploymentTier } from "./config.ts";
+import { loadConfig, requireDeployment, type DeploymentTier, type NanoFetchConfig } from "./config.ts";
 import { flagBool, flagString, parseArgs, printJson } from "./exec.ts";
 
 // Reference hourly prices in USD. The default host uses the dated Spot quote below.
@@ -153,12 +153,44 @@ export function estimateCost(input: {
   };
 }
 
+// Use the operator's rates and measured billable time. The beta rate table has no split prover.
+export function fleetCost(config: NanoFetchConfig, flags: Map<string, string | boolean>) {
+  const { collector, prover, renewBeforeSeconds } = requireDeployment(config);
+  function input(name: string, max = Number.MAX_SAFE_INTEGER) {
+    const text = flagString(flags, name) ?? "";
+    const value = Number(text);
+    if (!/^\d+(?:\.\d+)?$/.test(text) || !Number.isFinite(value) || value <= 0 || value > max) {
+      throw new Error("Supply a positive --" + name + " for the V1 estimate.");
+    }
+    return value;
+  }
+  const hours = 30 * 24;
+  const cycle = collector.sessionTtlSeconds - renewBeforeSeconds;
+  const registrations = Math.ceil(hours * 3600 / cycle);
+  const collectorUsd = input("collector-usd-hour") * hours;
+  const proverUsd = input("prover-usd-hour") * input("prover-seconds", cycle) * registrations / 3600;
+  const fallback = prover.market === "spot" && prover.onDemandFallback;
+  const extraUsd = fallback ? input("fallback-usd-hour") * input("fallback-seconds", cycle) * registrations / 3600 : 0;
+  const cents = (x: number) => Number(x.toFixed(2));
+  return {
+    currency: "USD", days: 30, registrations, collector: config.aws.instanceType, prover: prover.instanceType,
+    collectorUsd: cents(collectorUsd), proverUsd: cents(proverUsd), computeUsd: cents(collectorUsd + proverUsd),
+    ...(fallback && { computeWithFallbackEveryCycleUsd: cents(collectorUsd + proverUsd + extraUsd) }),
+    scope: "EC2 compute only. Assumes continuous service and no restarts. Add storage, networking, cloud services and registry fees.",
+  };
+}
+
 export async function handleCostCommand(argv: readonly string[]): Promise<number> {
   const { flags } = parseArgs(argv);
   if (flagBool(flags, "help")) {
     console.log(`Usage: pnpm nf cost [options]
 
 Options:
+  --collector-usd-hour <rate>         V1 collector hourly rate
+  --prover-usd-hour <rate>            V1 primary prover hourly rate
+  --prover-seconds <seconds>          Measured billable seconds per registration
+  --fallback-usd-hour <rate>          V1 On-Demand fallback hourly rate when enabled
+  --fallback-seconds <seconds>        Measured extra billable seconds per fallback
   --tier <sandbox|prover-only|hosted>  Deployment tier (defaults to nanofetch.config.json)
   --instance-type <type>               EC2 instance type override (default: c8a.4xlarge)
   --active-hours-per-day <n>           Expected active proving hours per day (default: 1)
@@ -169,6 +201,10 @@ Options:
   }
 
   const { config } = loadConfig(flagString(flags, "config"));
+  if (config.deployment) {
+    printJson(fleetCost(config, flags));
+    return 0;
+  }
   const tier = (flagString(flags, "tier") ?? config.tier) as DeploymentTier;
   if (tier !== "sandbox" && tier !== "prover-only" && tier !== "hosted") {
     console.error(`Invalid tier '${tier}'. Expected sandbox, prover-only, or hosted.`);

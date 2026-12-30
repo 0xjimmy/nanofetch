@@ -1,22 +1,59 @@
 package relation
 
 import (
+	"math/big"
+
+	"github.com/consensys/gnark/constraint/solver"
 	"github.com/consensys/gnark/frontend"
 	"github.com/consensys/gnark/std/lookup/logderivlookup"
 	"github.com/consensys/gnark/std/math/cmp"
 	"github.com/consensys/gnark/std/math/uints"
-	"math/big"
 )
 
 type v = frontend.Variable
+
+func init() { solver.RegisterHint(prefixMaskHint) }
+
+func prefixMaskHint(_ *big.Int, inputs, outputs []*big.Int) error {
+	size := inputs[0]
+	limit := uint64(0)
+	if size.IsUint64() {
+		limit = size.Uint64()
+	}
+	for i, bit := range outputs {
+		if uint64(i) < limit {
+			bit.SetUint64(1)
+		} else {
+			bit.SetUint64(0)
+		}
+	}
+	return nil
+}
+
+// A non-increasing bit vector with sum size has exactly size leading ones.
+func prefixMask(api frontend.API, size v, n int) []v {
+	mask, err := api.Compiler().NewHint(prefixMaskHint, n, size)
+	if err != nil {
+		panic(err)
+	}
+	for i, bit := range mask {
+		api.AssertIsBoolean(bit)
+		if i > 0 {
+			api.AssertIsEqual(api.Mul(bit, api.Sub(1, mask[i-1])), 0)
+		}
+	}
+	api.AssertIsEqual(api.Add(0, 0, mask...), size)
+	return mask
+}
 
 // All cursor positions are sums of byte lengths decoded from the signed message.
 // The comparator bound also covers a malformed 16-bit DER length plus the cursor.
 type reader struct {
 	frontend.API
-	table logderivlookup.Table
-	small *cmp.BoundedComparator
-	pos   v
+	table  logderivlookup.Table
+	small  *cmp.BoundedComparator
+	pos    v
+	tables *sha384Tables
 }
 
 func newReader(api frontend.API, msg []uints.U8) reader {
@@ -26,7 +63,7 @@ func newReader(api frontend.API, msg []uints.U8) reader {
 	}
 	// A zero sentinel for every masked slice element.
 	t.Insert(0)
-	return reader{api, t, cmp.NewBoundedComparator(api, big.NewInt(1<<24), false), 0}
+	return reader{api, t, cmp.NewBoundedComparator(api, big.NewInt(1<<17), false), 0, new(sha384Tables)}
 }
 func (r reader) at(pos v) v { return r.table.Lookup(pos)[0] }
 func (r *reader) take(n int) []v {
@@ -46,12 +83,16 @@ func (r *reader) expect(b ...byte) {
 func (r *reader) text(s string)      { r.expect(byte(0x60 + len(s))); r.expect([]byte(s)...) }
 func (r reader) between(x, lo, hi v) { r.small.AssertIsLessEq(lo, x); r.small.AssertIsLessEq(x, hi) }
 func (r reader) padded(start, size v, budget int) []v {
-	r.between(size, 0, budget)
+	b, _ := r.paddedWithMask(start, size, budget)
+	return b
+}
+func (r reader) paddedWithMask(start, size v, budget int) ([]v, []v) {
+	mask := prefixMask(r.API, size, budget)
 	inds := make([]v, budget)
 	for i := range inds {
-		inds[i] = r.Select(r.small.IsLess(i, size), r.Add(start, i), MaxMessage)
+		inds[i] = r.Select(mask[i], r.Add(start, i), MaxMessage)
 	}
-	return r.table.Lookup(inds...)
+	return r.table.Lookup(inds...), mask
 }
 func number(api frontend.API, b []v) v {
 	var x v = 0

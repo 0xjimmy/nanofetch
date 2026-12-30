@@ -5,8 +5,9 @@ import {
   canonicalJson, hashPolicy, parseObservation, parseSession, type Hash, type HealthResponse, type PublicFeedValue,
 } from "@nanofetch/sdk";
 import { createArchive, type PageRequest } from "../../cloudflare/archive.ts";
-import { admission, collect, isLive } from "../../cloudflare/collector.ts";
+import { admission, collect, coordinator, isLive, type Collected } from "../../cloudflare/collector.ts";
 import { readGatewayConfig, type GatewayConfig, type WorkerEnv } from "../../cloudflare/config.ts";
+import { verifierReady, verifyCollectedObservation } from "../../cloudflare/verifier.ts";
 import { purchase } from "../../cloudflare/purchases.ts";
 import { preview } from "./preview.ts";
 import { error, hash, integer, InvalidRequest, PayloadTooLarge, readObservation, record } from "./validation.ts";
@@ -50,8 +51,7 @@ function historyQuery(query: URLSearchParams, feedHash?: Hash): PageRequest {
 async function health(env: WorkerEnv, config: GatewayConfig): Promise<HealthResponse["collector"]> {
   if (!config.collectorUrl) return "unconfigured";
   try {
-    const coordinator = env.POOL_COORDINATOR.getByName("health:" + config.deployment);
-    const response = await coordinator.fetch("https://pool/health");
+    const response = await coordinator(env, config).fetch("https://pool/health");
     const status = await response.json<{ collector: string }>();
     return response.ok && status.collector === "ready" ? "ready" : "unavailable";
   } catch {
@@ -78,7 +78,7 @@ export function createApiApp() {
   });
 
   app.use("/api/*", async (c, next) => {
-    c.set("config", readGatewayConfig(c.env.NANOFETCH_GATEWAY_CONFIG));
+    c.set("config", readGatewayConfig(c.env.NANOFETCH_GATEWAY_CONFIG, c.env.NANOFETCH_POOL_CONFIG));
     await next();
     applyHeaders(c.req.path, c.res);
   });
@@ -183,19 +183,26 @@ export function createApiApp() {
     const denied = admission(config, work);
     if (denied) return denied;
     const cutoff = input.observedAfterMs;
-    // Freeze a new session with its result so settlement recovery can stage both after a restart.
+    let candidate: Collected | undefined;
+    const eligible = () => !!candidate && Date.now() < deadlineMs && isLive(config, candidate, cutoff) &&
+      (!config.pool || verifierReady(c.env, config.pool.manifestDigest, candidate.result.keyHash));
     const response = await purchase({
-      ...payment(c), product: "observation", terms: canonicalJson(["observe", policyHash, cutoff]),
+      ...payment(c), product: "observation", eligible, terms: canonicalJson(["observe", policyHash, cutoff]),
       async run() {
         const latest = await store.latest(policyHash);
         if (latest && latest.observedAtMs > cutoff) {
           const session = await store.session(latest.keyHash);
-          if (session && Date.now() < deadlineMs && isLive(config, { result: latest, session }, cutoff)) {
+          if (session && config.pool && verifierReady(c.env, config.pool.manifestDigest) &&
+              (await verifyCollectedObservation({ env: c.env, ...work, result: latest, session })).ok &&
+              Date.now() < deadlineMs && isLive(config, { result: latest, session }, cutoff)) {
+            candidate = { result: latest, session };
             return Response.json({ result: latest });
           }
         }
         const item = await collect(c.env, config, work, cutoff, deadlineMs);
-        return item instanceof Response ? item : Response.json(item);
+        if (item instanceof Response) return item;
+        candidate = item;
+        return Response.json(item);
       },
       async stage(body, claim) {
         const item: unknown = JSON.parse(body);

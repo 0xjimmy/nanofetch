@@ -22,6 +22,7 @@ Keep the running service on `main` until both chains pass the release tests.
 | [HTTP API](api.md) | Live results, history, public data and payment |
 | [Gateway and fleet](gateway.md) | Sharing, storage, scheduling and recovery |
 | [Implementation plan](implementation.md) | File tree, configuration, CLI and consistency tests |
+| [Nitro operations](nitro-operations.md) | Build checks, stage isolation, renewal and rollback |
 | [Research](research/README.md) | Measurements, cost assumptions and later experiments |
 
 ## Review one example

@@ -2,6 +2,7 @@ package relation
 
 import (
 	"github.com/consensys/gnark/frontend"
+	"github.com/consensys/gnark/std/lookup/logderivlookup"
 	"github.com/consensys/gnark/std/math/uints"
 )
 
@@ -15,25 +16,69 @@ func constantWord(value uint64) (word bitWord) {
 	return word
 }
 
-func sigma(api frontend.API, word bitWord, a, b, c int, shiftLast bool) frontend.Variable {
-	var out bitWord
-	for i := range out {
+type sha384Tables struct {
+	xor, maj, ch logderivlookup.Table
+}
+
+// All copies of the reader share these tables, including the certificate cursors.
+func (t *sha384Tables) init(api frontend.API) {
+	t.xor, t.maj, t.ch = logderivlookup.New(api), logderivlookup.New(api), logderivlookup.New(api)
+	for idx := range 4096 {
+		var xor, maj, ch int
+		for j := range 6 {
+			d := (idx >> (2 * j)) & 3
+			xor |= (d & 1) << j
+			maj |= (d >> 1) << j
+		}
+		for j := range 4 {
+			d := (idx >> (3 * j)) & 7
+			e, f, g := d>>2, (d>>1)&1, d&1
+			ch |= ((e & f) | ((1 - e) & g)) << j
+		}
+		t.xor.Insert(xor)
+		t.maj.Insert(maj)
+		t.ch.Insert(ch)
+	}
+}
+
+// Each 12-bit index packs six bit sums or four ordered bit triples.
+// The table returns one bit per digit, with the low bit first.
+func lookupWord(api frontend.API, table logderivlookup.Table, digitBits int, digits [64]v) v {
+	width := 12 / digitBits
+	chunks := make([]v, (64+width-1)/width)
+	for k := range chunks {
+		var chunk v = 0
+		for j := range min(width, 64-k*width) {
+			chunk = api.Add(chunk, api.Mul(digits[k*width+j], 1<<(digitBits*j)))
+		}
+		chunks[k] = chunk
+	}
+	var word v = 0
+	for k, out := range table.Lookup(chunks...) {
+		word = api.Add(word, api.Mul(out, uint64(1)<<(width*k)))
+	}
+	return word
+}
+
+func sigma(api frontend.API, tbl *sha384Tables, word bitWord, a, b, c int, shiftLast bool) v {
+	var sums [64]v
+	for i := range sums {
 		z := word[(i+c)%64]
 		if shiftLast && i+c >= 64 {
 			z = 0
 		}
-		out[i] = api.Xor(api.Xor(word[(i+a)%64], word[(i+b)%64]), z)
+		sums[i] = api.Add(word[(i+a)%64], word[(i+b)%64], z)
 	}
-	return api.FromBinary(out[:]...)
+	return lookupWord(api, tbl.xor, 2, sums)
 }
 
-func chooseAndMajority(api frontend.API, a, b, c, e, f, g bitWord) (frontend.Variable, frontend.Variable) {
-	var choose, majority bitWord
-	for i := range choose {
-		choose[i] = api.Select(e[i], f[i], g[i])
-		majority[i] = api.Select(api.Xor(a[i], b[i]), c[i], a[i])
+func chooseAndMajority(api frontend.API, tbl *sha384Tables, a, b, c, e, f, g bitWord) (v, v) {
+	var triples, sums [64]v
+	for i := range triples {
+		triples[i] = api.Add(api.Mul(4, e[i]), api.Mul(2, f[i]), g[i])
+		sums[i] = api.Add(a[i], b[i], c[i])
 	}
-	return api.FromBinary(choose[:]...), api.FromBinary(majority[:]...)
+	return lookupWord(api, tbl.ch, 3, triples), lookupWord(api, tbl.maj, 2, sums)
 }
 
 // Each caller bounds the unsigned sum before discarding its carry bits.
@@ -43,22 +88,34 @@ func lowWord(api frontend.API, sum frontend.Variable, width int) bitWord {
 
 // The caller supplies zero bytes after length. Select the SHA-384 state
 // after the block that contains the 128-bit bit count.
-func sha384(r reader, msg []v, length v) []v {
-	api := r.API
-	r.between(length, 0, len(msg))
+func sha384(r reader, msg []v, length v, mask []v) []v {
+	api, tbl := r.API, r.tables
+	if tbl.xor == nil {
+		tbl.init(api)
+	}
+	if mask == nil {
+		mask = prefixMask(api, length, len(msg))
+	}
 	maxBlocks := (len(msg)+16)/128 + 1
 	bits := api.ToBinary(api.Add(length, 16), 16)
 	last := api.FromBinary(bits[7:]...)
 	count := bigEndian(api, api.Mul(length, 8), 8)
+	isLast := make([]v, maxBlocks)
+	for block := range isLast {
+		isLast[block] = api.IsZero(api.Sub(last, block))
+	}
 	input := make([]uints.U8, 128*maxBlocks)
+	var prev v = 1
 	for i := range input {
-		var x v = 0
+		var x, curr v = 0, 0
 		if i < len(msg) {
-			x = msg[i]
+			x, curr = msg[i], mask[i]
 		}
-		x = api.Add(x, api.Mul(128, api.IsZero(api.Sub(length, i))))
+		// The mask falls from one to zero at the first padding byte.
+		x = api.Add(x, api.Mul(128, api.Sub(prev, curr)))
+		prev = curr
 		if i%128 >= 120 {
-			x = api.Add(x, api.Mul(api.IsZero(api.Sub(last, i/128)), count[i%8]))
+			x = api.Add(x, api.Mul(isLast[i/128], count[i%8]))
 		}
 		input[i] = uints.U8{Val: x}
 	}
@@ -81,27 +138,26 @@ func sha384(r reader, msg []v, length v) []v {
 			schedule[i] = api.FromBinary(words[i][:]...)
 		}
 		for i := 16; i < 80; i++ {
-			x := sigma(api, words[i-15], 1, 8, 7, true)
-			y := sigma(api, words[i-2], 19, 61, 6, true)
+			x := sigma(api, tbl, words[i-15], 1, 8, 7, true)
+			y := sigma(api, tbl, words[i-2], 19, 61, 6, true)
 			words[i] = lowWord(api, api.Add(schedule[i-16], x, schedule[i-7], y), 66)
 			schedule[i] = api.FromBinary(words[i][:]...)
 		}
 		a, b, c, d, e, f, g, h := state[0], state[1], state[2], state[3], state[4], state[5], state[6], state[7]
 		for i := range schedule {
-			choose, majority := chooseAndMajority(api, a, b, c, e, f, g)
-			t1 := api.Add(api.FromBinary(h[:]...), sigma(api, e, 14, 18, 41, false), choose, roundConstants[i], schedule[i])
+			choose, majority := chooseAndMajority(api, tbl, a, b, c, e, f, g)
+			t1 := api.Add(api.FromBinary(h[:]...), sigma(api, tbl, e, 14, 18, 41, false), choose, roundConstants[i], schedule[i])
 			newE := lowWord(api, api.Add(api.FromBinary(d[:]...), t1), 67)
-			newA := lowWord(api, api.Add(t1, sigma(api, a, 28, 34, 39, false), majority), 67)
+			newA := lowWord(api, api.Add(t1, sigma(api, tbl, a, 28, 34, 39, false), majority), 67)
 			a, b, c, d, e, f, g, h = newA, a, b, c, newE, e, f, g
 		}
 		for i, v := range [8]bitWord{a, b, c, d, e, f, g, h} {
 			state[i] = lowWord(api, api.Add(api.FromBinary(state[i][:]...), api.FromBinary(v[:]...)), 65)
 		}
-		active := api.IsZero(api.Sub(last, block))
 		for i := range result {
 			offset := (7 - i%8) * 8
 			octet := api.FromBinary(state[i/8][offset : offset+8]...)
-			result[i] = api.Add(result[i], api.Mul(active, octet))
+			result[i] = api.Add(result[i], api.Mul(isLast[block], octet))
 		}
 		input = input[128:]
 	}

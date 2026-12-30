@@ -1,0 +1,230 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nanofetch.dev/schemas/verifier-manifest.schema.json",
+  "title": "NanoFetch v1 verifier manifest body",
+  "$defs": {
+    "positive": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+    "text": {"type": "string", "pattern": "\\S"},
+    "hash": {"type": "string", "pattern": "^0x[0-9a-f]{64}$"},
+    "pcr": {"type": "string", "pattern": "^0x[0-9a-f]{96}$", "not": {"const": "0x000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}},
+    "address": {"type": "string", "pattern": "^0x[0-9a-f]{40}$"}
+  },
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["manifestVersion", "releaseAuthority", "activation", "collector", "session", "proof", "consumers", "offline"],
+  "properties": {
+    "manifestVersion": {"const": 1},
+    "releaseAuthority": {"$ref": "#/$defs/text"},
+    "activation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["activeFromMs", "retireAtMs"],
+      "properties": {
+        "activeFromMs": {"$ref": "#/$defs/positive"},
+        "retireAtMs": {"$ref": "#/$defs/positive"},
+        "distrustFromMs": {"$ref": "#/$defs/positive"},
+        "historicalIntervals": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["fromMs", "toMs"],
+            "properties": {
+              "fromMs": {"$ref": "#/$defs/positive"},
+              "toMs": {"$ref": "#/$defs/positive"}
+            }
+          }
+        }
+      }
+    },
+    "collector": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "provider", "evidenceKind", "releaseTag", "rootDerSha256", "pcrs", "imageSha256",
+        "caBundleSha256", "deploymentId", "maxSessionTtlSeconds"
+      ],
+      "properties": {
+        "provider": {"const": "nitro"},
+        "evidenceKind": {"const": 1},
+        "releaseTag": {"$ref": "#/$defs/hash"},
+        "rootDerSha256": {"$ref": "#/$defs/hash"},
+        "pcrs": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["pcr0", "pcr1", "pcr2"],
+          "properties": {
+            "pcr0": {"$ref": "#/$defs/pcr"},
+            "pcr1": {"$ref": "#/$defs/pcr"},
+            "pcr2": {"$ref": "#/$defs/pcr"}
+          }
+        },
+        "imageSha256": {"$ref": "#/$defs/hash"},
+        "caBundleSha256": {"$ref": "#/$defs/hash"},
+        "deploymentId": {"$ref": "#/$defs/hash"},
+        "maxSessionTtlSeconds": {"type": "integer", "minimum": 1, "maximum": 4294967295}
+      }
+    },
+    "session": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sigSuite", "blsSuite", "signatureEncoding", "publicKeyEncoding",
+        "publicKeyBytes", "signatureBytes", "receiptBytes", "domains"
+      ],
+      "properties": {
+        "sigSuite": {"const": "bls12381-g1-min-sig-v1"},
+        "blsSuite": {"const": "BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_NUL_"},
+        "signatureEncoding": {"const": "eip2537-g1-128"},
+        "publicKeyEncoding": {"const": "eip2537-g2-256"},
+        "publicKeyBytes": {"const": 256},
+        "signatureBytes": {"const": 128},
+        "receiptBytes": {"const": 176},
+        "domains": {
+          "const": {
+            "boot": "nanofetch:boot:v1",
+            "deployment": "nanofetch:deployment:v1",
+            "register": "nanofetch:register:v1",
+            "receipt": "nanofetch:receipt:v1",
+            "policy": "nanofetch:policy:v1",
+            "spec": "nanofetch:spec:v1",
+            "feed": "nanofetch:feed:v1"
+          }
+        }
+      }
+    },
+    "proof": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "scheme", "profileId", "curve", "proofEncoding", "proofBytes", "publicInputs",
+        "commitments", "commitmentHash", "constraints", "domainSize", "toolchain", "setup", "artifacts"
+      ],
+      "properties": {
+        "scheme": {"const": "gnark-groth16-bls12381-pedersen1-v1"},
+        "profileId": {"const": "nitro-register-gnark-groth16-bls12-381-1"},
+        "curve": {"const": "bls12-381"},
+        "proofEncoding": {"const": "bls12-381-gnark-solidity-576"},
+        "proofBytes": {"const": 576},
+        "publicInputs": {"const": ["sessionIdHi", "sessionIdLo"]},
+        "commitments": {"const": 1},
+        "commitmentHash": {"const": "keccak256-mod-fr"},
+        "constraints": {"type": "integer", "exclusiveMinimum": 2097152, "exclusiveMaximum": 4194304},
+        "domainSize": {"const": 4194304},
+        "toolchain": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["go", "gnark", "gnarkCrypto"],
+          "properties": {
+            "go": {"$ref": "#/$defs/text"},
+            "gnark": {"$ref": "#/$defs/text"},
+            "gnarkCrypto": {"$ref": "#/$defs/text"},
+            "solc": {"$ref": "#/$defs/text"},
+            "solanaPlatformTools": {"$ref": "#/$defs/text"}
+          }
+        },
+        "setup": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["phase1Sha256", "phase2Sha256"],
+          "properties": {
+            "phase1Source": {"const": "filecoin-challenge-19"},
+            "phase1Sha256": {"$ref": "#/$defs/hash"},
+            "phase1Beacon": {"$ref": "#/$defs/hash"},
+            "phase2Sha256": {"$ref": "#/$defs/hash"},
+            "phase2Beacon": {"$ref": "#/$defs/hash"}
+          }
+        },
+        "artifacts": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["registration.r1cs", "registration.pk", "registration.vk", "compact.key", "Verifier.sol"],
+          "properties": {
+            "registration.r1cs": {"$ref": "#/$defs/hash"},
+            "registration.pk": {"$ref": "#/$defs/hash"},
+            "registration.pk.raw": {"$ref": "#/$defs/hash"},
+            "registration.vk": {"$ref": "#/$defs/hash"},
+            "compact.key": {"$ref": "#/$defs/hash"},
+            "vk.json": {"$ref": "#/$defs/hash"},
+            "Verifier.sol": {"$ref": "#/$defs/hash"},
+            "ceremony.json": {"$ref": "#/$defs/hash"},
+            "nitro-prover": {"$ref": "#/$defs/hash"}
+          }
+        }
+      }
+    },
+    "consumers": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["evm", "solana"],
+      "properties": {
+        "evm": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["chainId", "registryAddress", "verifierAddress", "verifierCodeHash"],
+            "properties": {
+              "chainId": {"$ref": "#/$defs/positive"},
+              "registryAddress": {"$ref": "#/$defs/address"},
+              "verifierAddress": {"$ref": "#/$defs/address"},
+              "verifierCodeHash": {"$ref": "#/$defs/hash"},
+              "minConfirmations": {"$ref": "#/$defs/positive"}
+            }
+          }
+        },
+        "solana": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["cluster", "programId"],
+            "properties": {
+              "cluster": {"$ref": "#/$defs/text"},
+              "programId": {"type": "string", "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"},
+              "commitment": {"enum": ["confirmed", "finalized"]}
+            }
+          }
+        }
+      }
+    },
+    "offline": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["compactKeyEncoding", "vectorsSha256", "trustUpdateSource", "revokedKeys", "revokedReleases"],
+      "properties": {
+        "compactKeyEncoding": {"const": "bls12-381-unpadded-c0c1-1440"},
+        "vectorsSha256": {"$ref": "#/$defs/hash"},
+        "trustUpdateSource": {"$ref": "#/$defs/text"},
+        "revokedKeys": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["keyHash", "revokedAtMs", "effectiveCutoffMs"],
+            "properties": {
+              "keyHash": {"$ref": "#/$defs/hash"},
+              "revokedAtMs": {"$ref": "#/$defs/positive"},
+              "effectiveCutoffMs": {"$ref": "#/$defs/positive"}
+            }
+          }
+        },
+        "revokedReleases": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["releaseTag", "revokedAtMs", "effectiveCutoffMs"],
+            "properties": {
+              "releaseTag": {"$ref": "#/$defs/hash"},
+              "revokedAtMs": {"$ref": "#/$defs/positive"},
+              "effectiveCutoffMs": {"$ref": "#/$defs/positive"}
+            }
+          }
+        }
+      }
+    }
+  }
+}

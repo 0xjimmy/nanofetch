@@ -7,10 +7,71 @@ It does not depend on Cloudflare, Preact, or Hono.
 The SDK exports the `Address`, `Hash`, `Hex`, and `AbiParameter` types from `viem`.
 Use `toViemAbiParameter(policy.program.outputs)` to get the tuple parameter for the result.
 
-**A payment can settle before verification fails.** The SDK cannot yet verify BLS12-381 signatures or Groth16 registration proofs.
-It rejects every signed observation and every history page that contains signed results.
-After time and payload checks, a missing proof gives `MISSING_REGISTRATION_PROOF`.
-A supplied proof gives `VERIFIER_UNAVAILABLE`. Public feed values have no signature.
+**A payment can settle before verification fails.** Configure trust before you buy a signed result.
+Public feed values have no signature. The SDK uses Noble Curves for BLS12-381 and Groth16.
+No WASM module, network request, or proving key is necessary for local verification.
+
+## Verify signed data
+
+Obtain the signed manifest and compact verification key from your release distributor.
+Verify the detached signature and authority independently. Authenticate the manifest digest and the expected policy hash.
+Never read trust settings from an observation response.
+
+In this example, your application supplies `trusted-release.ts`. It exports the unsigned manifest body as `manifest`,
+the expected `policyHash`, and `pins` with these fields.
+
+| Field | Value |
+| --- | --- |
+| `releaseAuthority` | The expected authority identifier |
+| `manifestDigest` | SHA-256 of the canonical JSON body without the detached signature |
+| `compactKey` | The complete 1,440-byte verification key |
+
+Use lowercase hex with a `0x` prefix for binary fields.
+The SDK checks the manifest digest, deployment ID, suite, key digest, and key points before use.
+A missing trust context cannot verify signed data.
+
+```ts
+import { createNanoFetchClient, createPolicyVerifier, createVerifierTrust } from "@nanofetch/sdk";
+import { manifest, pins, policyHash } from "./trusted-release";
+
+const trust = createVerifierTrust(manifest, pins);
+const api = createNanoFetchClient({ baseUrl: "https://gateway.example", trust });
+const policy = await api.getPolicy(policyHash);
+const verifier = await createPolicyVerifier(policy, trust);
+const observedAfterMs = Date.now() - 10_000;
+const result = await api.observe({ policyHash, observedAfterMs });
+const session = await trust.resolveSession(result.keyHash, api.getSession);
+const check = verifier.verifyLive(result, session, { observedAfterMs });
+if (!check.ok) throw new Error(check.error);
+console.log(check.values);
+```
+
+The client already checks each paid response. The example repeats the live check to decode the values at use time.
+For historical data, pass the archived trust context as `historyTrust` to the client.
+Use `verifyHistory` with a verifier for that context. Supply authenticated historical intervals and current revocation cutoffs.
+Replace the context when trust changes. Do not use historical values for live updates.
+
+Each context caches up to 128 verified sessions. It checks the key hash, signature, and time limits on each receipt.
+To use an on-chain registry, supply a `TrustedRegistry` as the third argument to `createVerifierTrust`.
+The adapter must check the pinned chain, deployment, registry, code, and confirmation policy.
+On Solana, also check the account address, owner, and data length.
+Return an entry with both session times and a synchronous `isConfirmed()` that tracks confirmation loss.
+A confirmed conflict stops verification. Missing or unconfirmed entries and lookup failures require a local proof.
+A new context starts with an empty cache.
+
+## Submit a session
+
+Call `submitRegistration(trust, session, publisher)` once for each target.
+Your `Publisher` reads the confirmed registry entry, signs locally, and broadcasts the signed bytes.
+Return `undefined` from `read` only if the entry is absent. Throw on a failed read.
+The helper skips matching times and rejects conflicts. A submitted transaction still needs confirmation.
+
+Use `registryAbi` with viem. For Solana, supply the payer address in the target.
+Include all accounts, budget instructions, and signatures before returning the bytes from `sign`.
+The helper rejects signed Solana packets over 1,232 bytes before broadcast.
+For the price example, use `encodePriceUpdate` on the EVM or `solanaPriceInstruction` on Solana.
+Call `checkTransaction("solana", signedBytes)` before sending a consumer transaction.
+Your application controls the payload source, uploads, and account cleanup.
 
 ## Read public data
 
@@ -54,7 +115,7 @@ import { createNanoFetchClient } from "@nanofetch/sdk";
 
 const apiKey = process.env.NANOFETCH_API_KEY;
 if (!apiKey) throw new Error("Set NANOFETCH_API_KEY.");
-const client = createNanoFetchClient({ baseUrl: "https://gateway.example", apiKey });
+const client = createNanoFetchClient({ baseUrl: "https://gateway.example", apiKey, trust });
 const [feed] = await client.getFeeds();
 if (feed) {
 	const purchase = client.prepareObservation({
@@ -93,7 +154,7 @@ function adapter(method: "x402" | "mpp"): PaymentAdapter {
 }
 
 const client = createNanoFetchClient({
-	baseUrl: "https://gateway.example",
+	baseUrl: "https://gateway.example", trust,
 	payment: adapter("x402"),
 });
 ```
@@ -129,3 +190,7 @@ For gateway errors, read `NanoFetchError.status`, `.code` and `.message`. Status
 
 Run `pnpm pack` in the SDK directory. This command builds the JavaScript and TypeScript declarations.
 Install the tarball in the consuming project. The workspace uses TypeScript source directly.
+
+Run `bun test/packed.mjs` from the SDK directory to test a clean installation in a temporary directory.
+The script checks the declarations, runs Node, and builds a browser test page.
+Serve the printed directory on loopback and open its index page to run the browser check.

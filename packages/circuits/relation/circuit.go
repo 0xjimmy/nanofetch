@@ -1,45 +1,48 @@
-// Package relation defines the fixed Nitro observation circuit.
+// Package relation defines the V1 Nitro registration circuit.
 package relation
 
 import (
 	"crypto/ecdsa"
-	"github.com/0xjimmy/nanofetch/packages/circuits/statement"
-	"github.com/0xjimmy/nanofetch/packages/tee/protocol"
+	"math/big"
+
+	"github.com/0xjimmy/nanofetch/packages/circuits/nitro"
 	"github.com/consensys/gnark/frontend"
 	"github.com/consensys/gnark/std/hash/sha2"
 	"github.com/consensys/gnark/std/math/cmp"
 	"github.com/consensys/gnark/std/math/uints"
-	"math/big"
 )
 
 const (
-	MaxMessage = 4591
-	MaxCert    = 1024
-	MaxBody    = 896
+	MaxMessage = nitro.MaxMessage
+	MaxCert    = nitro.MaxCert
+	MaxBody    = nitro.MaxBody
 )
 
 type Circuit struct {
-	High      v `gnark:",public"`
-	Low       v `gnark:",public"`
-	Message   [MaxMessage]uints.U8
-	Payload   [statement.MaxCanonical]uints.U8
-	Signature [96]uints.U8
+	High                        v `gnark:",public"`
+	Low                         v `gnark:",public"`
+	Message                     [MaxMessage]uints.U8
+	ReleaseTag, CaHash, KeyHash [32]uints.U8
+	TTLSeconds                  v
+	Signature                   [96]uints.U8
 }
 
 func timeComparator(api frontend.API) *cmp.BoundedComparator {
 	return cmp.NewBoundedComparator(api, new(big.Int).Lsh(big.NewInt(1), 64), false)
 }
-func sha256(api frontend.API, data []v, length v) []v {
+
+func digest(api frontend.API, tag string, parts ...[]v) []v {
 	h, err := sha2.New(api)
 	if err != nil {
 		panic(err)
 	}
-	h.Write(asU8(data))
-	if length == nil {
-		return byteVars(h.Sum())
+	h.Write(uints.NewU8Array([]byte("nanofetch:" + tag + ":v1")))
+	for _, part := range parts {
+		h.Write(asU8(part))
 	}
-	return byteVars(h.FixedLengthSum(length))
+	return byteVars(h.Sum())
 }
+
 func (r *reader) certSpan() span {
 	r.expect(0x59)
 	n := number(r.API, r.take(2))
@@ -48,17 +51,34 @@ func (r *reader) certSpan() span {
 	r.pos = r.end(s)
 	return s
 }
+
+type evidence struct {
+	issued                   v
+	pcrs, userData, rootHash []v
+}
+
 func (c *Circuit) Define(api frontend.API) error {
-	r := newReader(api, c.Message[:])
-	r.expect(0x84)
-	r.text("Signature1")
-	r.expect(0x44, 0xa1, 1, 0x38, 0x22, 0x40, 0x59)
+	att, err := c.verifyNitro(api)
+	if err != nil {
+		return err
+	}
+	c.register(api, att)
+	return nil
+}
+
+// readMessage consumes the complete Sig_structure. A valid one determines a
+// canonical Sign1 envelope with empty unprotected headers and a fixed signature.
+// Even with the optional outer tag this is smaller than MaxDocument.
+func (r *reader) readMessage(msg []v, root []byte) (evidence, [4]span, v, []v) {
+	api := r.API
+	r.expect([]byte(nitro.SigPrefix)...)
 	size := number(api, r.take(2))
 	n := api.Add(r.pos, size)
-	r.between(n, 1, MaxMessage)
-	msg := byteVars(c.Message[:])
+	api.AssertIsDifferent(n, 0)
+	msgMask := prefixMask(api, n, MaxMessage)
+
 	for i, b := range msg {
-		api.AssertIsEqual(api.Mul(r.small.IsLessEq(n, i), b), 0)
+		api.AssertIsEqual(api.Mul(api.Sub(1, msgMask[i]), b), 0)
 		api.ToBinary(b, 8)
 	}
 	r.expect(0xbf)
@@ -76,9 +96,7 @@ func (c *Circuit) Define(api frontend.API) error {
 	r.text("SHA384")
 	r.text("timestamp")
 	r.expect(0x1b)
-	observedBytes := r.take(8)
-	observed := number(api, observedBytes)
-	api.ToBinary(observed, 63)
+	issued := number(api, r.take(8))
 	r.text("pcrs")
 	r.expect(0xb0)
 	var pcrs []v
@@ -96,26 +114,12 @@ func (c *Circuit) Define(api frontend.API) error {
 	leaf := r.certSpan()
 	r.text("cabundle")
 	r.expect(0x84)
-	root, rootHash, err := protocol.ParseAWSNitroRoot()
-	if err != nil {
-		return err
-	}
 	pinned := r.certSpan()
-	api.AssertIsEqual(pinned.size, len(root.Raw))
-	at := r
+	api.AssertIsEqual(pinned.size, len(root))
+	at := *r
 	at.pos = pinned.start
-	at.expect(root.Raw...)
-	point, err := root.PublicKey.(*ecdsa.PublicKey).Bytes()
-	if err != nil {
-		return err
-	}
-	name := make([]byte, 195)
-	copy(name, root.RawSubject)
-	parent := issuer{literal(name), literal(point[1:]), root.NotBefore.UnixMilli(), root.NotAfter.UnixMilli()}
-	for i := 0; i < 3; i++ {
-		parent = r.certificate(r.certSpan(), parent, i)
-	}
-	parent = r.certificate(leaf, parent, 3)
+	at.expect(root...)
+	chain := [4]span{r.certSpan(), r.certSpan(), r.certSpan(), leaf}
 	r.text("public_key")
 	r.expect(0xf6)
 	r.text("user_data")
@@ -126,34 +130,53 @@ func (c *Circuit) Define(api frontend.API) error {
 	r.pos = api.Add(r.pos, 32)
 	r.expect(0xff)
 	api.AssertIsEqual(r.pos, n)
-	signature := byteVars(c.Signature[:])
-	verifySignature(api, parent.key, sha384(r, msg, n), signature[:48], signature[48:])
-	clock := timeComparator(api)
-	clock.AssertIsLessEq(parent.from, observed)
-	clock.AssertIsLessEq(observed, parent.until)
-	p := byteVars(c.Payload[:])
-	length := api.Add(protocol.PayloadHeaderBytes, number(api, p[179:181]))
-	r.between(length, protocol.PayloadHeaderBytes, len(p))
-	for i, b := range p {
-		api.ToBinary(b, 8)
-		if i >= protocol.PayloadHeaderBytes {
-			api.AssertIsEqual(api.Mul(r.small.IsLessEq(length, i), b), 0)
-		}
+	return evidence{issued: issued, pcrs: pcrs, userData: userData}, chain, n, msgMask
+}
+
+func (c *Circuit) verifyNitro(api frontend.API) (evidence, error) {
+	root, rootHash, err := nitro.Root()
+	if err != nil {
+		return evidence{}, err
 	}
-	equal(api, p[:2], literal([]byte{0, byte(protocol.ProtocolVersion)}))
-	start := number(api, p[130:138])
-	api.AssertIsDifferent(start, 0)
-	clock.AssertIsLessEq(start, observed)
-	source := number(api, p[139:147])
-	api.AssertIsEqual(p[138], api.Sub(1, api.IsZero(source)))
-	nonzero(api, p[147:179])
-	label := literal([]byte("nanofetch:observe:v2"))
-	equal(api, userData, sha256(api, join(label, p), api.Add(len(label), length)))
-	policy := sha256(api, join(literal([]byte("nanofetch:policy:v2")), p[:2], literal(rootHash[:]), pcrs, p[98:130], p[34:98]), nil)
-	label = literal([]byte(statement.ResultDomain))
-	result := sha256(api, join(label, p[130:138], observedBytes, p[138:]), api.Add(length, len(label)+8-130))
-	digest := sha256(api, join(literal([]byte(statement.StatementDomain)), policy, p[2:34], result, bigEndian(api, parent.from, 8), bigEndian(api, parent.until, 8)), nil)
-	api.AssertIsEqual(c.High, number(api, digest[:16]))
-	api.AssertIsEqual(c.Low, number(api, digest[16:]))
-	return nil
+	r := newReader(api, c.Message[:])
+	msg := byteVars(c.Message[:])
+	att, chain, n, msgMask := r.readMessage(msg, root.Raw)
+	att.rootHash = literal(rootHash[:])
+	point, err := root.PublicKey.(*ecdsa.PublicKey).Bytes()
+	if err != nil {
+		return evidence{}, err
+	}
+	name := make([]byte, nitro.MaxName)
+	copy(name, root.RawSubject)
+	parent := issuer{literal(name), literal(point[1:]), literal(root.SubjectKeyId), root.NotBefore.UnixMilli(), root.NotAfter.UnixMilli()}
+	for level, cert := range chain {
+		parent = r.certificate(cert, parent, level)
+	}
+	signature := byteVars(c.Signature[:])
+	verifySignature(api, parent.key, sha384(r, msg, n, msgMask), signature[:48], signature[48:])
+	clock := timeComparator(api)
+	clock.AssertIsLessEq(parent.from, att.issued)
+	clock.AssertIsLessEq(att.issued, parent.until)
+	return att, nil
+}
+
+// The verifier checks its configured cap when reconstructing the public limbs.
+func (c *Circuit) register(api frontend.API, att evidence) {
+	tag, ca, key := byteVars(c.ReleaseTag[:]), byteVars(c.CaHash[:]), byteVars(c.KeyHash[:])
+	for _, b := range join(tag, ca, key) {
+		api.ToBinary(b, 8)
+	}
+	api.AssertIsDifferent(c.TTLSeconds, 0)
+	ttl := bigEndian(api, c.TTLSeconds, 4)
+	api.AssertIsDifferent(att.issued, 0)
+	api.ToBinary(att.issued, 53)
+	expires := api.Add(att.issued, api.Mul(c.TTLSeconds, 1000))
+	api.ToBinary(expires, 53)
+	equal(api, att.userData, digest(api, "boot", tag, ca, key, ttl))
+	deployment := digest(api, "deployment", tag, literal([]byte{0, 1}), att.rootHash, att.pcrs, ca)
+	id := digest(api, "register", deployment, key, bigEndian(api, att.issued, 8), bigEndian(api, expires, 8))
+	api.ToBinary(c.High, 128)
+	api.ToBinary(c.Low, 128)
+	api.AssertIsEqual(c.High, number(api, id[:16]))
+	api.AssertIsEqual(c.Low, number(api, id[16:]))
 }

@@ -1,50 +1,106 @@
-# Beta observation circuit
+# Nitro session registration
 
-NanoFetch uses a separate [session registration circuit](../../docs/protocol.md#registration-proof).
+The [V1 registration circuit](../../docs/protocol.md#registration-proof) proves one session for all policies.
+The enclave keeps the signing secret. The prover receives the public key and the boot evidence.
+The two public inputs are the high and low 128 bits of the session ID, in that order.
 
-The Go circuit checks the Nitro document, certificate chain, enclave payload and public statement. The witness builder reads raw Nitro evidence. The verifier reads a proof envelope, independent pins and an expected challenge.
+## Check the implementation
 
-Run these commands in this directory.
-
-```sh
-go test ./...
-go test -v -tags qualification -timeout 115m ./proof
-go run ./cmd/nitro-proof compile observation.r1cs
-```
-
-From the repository root, run `pnpm proof:qualify` on a Linux build machine before submitting a circuit change. It proves all six saved hardware observations and writes the public test files under `.tmp/`. It loads the published parameters when the variant has release pins. For an unpublished circuit it creates a disposable key.
-
-To verify the saved hardware proof with the native, compact, EVM and Solana verifiers in GitHub Actions, trigger the `CI` workflow manually (`workflow_dispatch` with `run_proof_verification=true`), or run the local qualification commands above. For a circuit update, copy the new `circuit.sha256`, `envelope.json` and public `observation.vk` into `proof/testdata/`. Name the public key `verification-key.bin` and update the test key digest in `TestArchivedHardwareProof`. Review the qualification log and the changed pins together.
-
-The resident worker loads the reviewed R1CS and proving key from an authenticated release. It listens on a private Unix socket. The release manifest pins the Go toolchain, the circuit, the setup transcript, the keys and the consumer artifacts.
+Run these commands in this directory. Use Go 1.26.8 for release builds.
 
 ```sh
-nitro-proof export observation.vk "$VK_SHA256" exported
-nitro-proof verify --vk observation.vk --vk-sha256 "$VK_SHA256" \
-  --policy "$POLICY" --ca-hash "$CA_SHA256" --measurements "$MEASUREMENTS" \
-  --challenge "$CHALLENGE" --historical < observation.json
+go test -short -p 1 ./...
+go test -p 1 ./...
+go build -o nitro-prover ./cmd/prover
 ```
 
-The export command writes the Solidity verifier and the compact key for the Rust and browser consumers. The price consumers accept a policy with one unsigned 128-bit output. An authorized caller issues a challenge. A successful update consumes it and records the latest effective timestamp.
+The short tests check the native Nitro parser, the circuit binding, and the proof codecs.
+The second command also checks the five signatures in the circuit against recorded hardware evidence.
+These recordings contain beta observations. The [test vectors](testdata/v1-vectors/README.md) use disposable keys.
+Neither test qualifies a V1 deployment.
 
-The production release requires independent participants in a circuit-specific setup. The repository has no production manifest or VK pin. The local transcript test uses a small circuit to test the consumer encoding and pairing checks.
-
-Run `nitro-proof finalize TRANSCRIPT_DIR RECORD_SHA256 NEW_DIRECTORY` to verify a ceremony. The input directory contains `observation.r1cs`, `ceremony.json` and the public contribution files. Phase 1 can either bootstrap directly from a pinned BN254 Perpetual Powers of Tau file (`"ptau": { "file": "ppot_0080_23.ptau", "sha256": "..." }`, domain $2^{23}$) or supply a custom `phase1` array plus `phase1Beacon`. Phase 2 always requires a circuit-specific `phase2` contribution list and a distinct 32-byte `phase2Beacon`. Use `nitro-proof phase2-contribute observation.r1cs ppot_0080_23.ptau "$PTAU_SHA256" phase2_0001 [prev_phase2]` to generate each Phase 2 contribution. Review the inputs, the identities of independent contributors and the publication time of each beacon before pinning the record. The command derives parameters only after verifying the `.ptau` pairings and contributions against the circuit.
-
-Run `release/artifacts.sh FINALIZED_DIR TRANSCRIPT_DIR CEREMONY_SHA256` from this directory on Linux. Set `SOLC` to the path of Solidity 0.8.30. Set `SOLANA_PLATFORM_TOOLS` to the extracted Solana platform tools v1.58 directory. The script builds the Go binaries, WASM runtime, Solidity deployment bytecode and Rust program. It writes a candidate manifest and prints its digest and the VK digest. Compare both with the results from an independent build. Serve the files over HTTPS and pin the digests in the variant configuration after review.
-
-For constraint attribution, run `nitro-proof compile observation.r1cs constraints.pprof` and `go tool pprof -top -cum constraints.pprof`. The qualification log includes solver and proof time. To check published parameters, set `NANOFETCH_QUALIFICATION_RELEASE` and `NANOFETCH_MANIFEST_SHA256` before running the qualification test. It compares the current compiled circuit with the reviewed digest.
-
-## Time live proofs on a development host
-
-Build the test worker on Linux. Start it on the EC2 parent with the measured enclave running. Supply a new private directory. The worker prints its disposable VK digest and listens on `worker.sock` in that directory.
+On a prover host, run the following profile check before setup.
 
 ```sh
-cd packages/circuits
-CGO_ENABLED=0 GOTOOLCHAIN=go1.26.8 go test -trimpath -c -tags qualification -o /tmp/nf-test-worker ./cmd/nitro-proof
-NANOFETCH_LIVE_TEST_DIR=/tmp/nf-live GOMAXPROCS=14 /tmp/nf-test-worker -test.run '^TestLiveWorker$' -test.v -test.timeout 0
+NANOFETCH_COMPILE_REGISTRATION=1 go test -p 1 -count=1 -timeout 30m -run '^TestRegistrationCircuitProfile$' -v ./proof
 ```
 
-Point the parent at the test socket and its approved enclave measurements. Give the independent development verifier the public VK and its digest. On the client, set `NANOFETCH_PROVER_URL`, `NANOFETCH_VERIFIER_URL` and `NANOFETCH_VERIFIER_TOKEN`. Set `NANOFETCH_PROVER_TOKEN` if the parent requires it. Use HTTPS or forward both services to loopback.
+Require 2,097,153 to 4,194,303 constraints and a domain of 4,194,304.
+Check that the circuit has two public inputs and one private commitment.
+The circuit checks the signed issuance time, positive uint32 TTL and exact safe expiry.
+The verifier must enforce the deployment TTL cap, reconstruct the session ID and check the public key.
+The commitment challenge uses Keccak-256 over proof bytes 384 through 479.
+The EVM caller must reject infinity and check precompile availability.
 
-Run `pnpm proof:bench --count 100` from the repository root. Each request uses a fresh challenge and the configured default feed. The command reports the first request separately, all warm samples, p50, p95 and peak worker RSS. It leaves the host running. The published release uses the ceremony parameters and the normal authenticated worker.
+## Prepare the ceremony
+
+1. Freeze the reviewed source, dependencies and circuit profile.
+   Run `./nitro-prover compile --out "$work/registration.r1cs"` twice in separate directories.
+   Compare the circuit hash, domain and committed wire count.
+2. Create `ceremony.json` in the transcript directory. Use the fields in [Transcript](release/ceremony.go).
+   Copy `circuitSha256`, `domainSize` and `committedWires` from the compiler output.
+   Each entry in `phase1` and `phase2` contains a local file name and its SHA-256 digest.
+   Use 64 lowercase hex digits without a prefix for transcript digests and beacons.
+3. For Filecoin, set `filecoin` to the file and digest of the complete [challenge](../../docs/research/backends.md#filecoin-import-test).
+   Independently review the original attestations and replay the contributions.
+   The importer checks both file digests and the powers used by gnark. The small sample cannot qualify.
+   Without this field, the ceremony starts a fresh phase one.
+4. Authenticate the current record separately before each contribution.
+   Run `./nitro-prover phase1 --dir "$work" --ceremony-sha256 "$pin" --out "$work/update1"`.
+   Append each update and digest to the record. Publish a fresh unpredictable `phase1Beacon` after phase one closes.
+5. Repeat with `phase2`, new file names and a distinct `phase2Beacon`. Require a public contribution record and secret erasure.
+   Each phase needs at least one honest participant.
+6. Run `./nitro-prover finalize --dir "$work" --ceremony-sha256 "$pin" --out "$release"` with a new output directory.
+   Run `release/artifacts.sh "$release" "$work" "$pin"`. Independent reviewers must reproduce the output hashes.
+
+## Authenticate the release
+
+Prepare the [manifest body](release/verifier-manifest.schema.json) with the reviewed deployment, setup, artifact and consumer pins.
+Use lowercase hex with a `0x` prefix. Pin the exact bytes of each file, including the executable for hosted proving.
+The optional raw proving key needs its own pin. The prover selects it when present.
+
+```sh
+./nitro-prover manifest --dir "$release" < body.json > "$release/manifest.json"
+sha256sum "$release/manifest.json"
+```
+
+The command checks the schema, deployment ID and artifact digests. It writes canonical JSON without a newline.
+The release authority must sign these bytes separately. Verify the detached signature and current trust state before installing the digest.
+Supply the authenticated digest with its `0x` prefix. Mount the release read-only.
+Never accept a pin from the prover request or a result response.
+
+## Run the prover
+
+Use a private authenticated transport. The server uses HTTP behind the transport.
+Supply `NANOFETCH_PROVER_TOKEN` through the secret manager. Both endpoints require bearer authentication.
+
+```sh
+./nitro-prover serve --dir "$release" --manifest-digest "$digest" --listen 127.0.0.1:8081
+```
+
+`GET /health` reports readiness, key loading, busy state and the manifest digest.
+`POST /prove` accepts one [job](cmd/prover/server.go) at a time.
+Use a 64-digit lowercase hex job ID without a prefix, a positive session generation and padded standard base64 for the COSE document.
+The evidence digest covers the decoded bytes. The remaining byte fields use lowercase hex with a `0x` prefix.
+The scheduler must bind the job ID to its lease and generation. Discard replies from superseded jobs.
+Retry a busy response with the same boot evidence. Do not log request bodies.
+
+## Qualify a release
+
+Use private jobs from two Nitro hosts. Keep boot evidence out of the release directory.
+The offline commands check registration at issuance. The HTTP service also requires a live session.
+
+```sh
+./nitro-prover prove --dir "$release" --manifest-digest "$digest" < private-job.json > session.json
+./nitro-prover verify --dir "$release" --manifest-digest "$digest" < session.json
+./qualify.sh "$release" "$digest" < private-job.json
+```
+
+The benchmark reports load time, witness time, the first proof and 100 warm attempts.
+Each proof time includes local verification. The independent verification time is separate.
+Record peak memory, key sizes, CPU model and worker count. Repeat cold starts in new processes.
+Compare available accelerator runners on the same relation and witnesses.
+
+Before promotion, attach the independent audit and setup replay. Run the [release tests](../../docs/implementation.md#release-tests).
+Replay identical bytes on both chains and in Rust, Node and the browser. Record fees, compute, transaction sizes and latency.
+Rehearse rotation, interruption, history, rollback and migration. The beta consumers in this directory do not qualify V1.

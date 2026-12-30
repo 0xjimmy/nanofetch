@@ -1,55 +1,193 @@
-// Package release authenticates circuit artifacts before gnark reads them.
+// Package release authenticates the V1 manifest and the artifacts used by gnark.
 package release
 
 import (
+	"bufio"
+	"bytes"
 	"crypto/sha256"
+	_ "embed"
+	"errors"
 	"fmt"
-	"github.com/0xjimmy/nanofetch/packages/circuits/statement"
-	"github.com/0xjimmy/nanofetch/packages/tee/protocol"
-	g16 "github.com/consensys/gnark/backend/groth16/bn254"
-	"github.com/consensys/gnark/constraint"
-	cs "github.com/consensys/gnark/constraint/bn254"
 	"io"
 	"os"
 	"path/filepath"
+	"sync"
+
+	"github.com/0xjimmy/nanofetch/packages/circuits/nitro"
+	"github.com/0xjimmy/nanofetch/packages/circuits/statement"
+	"github.com/consensys/gnark-crypto/ecc"
+	"github.com/consensys/gnark/backend/groth16"
+	"github.com/consensys/gnark/constraint"
+	"github.com/go-json-experiment/json"
+	"github.com/go-json-experiment/json/jsontext"
+	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
+//go:embed verifier-manifest.schema.json
+var schemaBody []byte
+
+var schema = sync.OnceValues(func() (*jsonschema.Schema, error) {
+	v, err := jsonschema.UnmarshalJSON(bytes.NewReader(schemaBody))
+	if err != nil {
+		return nil, err
+	}
+	c := jsonschema.NewCompiler()
+	const name = "https://nanofetch.dev/schemas/verifier-manifest.schema.json"
+	if err := c.AddResource(name, v); err != nil {
+		return nil, err
+	}
+	return c.Compile(name)
+})
+
+// Manifest retains the fields needed by the prover after full schema validation.
 type Manifest struct {
-	Profile      string            `json:"profileId"`
-	Encoding     string            `json:"proofEncoding"`
-	Gnark        string            `json:"gnark"`
-	Crypto       string            `json:"gnarkCrypto"`
-	Go           string            `json:"go"`
-	Solc         string            `json:"solc"`
-	SolanaTools  string            `json:"solanaPlatformTools"`
-	PublicInputs []string          `json:"publicInputs"`
-	Commitments  int               `json:"commitments"`
-	Files        map[string]string `json:"sha256"`
+	Collector struct {
+		ReleaseTag   string            `json:"releaseTag"`
+		Root         string            `json:"rootDerSha256"`
+		PCRs         map[string]string `json:"pcrs"`
+		CaHash       string            `json:"caBundleSha256"`
+		DeploymentID string            `json:"deploymentId"`
+		MaxTTL       uint32            `json:"maxSessionTtlSeconds"`
+	} `json:"collector"`
+	Activation struct {
+		From     uint64 `json:"activeFromMs"`
+		Until    uint64 `json:"retireAtMs"`
+		Distrust uint64 `json:"distrustFromMs"`
+	} `json:"activation"`
+	Offline struct {
+		Keys []struct {
+			Key string `json:"keyHash"`
+		} `json:"revokedKeys"`
+		Releases []struct {
+			Tag string `json:"releaseTag"`
+		} `json:"revokedReleases"`
+	} `json:"offline"`
+	Proof struct {
+		Constraints int               `json:"constraints"`
+		Toolchain   map[string]string `json:"toolchain"`
+		Artifacts   map[string]string `json:"artifacts"`
+	} `json:"proof"`
+	DeploymentID [32]byte `json:"-"`
 }
 
-func ReadManifest(dir, pin string) (Manifest, error) {
-	var m Manifest
-	b, err := protocol.ReadFileBounded(filepath.Join(dir, "manifest.json"), 65536)
-	if err != nil {
-		return m, err
-	}
-	if fmt.Sprintf("%x", sha256.Sum256(b)) != pin {
-		return m, fmt.Errorf("manifest digest mismatch")
-	}
-	if _, err = protocol.DecodeObject(b, &m); err != nil {
-		return m, err
-	}
-	if m.Profile != statement.Profile || m.Encoding != "bn254-affine-be-384" || m.Gnark != "v0.16.5" || m.Crypto != "v0.22.1-0.20261109214502-1b28c4e97311" || m.Go != "go1.26.8" || m.Solc != "0.8.30+commit.73712a01" || m.SolanaTools != "v1.58" || len(m.PublicInputs) != 2 || m.PublicInputs[0] != "statementHashHi" || m.PublicInputs[1] != "statementHashLo" || m.Commitments != 1 {
-		return m, fmt.Errorf("unsupported proof manifest")
-	}
-	for _, name := range []string{"observation.r1cs", "observation.pk", "observation.vk", "compact.key", "Verifier.sol", "PriceConsumer.sol", "evm.json", "verify.wasm", "wasm_exec.js", "consumer.so", "ceremony.json", "nitro-proof"} {
-		if _, err := protocol.ParseHex32(m.Files[name], name); err != nil {
-			return m, err
+func (m *Manifest) Active(ms uint64) bool {
+	a := m.Activation
+	return ms >= a.From && ms < a.Until && (a.Distrust == 0 || ms < a.Distrust)
+}
+
+func (m *Manifest) Revoked(key string) bool {
+	for _, r := range m.Offline.Keys {
+		if key == r.Key {
+			return true
 		}
 	}
-	return m, nil
+	return false
 }
-func readPinned(dir, name, pin string, obj io.ReaderFrom) error {
+
+func (m *Manifest) validate() error {
+	if m.Proof.Constraints <= 1<<21 {
+		return errors.New("unexpected proving domain")
+	}
+	t := m.Proof.Toolchain
+	if t["gnark"] != "v0.16.5" || t["gnarkCrypto"] != "v0.22.1-0.20261109214502-1b28c4e97311" || t["go"] != "go1.26.8" {
+		return errors.New("unsupported proof toolchain")
+	}
+	if !m.Active(m.Activation.From) {
+		return errors.New("invalid release interval")
+	}
+	c := m.Collector
+	for _, r := range m.Offline.Releases {
+		if r.Tag == c.ReleaseTag {
+			return errors.New("revoked release")
+		}
+	}
+	_, root, err := nitro.Root()
+	if err != nil || c.Root != statement.Hex(root[:]) {
+		return errors.New("unexpected Nitro root")
+	}
+	var tag, ca [32]byte
+	var pcrs [3][48]byte
+	if statement.Decode(tag[:], c.ReleaseTag) != nil || statement.Decode(ca[:], c.CaHash) != nil {
+		return errors.New("invalid deployment pins")
+	}
+	for i, name := range []string{"pcr0", "pcr1", "pcr2"} {
+		if statement.Decode(pcrs[i][:], c.PCRs[name]) != nil || pcrs[i] == ([48]byte{}) {
+			return errors.New("invalid PCR")
+		}
+	}
+	m.DeploymentID = statement.Deployment(tag, root, pcrs, ca)
+	if c.DeploymentID != statement.Hex(m.DeploymentID[:]) {
+		return errors.New("deployment digest mismatch")
+	}
+	return nil
+}
+
+// The deployment supplies a trusted digest after checking the detached signature.
+// Keep the unsigned body separate so its digest never includes itself.
+func ReadManifest(dir, pin string) (*Manifest, error) {
+	f, err := os.Open(filepath.Join(dir, "manifest.json"))
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if pin == "" {
+		return nil, errors.New("missing manifest digest")
+	}
+	return parseManifest(f, pin, nil)
+}
+
+// ExportManifest checks each supplied artifact pin before writing canonical bytes.
+// The caller signs the exported body separately.
+func ExportManifest(dir string, input io.Reader, output io.Writer) error {
+	var canonical jsontext.Value
+	m, err := parseManifest(input, "", &canonical)
+	if err != nil {
+		return err
+	}
+	if err = m.CheckFiles(dir); err != nil {
+		return err
+	}
+	_, err = output.Write(canonical)
+	return err
+}
+
+func parseManifest(f io.Reader, pin string, out *jsontext.Value) (*Manifest, error) {
+	body, err := io.ReadAll(io.LimitReader(f, 65537))
+	if err != nil || len(body) > 65536 {
+		return nil, errors.New("cannot read bounded manifest")
+	}
+	var m Manifest
+	if err := json.Unmarshal(body, &m); err != nil {
+		return nil, err
+	}
+	canonical := jsontext.Value(body)
+	if err := canonical.Canonicalize(); err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256(canonical)
+	if out != nil {
+		*out = canonical
+	} else if pin != statement.Hex(sum[:]) {
+		return nil, errors.New("manifest digest mismatch")
+	}
+	s, err := schema()
+	if err != nil {
+		return nil, err
+	}
+	v, err := jsonschema.UnmarshalJSON(bytes.NewReader(canonical))
+	if err != nil {
+		return nil, err
+	}
+	if err = s.Validate(v); err != nil {
+		return nil, err
+	}
+	if err = m.validate(); err != nil {
+		return nil, err
+	}
+	return &m, nil
+}
+
+func readPinned(dir, name, pin string, read func(io.Reader) (int64, error)) error {
 	f, err := os.Open(filepath.Join(dir, name))
 	if err != nil {
 		return err
@@ -60,78 +198,57 @@ func readPinned(dir, name, pin string, obj io.ReaderFrom) error {
 	if err != nil {
 		return err
 	}
-	if fmt.Sprintf("%x", h.Sum(nil)) != pin {
+	if statement.Hex(h.Sum(nil)) != pin {
 		return fmt.Errorf("%s digest mismatch", name)
+	}
+	if read == nil {
+		return nil
 	}
 	if _, err = f.Seek(0, 0); err != nil {
 		return err
 	}
-	n, err := obj.ReadFrom(f)
+	h.Reset()
+	n, err := read(io.TeeReader(bufio.NewReaderSize(f, 4<<20), h))
 	if err != nil {
 		return err
 	}
-	if n != size {
-		return fmt.Errorf("trailing data in %s", name)
+	if n != size || statement.Hex(h.Sum(nil)) != pin {
+		return fmt.Errorf("trailing or changed data in %s", name)
 	}
 	return nil
 }
-func checkSystem(system *cs.R1CS) error {
-	commitments, ok := system.GetCommitments().(constraint.Groth16Commitments)
-	if !ok || len(commitments) != 1 || len(commitments[0].PublicAndCommitmentCommitted) != 0 || system.GetNbPublicVariables() != 3 {
-		return fmt.Errorf("unsupported circuit inputs or commitments")
+
+func (m *Manifest) CheckFiles(dir string) error {
+	for name, pin := range m.Proof.Artifacts {
+		if err := readPinned(dir, name, pin, nil); err != nil {
+			return err
+		}
 	}
 	return nil
 }
-func LoadProver(dir, pin string) (*cs.R1CS, *g16.ProvingKey, error) {
-	m, err := ReadManifest(dir, pin)
-	if err != nil {
-		return nil, nil, err
-	}
-	var system cs.R1CS
-	if err := readPinned(dir, "observation.r1cs", m.Files["observation.r1cs"], &system); err != nil {
-		return nil, nil, err
-	}
-	pk, err := loadProvingKey(dir, m, &system)
-	return &system, pk, err
+
+func (m *Manifest) LoadVK(dir string) (groth16.VerifyingKey, error) {
+	vk := groth16.NewVerifyingKey(ecc.BLS12_381)
+	return vk, readPinned(dir, "registration.vk", m.Proof.Artifacts["registration.vk"], vk.ReadFrom)
 }
 
-// MatchCompiledCircuit ensures the reviewed parameters correspond to the current Go source.
-func MatchCompiledCircuit(dir, pin string, system *cs.R1CS) (*g16.ProvingKey, []byte, error) {
-	m, err := ReadManifest(dir, pin)
-	if err != nil {
+func (m *Manifest) LoadProver(dir string) (constraint.ConstraintSystem, groth16.ProvingKey, error) {
+	system := groth16.NewCS(ecc.BLS12_381)
+	pins := m.Proof.Artifacts
+	if err := readPinned(dir, "registration.r1cs", pins["registration.r1cs"], system.ReadFrom); err != nil {
 		return nil, nil, err
 	}
-	digest := sha256.New()
-	if _, err = system.WriteTo(digest); err != nil {
+	if system.GetNbConstraints() != m.Proof.Constraints {
+		return nil, nil, errors.New("circuit size mismatch")
+	}
+	pk := groth16.NewProvingKey(ecc.BLS12_381)
+	name, read := "registration.pk", pk.ReadFrom
+	// Only the separately pinned raw key can skip subgroup checks.
+	if pins["registration.pk.raw"] != "" {
+		name, read = "registration.pk.raw", pk.UnsafeReadFrom
+	}
+	if err := readPinned(dir, name, pins[name], read); err != nil {
 		return nil, nil, err
 	}
-	if fmt.Sprintf("%x", digest.Sum(nil)) != m.Files["observation.r1cs"] {
-		return nil, nil, fmt.Errorf("compiled circuit digest mismatch")
-	}
-	pk, err := loadProvingKey(dir, m, system)
-	if err != nil {
-		return nil, nil, err
-	}
-	raw, err := protocol.ReadFileBounded(filepath.Join(dir, "observation.vk"), 65536)
-	if err != nil {
-		return nil, nil, err
-	}
-	if fmt.Sprintf("%x", sha256.Sum256(raw)) != m.Files["observation.vk"] {
-		return nil, nil, fmt.Errorf("verification key digest mismatch")
-	}
-	return pk, raw, nil
-}
-
-func loadProvingKey(dir string, m Manifest, system *cs.R1CS) (*g16.ProvingKey, error) {
-	if err := checkSystem(system); err != nil {
-		return nil, err
-	}
-	var pk g16.ProvingKey
-	if err := readPinned(dir, "observation.pk", m.Files["observation.pk"], &pk); err != nil {
-		return nil, err
-	}
-	if len(pk.CommitmentKeys) != m.Commitments {
-		return nil, fmt.Errorf("setup commitment count differs")
-	}
-	return &pk, nil
+	return system, pk, nil
 }
