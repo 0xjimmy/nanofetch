@@ -92,6 +92,7 @@ export async function nitroPool(cfg: NanoFetchConfig, collectorToken: sst.Secret
 set -euo pipefail
 export AWS_DEFAULT_REGION=${aws.getRegionOutput().name}
 role=${name}
+${name === "Prover" ? "runner=" + prover.runner : ""}
 source_uri=s3://${bucket.bucket}/${prefix}
 parameter=${parameter.name}
 # Credential version ${parameter.version}
@@ -105,7 +106,7 @@ ${script}`;
 
   const parent = host("Collector", 8080, collectorToken.value, ["collector.eif", "nanofetch-parent"]);
   const runner = host("Prover", 8081, proverToken, ["manifest.json", "nitro-prover", "registration.r1cs",
-    "registration.pk", "registration.vk", "compact.key", ...(files.has("registration.pk.raw") ? ["registration.pk.raw"] : [])]);
+    files.has("registration.pk.raw") ? "registration.pk.raw" : "registration.pk", "registration.vk", "compact.key"]);
   const ami = (arch: string) => aws.ssm.getParameterOutput({
     name: "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-" + arch,
   }).value;
@@ -126,7 +127,10 @@ ${script}`;
     userData: parent.userData, userDataReplaceOnChange: true, tags: { ...tags, Role: "collector" }, volumeTags: tags,
   }, { dependsOn: parent.dependsOn, deleteBeforeReplace: true, replaceOnChanges: ["launchTemplate"] });
   const template = new aws.ec2.LaunchTemplate("TemporaryProver", {
-    imageId: ami("x86_64"), instanceType: prover.instanceType, metadataOptions, tags,
+    imageId: prover.runner === "gnark-icicle" ? aws.ssm.getParameterOutput({
+      name: "/aws/service/deeplearning/ami/x86_64/base-oss-nvidia-driver-gpu-amazon-linux-2023/latest/ami-id",
+    }).value : ami("x86_64"),
+    instanceType: prover.instanceType, metadataOptions, tags,
     iamInstanceProfile: { name: runner.profile.name }, instanceInitiatedShutdownBehavior: "terminate",
     networkInterfaces: [{ deviceIndex: 0, subnetId: subnet.id, securityGroups: [runner.sg.id],
       privateIpAddress: "10.42.1.20", associatePublicIpAddress: "true", deleteOnTermination: "true" }],

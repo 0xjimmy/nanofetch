@@ -62,6 +62,19 @@ test("only authenticated, pinned jobs and scheduled events can use EC2", async t
   assert.equal(send.mock.callCount(), 0);
 });
 
+test("only release accepts a previous manifest after rotation", async t => {
+  const { hosts, invoke, call, terminated } = setup(t);
+  const previous = { manifestDigest: "0x" + "c".repeat(64) };
+  const host = instance({ "aws:ec2launchtemplate:version": "6" });
+  hosts.push(host);
+  for (const command of ["start", "status"]) assert.equal((await invoke(event(command, previous))).statusCode, 400);
+  assert.equal((await invoke(event("release", { manifestDigest: "bad" }))).statusCode, 400);
+  assert.equal((await call("release", previous)).state, "pending");
+  assert.deepEqual(terminated, [["i-test"]]);
+  host.State = { Name: "terminated" };
+  assert.equal((await call("release", previous)).state, "released");
+});
+
 test("reports capacity loss separately from an uncertain EC2 result", async t => {
   const spot = setup(t, "InsufficientInstanceCapacity");
   assert.deepEqual(await spot.call("start"), { ok: true, state: "lost" });

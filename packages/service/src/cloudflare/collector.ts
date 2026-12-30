@@ -11,7 +11,7 @@ import { LostAdmission, poolApi, sameBoot, type Work } from "./pool-api.ts";
 import { Renewal } from "./renewal.ts";
 import { verifierReady, verifyCollectedObservation } from "./verifier.ts";
 
-type Collected = { result: ObservationResult; session: SessionRecord };
+export type Collected = { result: ObservationResult; session: SessionRecord };
 type Failure = { status: number; code: string; message: string };
 const unavailable = { status: 503, code: "COLLECTOR_UNAVAILABLE", message: "The observation collector is unavailable." };
 const unconfigured = () => error(503, "COLLECTOR_UNAVAILABLE", "No observation collector is configured for this gateway.");

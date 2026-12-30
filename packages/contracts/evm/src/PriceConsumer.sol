@@ -34,7 +34,10 @@ contract PriceConsumer is ReceiptVerifier {
         if (data.length != 432 + 64) revert InvalidPayload();
         bytes calldata payload = data[432:];
         (value.price, value.tradeTimeMs) = abi.decode(payload, (uint128, uint64));
-        if (keccak256(abi.encode(value.price, value.tradeTimeMs)) != keccak256(payload)) revert InvalidPayload();
-        value.observedAtMs = _verifyLive(data, observedAfterMs > initialCutoffMs ? observedAfterMs : initialCutoffMs);
+        bytes32 payloadHash = keccak256(payload);
+        if (keccak256(abi.encode(value.price, value.tradeTimeMs)) != payloadHash) revert InvalidPayload();
+        value.observedAtMs = _verifyLiveWithHash(
+            data, observedAfterMs > initialCutoffMs ? observedAfterMs : initialCutoffMs, payloadHash
+        );
     }
 }

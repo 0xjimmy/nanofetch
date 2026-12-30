@@ -46,6 +46,12 @@ else
   binary=nitro-prover
   args="serve --listen 0.0.0.0:8081 --dir /opt/nanofetch/release --manifest-digest $manifest"
   extra="RuntimeMaxSec=1200"
+  if [[ ${runner:-gnark-cpu} == gnark-icicle ]]; then
+    extra+=$'\nEnvironment=NANOFETCH_GPU_PIN_KEYS=1 ICICLE_MSM_MAX_WINDOW=13'
+    if [[ -d /opt/nanofetch/release/backend ]]; then
+      extra+=" ICICLE_BACKEND_INSTALL_DIR=/opt/nanofetch/release/backend"
+    fi
+  fi
   after=
   variable=NANOFETCH_PROVER_TOKEN
 fi

@@ -5,7 +5,7 @@ import {
   canonicalJson, hashPolicy, parseObservation, parseSession, type Hash, type HealthResponse, type PublicFeedValue,
 } from "@nanofetch/sdk";
 import { createArchive, type PageRequest } from "../../cloudflare/archive.ts";
-import { admission, collect, coordinator, isLive } from "../../cloudflare/collector.ts";
+import { admission, collect, coordinator, isLive, type Collected } from "../../cloudflare/collector.ts";
 import { readGatewayConfig, type GatewayConfig, type WorkerEnv } from "../../cloudflare/config.ts";
 import { verifierReady, verifyCollectedObservation } from "../../cloudflare/verifier.ts";
 import { purchase } from "../../cloudflare/purchases.ts";
@@ -183,9 +183,11 @@ export function createApiApp() {
     const denied = admission(config, work);
     if (denied) return denied;
     const cutoff = input.observedAfterMs;
-    let eligible = () => false;
+    let candidate: Collected | undefined;
+    const eligible = () => !!candidate && Date.now() < deadlineMs && isLive(config, candidate, cutoff) &&
+      (!config.pool || verifierReady(c.env, config.pool.manifestDigest, candidate.result.keyHash));
     const response = await purchase({
-      ...payment(c), product: "observation", eligible: () => eligible(), terms: canonicalJson(["observe", policyHash, cutoff]),
+      ...payment(c), product: "observation", eligible, terms: canonicalJson(["observe", policyHash, cutoff]),
       async run() {
         const latest = await store.latest(policyHash);
         if (latest && latest.observedAtMs > cutoff) {
@@ -193,13 +195,13 @@ export function createApiApp() {
           if (session && config.pool && verifierReady(c.env, config.pool.manifestDigest) &&
               (await verifyCollectedObservation({ env: c.env, ...work, result: latest, session })).ok &&
               Date.now() < deadlineMs && isLive(config, { result: latest, session }, cutoff)) {
-            eligible = () => Date.now() < deadlineMs && isLive(config, { result: latest, session }, cutoff);
+            candidate = { result: latest, session };
             return Response.json({ result: latest });
           }
         }
         const item = await collect(c.env, config, work, cutoff, deadlineMs);
         if (item instanceof Response) return item;
-        eligible = () => Date.now() < deadlineMs && isLive(config, item, cutoff);
+        candidate = item;
         return Response.json(item);
       },
       async stage(body, claim) {

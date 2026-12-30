@@ -296,21 +296,27 @@ export async function deploymentDoctor(
     return result();
   }
 
-  for (const market of ["spot", "on-demand"] as const) {
-    const collector = (cfg.aws.fleet.market ?? "spot") === market;
-    const runner = prover.market === market || (market === "on-demand" && prover.onDemandFallback);
-    const needed = (collector ? instanceVcpus(cfg.aws.instanceType) : 0) + (runner ? instanceVcpus(prover.instanceType) : 0);
-    if (!needed) continue;
-    const { quotaCode } = nitroHostPolicy(stage, cfg.aws.fleet.idleSeconds, market);
+  function checkQuota(market: HostMarket, needed: number, gpu = false) {
+    if (!needed) return;
+    const quotaCode = gpu ? (market === "spot" ? "L-3819A6DF" : "L-DB2E81BA")
+      : nitroHostPolicy(stage, cfg.aws.fleet.idleSeconds, market).quotaCode;
     const quota = runCapture("aws", ["service-quotas", "get-service-quota", "--service-code", "ec2",
       "--quota-code", quotaCode, "--query", "Quota.Value", "--output", "text"], { env });
     const value = Number(quota.stdout.trim());
     const readable = quota.ok && !!quota.stdout.trim() && Number.isFinite(value);
     checks.push({
-      id: "aws:vcpu-quota:" + market,
+      id: "aws:vcpu-quota:" + market + (gpu ? ":gpu" : ""),
       status: !readable ? "warn" : value < needed ? "blocker" : "pass",
-      summary: `V1 needs ${needed} ${market} vCPUs. Quota is ${readable ? value : "unknown"}.`,
+      summary: `V1 needs ${needed} ${market}${gpu ? " G/VT" : ""} vCPUs. Quota is ${readable ? value : "unknown"}.`,
     });
+  }
+  for (const market of ["spot", "on-demand"] as const) {
+    const collector = (cfg.aws.fleet.market ?? "spot") === market ? instanceVcpus(cfg.aws.instanceType) : 0;
+    const runner = prover.market === market || (market === "on-demand" && prover.onDemandFallback)
+      ? instanceVcpus(prover.instanceType) : 0;
+    const gpu = prover.runner === "gnark-icicle";
+    checkQuota(market, collector + (gpu ? 0 : runner));
+    if (gpu) checkQuota(market, runner, true);
   }
   if (operation === "doctor" && !serviceBuilt()) {
     checks.push({ id: "web-dist", status: "fixable", summary: "Run pnpm build before the trial." });

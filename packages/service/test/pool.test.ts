@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import {
-  createNanoFetchClient, createVerifierTrust, hashPolicy, parseObservation, parsePolicy, parseSession,
+  canonicalJson, createNanoFetchClient, createVerifierTrust, hashPolicy, parseObservation, parsePolicy, parseSession,
 } from "@nanofetch/sdk";
 import { bytesToHex, concatHex, keccak256, sha256, stringToHex, toHex } from "viem";
 import observation from "../../../docs/examples/observation.json";
@@ -134,6 +134,8 @@ test("unified V1 pipeline verifies circuit proof and BLS receipt across renewal,
   const verifier = testManifest(compactKey);
   const session = parseSession(validVector);
   const result = parseObservation(observation.result);
+  verifier.body.activation.retireAtMs = result.observedAtMs + 1;
+  verifier.pins.manifestDigest = sha256(stringToHex(canonicalJson(verifier.body)));
   const policy = parsePolicy(policyExample);
   const policyHash = await hashPolicy(policy);
   const livePool = readPoolConfig(JSON.stringify({
@@ -171,9 +173,14 @@ test("unified V1 pipeline verifies circuit proof and BLS receipt across renewal,
     },
   } as unknown as ConstructorParameters<typeof PoolCoordinator>[0];
   const coordinator = new PoolCoordinator(doState, service.env);
+  let retireAfterCollection = false;
   Object.defineProperty(service.env, "POOL_COORDINATOR", {
     configurable: true,
-    value: { getByName: () => ({ fetch: (url: string, init?: RequestInit) => coordinator.fetch(new Request(url, init)) }) },
+    value: { getByName: () => ({ async fetch(url: string, init?: RequestInit) {
+      const reply = await coordinator.fetch(new Request(url, init));
+      if (retireAfterCollection) Date.now = () => verifier.body.activation.retireAtMs;
+      return reply;
+    } }) },
   });
 
   const apiKey = crypto.randomUUID();
@@ -277,7 +284,14 @@ test("unified V1 pipeline verifies circuit proof and BLS receipt across renewal,
       baseUrl: origin, apiKey, trust,
       async requestFetch(url, init) { return service.gateway(new Request(url, init)); },
     });
-    const live = await client.observe({ policy, observedAfterMs: result.observedAtMs - 1 });
+    const request = { policy, observedAfterMs: result.observedAtMs - 1 };
+    retireAfterCollection = true;
+    await assert.rejects(client.observe(request), { code: "DEADLINE_EXCEEDED" });
+    assert.equal(await service.db.prepare("SELECT count(*) AS n FROM purchases").first("n"), 0);
+    assert.equal(await service.db.prepare("SELECT count(*) AS n FROM observations").first("n"), 0);
+    retireAfterCollection = false;
+    Date.now = () => result.observedAtMs;
+    const live = await client.observe(request);
     assert.deepEqual(live, result);
     const page = await client.getHistory({ policyHash, from: result.observedAtMs - 1, to: result.observedAtMs + 1 });
     assert.deepEqual(page.items, [result]);

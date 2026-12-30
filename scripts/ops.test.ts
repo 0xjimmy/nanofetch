@@ -251,6 +251,18 @@ const deployFixture = `
   };
 `;
 
+test("doctor checks G/VT Spot and fallback quotas separately from the collector", t => {
+  const { cli, env } = fixture(t);
+  const prover = { ...deployment.prover, runner: "gnark-icicle", instanceType: "g6.2xlarge" };
+  writeFileSync(env.NANOFETCH_CONFIG, JSON.stringify({ ...cfg, deployment: { ...deployment, prover } }));
+  const { code, calls, output } = cli(["doctor"], { TEST_RELEASE: "1", FAIL: "quota" });
+  assert.equal(code, 2);
+  assert.deepEqual(calls.match(/L-[A-F0-9]{8}/g), ["L-34B43A08", "L-3819A6DF", "L-DB2E81BA"]);
+  assert.match(output, /needs 2 spot vCPUs/);
+  assert.match(output, /needs 8 spot G\/VT vCPUs/);
+  assert.match(output, /needs 8 on-demand G\/VT vCPUs/);
+});
+
 test("V1 builds, migrates and checks health, and also stops the collector after a failed SST deploy", t => {
   const { cli } = fixture(t);
   const args = ["deploy", "--stop-after-verify"];

@@ -61,6 +61,9 @@ Add the following fields to the optional deployment section. Replace the angle b
 Check the [supported EC2 sizes](https://docs.aws.amazon.com/enclaves/latest/user/nitro-enclave.html) in the target region.
 For this Arm example, use `aws.instanceType` of `c6g.large`, one enclave CPU and 512 MiB of enclave memory.
 Set `aws.fleet.market` to `spot` or `on-demand` for the collector. A fallback affects only the temporary prover.
+For a GPU prover, set `prover.runner` to `gnark-icicle` and `prover.instanceType` to `g6.2xlarge` or `g5.2xlarge`.
+In `packages/circuits`, run `go build -tags icicle -o nitro-prover ./cmd/prover` with the ICICLE libraries installed.
+
 The gateway caps request duration and transport timeout at 24 seconds. The proxy stops each observation or proof after 26 seconds.
 Qualify the prover with the full circuit under that deadline before rollout.
 Size the prover and renewal margin from the measured startup and proof times. Keep automatic registry publication disabled.

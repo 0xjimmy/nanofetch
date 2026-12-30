@@ -17,9 +17,10 @@ use hex_literal::hex;
 pub const DST: &[u8] = b"BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_NUL_";
 type Iso = <Config as WBConfig>::IsogenousCurve;
 
-// Little-endian p - 2 and (p + 1) / 4.
-const INV: [u8;48] = hex!("a9aafffffffffeb9ffff53b1feffab1e24f6b0f6a0d23067bf1285f3844b7764d7ac4b43b6a71b4b9ae67f39ea11011a");
-const SQRT: [u8;48] = hex!("abeaffffffbf7feeffff54acffffaa07893dac3da834ccd9af44e13ce1d21dd935ebd290ede9c692a6f95f8e7a448006");
+// Little-endian p, p - 2 and (p + 1) / 4.
+const MODULUS: [u8; 48] = hex!("abaafffffffffeb9ffff53b1feffab1e24f6b0f6a0d23067bf1285f3844b7764d7ac4b43b6a71b4b9ae67f39ea11011a");
+const INV: [u8; 48] = hex!("a9aafffffffffeb9ffff53b1feffab1e24f6b0f6a0d23067bf1285f3844b7764d7ac4b43b6a71b4b9ae67f39ea11011a");
+const SQRT: [u8; 48] = hex!("abeaffffffbf7feeffff54acffffaa07893dac3da834ccd9af44e13ce1d21dd935ebd290ede9c692a6f95f8e7a448006");
 
 #[inline(never)]
 fn pow(n: Fq, exp: &[u8; 48]) -> Result<Fq> {
@@ -28,9 +29,8 @@ fn pow(n: Fq, exp: &[u8; 48]) -> Result<Fq> {
 
 #[inline(never)]
 fn mod_exp(base: &[u8], exp: &[u8]) -> Result<Fq> {
-    let modulus = Fq::MODULUS.to_bytes_le();
     #[cfg(not(target_os = "solana"))]
-    let bytes = solana_big_mod_exp::big_mod_exp(base, exp, &modulus).ok_or(Error::Hash)?;
+    let bytes = solana_big_mod_exp::big_mod_exp(base, exp, &MODULUS).ok_or(Error::Hash)?;
     #[cfg(target_os = "solana")]
     let bytes = {
         let params = solana_big_mod_exp::BigModExpParams {
@@ -38,8 +38,8 @@ fn mod_exp(base: &[u8], exp: &[u8]) -> Result<Fq> {
             base_len: base.len() as u64,
             exponent: exp.as_ptr() as u64,
             exponent_len: exp.len() as u64,
-            modulus: modulus.as_ptr() as u64,
-            modulus_len: 48,
+            modulus: MODULUS.as_ptr() as u64,
+            modulus_len: MODULUS.len() as u64,
         };
         let mut bytes = [0u8; 48];
         // SAFETY: All input lengths match the slices. The output has the modulus length.

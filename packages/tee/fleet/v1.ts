@@ -18,8 +18,9 @@ const lifetimeMs = 20 * 60_000;
 
 function parseCommand(event: FleetEvent, manifest: string): Command | undefined {
   const data = objectBody(event, 1024);
-  if (!data || Object.keys(data).length !== 4 || data.manifestDigest !== manifest) return;
+  if (!data || Object.keys(data).length !== 4 || !isManifest(data.manifestDigest)) return;
   const { command, jobId, market } = data;
+  if (command !== "release" && data.manifestDigest !== manifest) return;
   if ((command === "start" || command === "status" || command === "release") &&
       isJobId(jobId) && (market === "spot" || market === "on-demand")) return { command, jobId, market };
 }

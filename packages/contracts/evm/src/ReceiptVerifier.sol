@@ -28,6 +28,13 @@ abstract contract ReceiptVerifier {
 
     /// Input is the 176-byte receipt, the 256-byte key and the exact ABI payload.
     function _verifyLive(bytes calldata data, uint64 observedAfterMs) internal view returns (uint64 observedAtMs) {
+        return _verifyLiveWithHash(data, observedAfterMs, keccak256(data[432:]));
+    }
+
+    /// The caller must compute payloadHash from the exact payload in data[432:].
+    function _verifyLiveWithHash(bytes calldata data, uint64 observedAfterMs, bytes32 payloadHash)
+        internal view returns (uint64 observedAtMs)
+    {
         bytes32 keyHash = bytes32(data[:32]);
         uint64 startedAtMs = uint64(bytes8(data[32:40]));
         observedAtMs = uint64(bytes8(data[40:48]));
@@ -43,7 +50,7 @@ abstract contract ReceiptVerifier {
 
         bytes32 id = registry.liveSession(keyHash, startedAtMs, observedAtMs);
         bytes32 message = BLS12381.sha(abi.encodePacked(
-            "nanofetch:receipt:v1", id, feedId, startedAtMs, observedAtMs, keccak256(data[432:])
+            "nanofetch:receipt:v1", id, feedId, startedAtMs, observedAtMs, payloadHash
         ));
         BLS12381.verify(message, data[48:176], publicKey);
     }

@@ -90,10 +90,10 @@ export async function verifyCollectedObservation({ env, policy, policyHash, resu
   }
 }
 
-export function verifierReady(env: WorkerEnv, manifestDigest: Hash): boolean {
+export function verifierReady(env: WorkerEnv, manifestDigest: Hash, key?: Hash): boolean {
   try {
     const trust = resolveTrust(env);
-    return trust.manifestDigest === manifestDigest && active(trust.manifest, Date.now());
+    return trust.manifestDigest === manifestDigest && active(trust.manifest, Date.now(), key);
   } catch {
     return false;
   }

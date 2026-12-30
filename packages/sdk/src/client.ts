@@ -165,10 +165,10 @@ function readPage<T extends PublicFeedValue>(parse: (item: unknown) => T, { from
   };
 }
 
-export async function readApiResponse(response: Response): Promise<unknown> {
+export async function readApiResponse(response: Response, maxBytes = 2 * 1024 * 1024): Promise<unknown> {
   let raw: unknown;
   try {
-    raw = parseStrictJson(new Uint8Array(await response.arrayBuffer()));
+    raw = parseStrictJson(await readBoundedBytes(response, maxBytes));
   } catch {
     throw new NanoFetchError(response.status, "INVALID_RESPONSE", "Invalid JSON response.");
   }
@@ -187,27 +187,38 @@ export async function readApiResponse(response: Response): Promise<unknown> {
   throw new NanoFetchError(response.status, code, message);
 }
 
-async function readPolicy(response: Response) {
-  if (!response.ok) await readApiResponse(response);
+async function readBoundedBytes(response: Response, maxBytes: number) {
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new RangeError("Invalid response limit.");
   const reader = response.body?.getReader();
   if (!reader) throw new PolicyError("policy", "Missing response body.");
-  const bytes = new Uint8Array(maxPolicyBytes);
+  let bytes = new Uint8Array(0);
   let size = 0;
   try {
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
-      if (size + value.length > maxPolicyBytes) {
+      const end = size + value.length;
+      if (end > maxBytes) {
         await reader.cancel();
-        throw new PolicyError("policy", "Response exceeds 65,536 bytes.");
+        throw new PolicyError("policy", `Response exceeds ${maxBytes.toLocaleString("en-US")} bytes.`);
+      }
+      if (end > bytes.length) {
+        const next = new Uint8Array(Math.min(maxBytes, Math.max(end, bytes.length * 2)));
+        next.set(bytes);
+        bytes = next;
       }
       bytes.set(value, size);
-      size += value.length;
+      size = end;
     }
   } finally {
     reader.releaseLock();
   }
-  return parsePolicy(bytes.subarray(0, size));
+  return bytes.subarray(0, size);
+}
+
+async function readPolicy(response: Response) {
+  if (!response.ok) await readApiResponse(response, maxPolicyBytes);
+  return parsePolicy(await readBoundedBytes(response, maxPolicyBytes));
 }
 
 export interface ClientOptions {
@@ -256,6 +267,7 @@ export function createNanoFetchClient({ baseUrl, apiKey, payment, requestFetch =
       : { policyHash: asHash(policyHash), observedAfterMs };
     const request = { idempotencyKey, url: endpoint("observe"), product: "observation", body: JSON.stringify(body) } as const;
     async function execute() {
+      if (adapter && adapter.method !== "api" && !trust) throw new Error("VERIFIER_UNAVAILABLE");
       const verifier = body.policyHash === undefined
         ? await createPolicyVerifier(body.policy, trust)
         : (await resolvePolicy(body.policyHash)).verifier;

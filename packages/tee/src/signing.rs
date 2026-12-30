@@ -646,6 +646,10 @@ mod tests {
         let retry = std::thread::spawn(move || boot(&other, 2));
         let second = boot(&s, 2);
         assert_eq!(retry.join().unwrap(), second);
+        let bytes = command(&s, "boot", 2, "");
+        let mut mismatch = Command::parse(&bytes).unwrap();
+        mismatch.ttl_seconds = Some(2);
+        assert_eq!(s.control(&mismatch), Err(RETIRED));
         assert_ne!(first, second);
         assert!(admit(&s, 2, &second).is_err());
         control(&s, "activate", 2, &second).unwrap();

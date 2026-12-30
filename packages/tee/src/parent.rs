@@ -10,7 +10,7 @@ use std::{env, net::Ipv4Addr, sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
-    sync::{Mutex, Semaphore},
+    sync::Semaphore,
     time::timeout,
 };
 use tokio_vsock::{VMADDR_CID_ANY, VsockAddr, VsockListener, VsockStream};
@@ -20,7 +20,6 @@ struct Parent {
     replica: String,
     cid: u32,
     token: [u8; 32],
-    pending: Mutex<Option<Value>>,
 }
 
 impl Parent {
@@ -80,38 +79,7 @@ impl Parent {
             return Err(STALE);
         }
         let frame = canonical::encode(bytes).map_err(|_| INVALID)?;
-        if cmd.command == Action::Collect {
-            return self.rpc(&frame).await;
-        }
-        // Serialize control messages. Retry a lost response against the same
-        // pending generation. A restart invalidates all cached evidence.
-        let mut cache = self.pending.lock().await;
-        if cmd.command == Action::Boot {
-            if let Some(old) = cache.as_ref()
-                && old["bootGeneration"] == cmd.boot_generation
-                && old["sessionGeneration"] == cmd.session_generation
-                && health["keys"].as_array().is_some_and(|keys| {
-                    keys.iter()
-                        .any(|k| k["state"] == "pending" && k["keyHash"] == old["keyHash"])
-                })
-            {
-                if old["ttlSeconds"] != cmd.ttl_seconds.unwrap() {
-                    return Err(BAD);
-                }
-                return Ok(old.clone());
-            }
-            let reply = self.rpc(&frame).await?;
-            *cache = Some(reply.clone());
-            return Ok(reply);
-        }
-        let reply = self.rpc(&frame).await?;
-        if cache
-            .as_ref()
-            .is_some_and(|old| old["keyHash"] == cmd.key_hash.unwrap())
-        {
-            *cache = None
-        }
-        Ok(reply)
+        self.rpc(&frame).await
     }
 
     async fn serve(&self, mut stream: TcpStream) {
@@ -147,12 +115,7 @@ pub async fn run() -> Result<()> {
         .finalize()
         .into();
     drop(secret);
-    let parent = Arc::new(Parent {
-        replica,
-        cid,
-        token,
-        pending: Mutex::new(None),
-    });
+    let parent = Arc::new(Parent { replica, cid, token });
     let listener = TcpListener::bind((ip, 8080)).await?;
     let relay = VsockListener::bind(VsockAddr::new(VMADDR_CID_ANY, RELAY_PORT))?;
     let jobs = Arc::new(Semaphore::new(CAPACITY));
