@@ -1,0 +1,95 @@
+{
+  "manifestVersion": 1,
+  "releaseAuthority": "example-release",
+  "activation": {
+    "activeFromMs": 1799999999000,
+    "retireAtMs": 1800086399000
+  },
+  "collector": {
+    "provider": "nitro",
+    "evidenceKind": 1,
+    "releaseTag": "0x0606060606060606060606060606060606060606060606060606060606060606",
+    "rootDerSha256": "0x641a0321a3e244efe456463195d606317ed7cdcc3c1756e09893f3c68f79bb5b",
+    "pcrs": {
+      "pcr0": "0x020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202",
+      "pcr1": "0x030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303",
+      "pcr2": "0x040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404"
+    },
+    "imageSha256": "0x0707070707070707070707070707070707070707070707070707070707070707",
+    "caBundleSha256": "0x0505050505050505050505050505050505050505050505050505050505050505",
+    "deploymentId": "0x5bb203db4db5935b6420be3d88f5abe59beaf1ddb9f6c644fada955d8240ad48",
+    "maxSessionTtlSeconds": 86400
+  },
+  "session": {
+    "sigSuite": "bls12381-g1-min-sig-v1",
+    "blsSuite": "BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_NUL_",
+    "signatureEncoding": "eip2537-g1-128",
+    "publicKeyEncoding": "eip2537-g2-256",
+    "publicKeyBytes": 256,
+    "signatureBytes": 128,
+    "receiptBytes": 176,
+    "domains": {
+      "boot": "nanofetch:boot:v1",
+      "deployment": "nanofetch:deployment:v1",
+      "register": "nanofetch:register:v1",
+      "receipt": "nanofetch:receipt:v1",
+      "policy": "nanofetch:policy:v1",
+      "spec": "nanofetch:spec:v1",
+      "feed": "nanofetch:feed:v1"
+    }
+  },
+  "proof": {
+    "scheme": "gnark-groth16-bls12381-pedersen1-v1",
+    "profileId": "nitro-register-gnark-groth16-bls12-381-1",
+    "curve": "bls12-381",
+    "proofEncoding": "bls12-381-gnark-solidity-576",
+    "proofBytes": 576,
+    "publicInputs": [
+      "sessionIdHi",
+      "sessionIdLo"
+    ],
+    "commitments": 1,
+    "commitmentHash": "keccak256-mod-fr",
+    "constraints": 8388607,
+    "domainSize": 8388608,
+    "toolchain": {
+      "go": "go1.26.8",
+      "gnark": "v0.16.5",
+      "gnarkCrypto": "v0.22.1-0.20261109214502-1b28c4e97311"
+    },
+    "setup": {
+      "phase1Sha256": "0x0707070707070707070707070707070707070707070707070707070707070707",
+      "phase2Sha256": "0x0707070707070707070707070707070707070707070707070707070707070707"
+    },
+    "artifacts": {
+      "registration.r1cs": "0x0707070707070707070707070707070707070707070707070707070707070707",
+      "registration.pk": "0x0707070707070707070707070707070707070707070707070707070707070707",
+      "registration.vk": "0x0707070707070707070707070707070707070707070707070707070707070707",
+      "compact.key": "0x0707070707070707070707070707070707070707070707070707070707070707",
+      "Verifier.sol": "0x0707070707070707070707070707070707070707070707070707070707070707"
+    }
+  },
+  "consumers": {
+    "evm": [
+      {
+        "chainId": 1,
+        "registryAddress": "0x1111111111111111111111111111111111111111",
+        "verifierAddress": "0x2222222222222222222222222222222222222222",
+        "verifierCodeHash": "0x0707070707070707070707070707070707070707070707070707070707070707"
+      }
+    ],
+    "solana": [
+      {
+        "cluster": "devnet",
+        "programId": "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi"
+      }
+    ]
+  },
+  "offline": {
+    "compactKeyEncoding": "bls12-381-unpadded-c0c1-1440",
+    "vectorsSha256": "0x0707070707070707070707070707070707070707070707070707070707070707",
+    "trustUpdateSource": "https://example.org/trust",
+    "revokedKeys": [],
+    "revokedReleases": []
+  }
+}

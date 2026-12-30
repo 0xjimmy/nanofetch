@@ -1,6 +1,7 @@
 package relation
 
 import (
+	"github.com/0xjimmy/nanofetch/packages/circuits/nitro"
 	"github.com/consensys/gnark/frontend"
 	"github.com/consensys/gnark/std/algebra/emulated/sw_emulated"
 	"github.com/consensys/gnark/std/math/emulated"
@@ -26,6 +27,7 @@ func (r *reader) der(tag byte) span {
 	r.pos = r.Add(r.pos, one, r.Mul(2, two))
 	return span{r.pos, r.Select(one, a, r.Select(two, r.Add(r.Mul(a, 256), b), first))}
 }
+
 func (r *reader) utc() v {
 	r.expect(0x17, 13)
 	var pairs [6]v
@@ -59,9 +61,6 @@ func (r *reader) utc() v {
 	return r.Mul(1000, r.Add(r.Mul(days, 86400), r.Mul(hour, 3600), r.Mul(minute, 60), second))
 }
 
-var signatureAlgorithm = []byte{0x30, 10, 6, 8, 0x2a, 0x86, 0x48, 0xce, 0x3d, 4, 3, 3}
-var spki = []byte{0x30, 0x76, 0x30, 0x10, 6, 7, 0x2a, 0x86, 0x48, 0xce, 0x3d, 2, 1, 6, 5, 0x2b, 0x81, 4, 0, 0x22, 3, 0x62, 0, 4}
-
 // Read a positive integer. DER permits a leading zero only to clear the sign bit.
 func (r *reader) integer(max int) span {
 	s := r.der(2)
@@ -76,6 +75,7 @@ func (r *reader) integer(max int) span {
 	r.pos = r.end(s)
 	return span{r.Add(s.start, z), n}
 }
+
 func (r *reader) scalar() []v {
 	s := r.integer(48)
 	inds := make([]v, 48)
@@ -85,30 +85,31 @@ func (r *reader) scalar() []v {
 	}
 	return r.table.Lookup(inds...)
 }
+
 func (r *reader) name(level int) []v {
 	start := r.pos
 	name := r.der(0x30)
-	fields := [][]byte{{6, 10, 11, 3}, {3, 11, 10, 6, 8, 7}, {6, 8, 7, 10, 11, 3}, {6, 8, 7, 10, 11, 3}}[level]
-	for _, oid := range fields {
+	for _, oid := range nitro.SubjectFields(level) {
 		set := r.der(0x31)
 		seq := r.der(0x30)
 		r.expect(6, 3, 0x55, 4, oid)
-		tag := byte(0x0c)
 		if oid == 6 {
-			tag = 0x13
+			r.expect(0x13, 2, 'U', 'S')
+		} else {
+			val := r.der(0x0c)
+			r.between(val.size, 1, 64)
+			for _, b := range r.padded(val.start, val.size, 64) {
+				r.ToBinary(b, 7)
+			}
+			r.pos = r.end(val)
 		}
-		val := r.der(tag)
-		r.between(val.size, 1, 64)
-		for _, b := range r.padded(val.start, val.size, 64) {
-			r.ToBinary(b, 7)
-		}
-		r.pos = r.end(val)
 		r.AssertIsEqual(r.pos, r.end(seq))
 		r.AssertIsEqual(r.pos, r.end(set))
 	}
 	r.AssertIsEqual(r.pos, r.end(name))
-	return r.padded(start, r.Sub(r.pos, start), 195)
+	return r.padded(start, r.Sub(r.pos, start), nitro.MaxName)
 }
+
 func (r *reader) extension(oid byte, critical bool, read func()) {
 	outer := r.der(0x30)
 	r.expect(6, 3, 0x55, 0x1d, oid)
@@ -120,7 +121,8 @@ func (r *reader) extension(oid byte, critical bool, read func()) {
 	r.AssertIsEqual(r.pos, r.end(value))
 	r.AssertIsEqual(r.pos, r.end(outer))
 }
-func (r *reader) extensions(level int) {
+
+func (r *reader) extensions(level int, parentID []v) (keyID []v) {
 	wrapper := r.der(0xa3)
 	seq := r.der(0x30)
 	r.extension(19, true, func() {
@@ -133,18 +135,21 @@ func (r *reader) extensions(level int) {
 	})
 	usage := func() {
 		r.extension(15, level < 3, func() {
-			switch level {
-			case 0, 1:
-				r.expect(3, 2, 1, 0x86)
-			case 2:
-				r.expect(3, 2, 2, 4)
-			case 3:
-				r.expect(3, 2, 6, 0xc0)
-			}
+			r.expect(nitro.KeyUsageDER(level)...)
 		})
 	}
-	ski := func() { r.extension(14, false, func() { r.expect(4, 20); r.pos = r.Add(r.pos, 20) }) }
-	aki := func() { r.extension(35, false, func() { r.expect(0x30, 22, 0x80, 20); r.pos = r.Add(r.pos, 20) }) }
+	ski := func() {
+		r.extension(14, false, func() {
+			r.expect(4, 20)
+			keyID = r.take(20)
+		})
+	}
+	aki := func() {
+		r.extension(35, false, func() {
+			r.expect(0x30, 22, 0x80, 20)
+			equal(r.API, r.take(20), parentID)
+		})
+	}
 	switch level {
 	case 0, 1:
 		aki()
@@ -157,6 +162,9 @@ func (r *reader) extensions(level int) {
 			full := r.der(0xa0)
 			uri := r.der(0x86)
 			r.between(uri.size, 1, 255)
+			for _, b := range r.padded(uri.start, uri.size, 255) {
+				r.ToBinary(b, 7)
+			}
 			r.pos = r.end(uri)
 			for _, s := range []span{full, dist, point, outer} {
 				r.AssertIsEqual(r.pos, r.end(s))
@@ -171,7 +179,9 @@ func (r *reader) extensions(level int) {
 	}
 	r.AssertIsEqual(r.pos, r.end(seq))
 	r.AssertIsEqual(r.pos, r.end(wrapper))
+	return keyID
 }
+
 func bitsBE(api frontend.API, raw []v) []v {
 	bits := make([]v, 0, 8*len(raw))
 	for i := len(raw) - 1; i >= 0; i-- {
@@ -179,6 +189,7 @@ func bitsBE(api frontend.API, raw []v) []v {
 	}
 	return bits
 }
+
 func verifySignature(api frontend.API, key, digest, r, s []v) {
 	nonzero(api, key)
 	nonzero(api, r)
@@ -210,8 +221,8 @@ func verifySignature(api frontend.API, key, digest, r, s []v) {
 }
 
 type issuer struct {
-	name, key   []v
-	from, until v
+	name, key, keyID []v
+	from, until      v
 }
 
 func (r reader) certificate(s span, parent issuer, level int) issuer {
@@ -222,23 +233,23 @@ func (r reader) certificate(s span, parent issuer, level int) issuer {
 	tbs := r.der(0x30)
 	r.expect(0xa0, 3, 2, 1, 2)
 	r.integer(20)
-	r.expect(signatureAlgorithm...)
+	r.expect([]byte(nitro.ES384Algorithm)...)
 	// Compare the full DER name (including its length) with the signed issuer subject.
 	startName := r.pos
 	name := r.der(0x30)
 	r.pos = r.end(name)
-	equal(r.API, parent.name, r.padded(startName, r.Sub(r.pos, startName), 195))
+	equal(r.API, parent.name, r.padded(startName, r.Sub(r.pos, startName), nitro.MaxName))
 	interval := r.der(0x30)
 	from, until := r.utc(), r.utc()
 	r.AssertIsEqual(r.pos, r.end(interval))
 	subject := r.name(level)
-	r.expect(spki...)
+	r.expect([]byte(nitro.P384SPKI)...)
 	key := r.take(96)
-	r.extensions(level)
+	keyID := r.extensions(level, parent.keyID)
 	r.AssertIsEqual(r.pos, r.end(tbs))
 	n := r.Sub(r.pos, start)
 	msg := r.padded(start, n, MaxBody)
-	r.expect(signatureAlgorithm...)
+	r.expect([]byte(nitro.ES384Algorithm)...)
 	sigBits := r.der(3)
 	r.expect(0)
 	sig := r.der(0x30)
@@ -250,5 +261,5 @@ func (r reader) certificate(s span, parent issuer, level int) issuer {
 	clock := timeComparator(r.API)
 	from = r.Select(clock.IsLess(from, parent.from), parent.from, from)
 	until = clock.Min(until, parent.until)
-	return issuer{subject, key, from, until}
+	return issuer{subject, key, keyID, from, until}
 }
