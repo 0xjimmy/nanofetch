@@ -4,24 +4,24 @@ import { CodeBlock } from "@/components/ui/code-block";
 import { TableCell, TableRow } from "@/components/ui/table";
 import { DataTable } from "@/layout";
 
-const request = `import { createNanoFetchClient, createPolicyVerifier } from "@nanofetch/sdk";
+const request = `import { createNanoFetchClient, createPolicyVerifier, createVerifierTrust } from "@nanofetch/sdk";
+import { manifest, pins, policyHash } from "./trusted-release";
+
+const trust = createVerifierTrust(manifest, pins);
 
 const api = createNanoFetchClient({
-  baseUrl: process.env.NANOFETCH_URL!,
+  trust, baseUrl: process.env.NANOFETCH_URL!,
   apiKey: process.env.NANOFETCH_API_KEY!
 });
-const feeds = await api.getFeeds();
-const feed = feeds.find(item => item.label.startsWith("ETH/USD"));
-if (!feed) throw new Error("Feed unavailable");
 
 const observedAfterMs = Date.now() - 60_000;
 const result = await api.observe({
-  policyHash: feed.policyHash, observedAfterMs
+  policyHash, observedAfterMs
 });`;
 
 const verification = `const session = await api.getSession(result.keyHash);
-const policy = await api.getPolicy(feed.policyHash);
-const verifier = await createPolicyVerifier(policy);
+const policy = await api.getPolicy(policyHash);
+const verifier = await createPolicyVerifier(policy, trust);
 const check = verifier.verifyLive(result, session, { observedAfterMs });
 if (!check.ok) throw new Error(check.error);
 console.log(check.values);`;
@@ -37,10 +37,11 @@ type Chapter = {
 export const chapters: Chapter[] = [
   {
     path: "/docs", title: "Quickstart", heading: "Test your first feed",
-    intro: "Request an ETH/USD observation from your gateway. The SDK cannot yet verify BLS signatures or Groth16 proofs. A payment can settle even if verification fails.",
+    intro: "Request an ETH/USD observation from your gateway. Pin the release and expected policy before payment. A payment can settle even if verification fails.",
     sections: [
       { id: "request", label: "Request a feed", body: () => <>
         <p>On your server, set <code>NANOFETCH_URL</code> to the gateway URL. Set <code>NANOFETCH_API_KEY</code> to your API key. The request accepts observations less than 60 seconds old.</p>
+        <p>Supply the manifest body and expected policy hash in <code>trusted-release.ts</code>. Get the release authority, manifest digest, and compact key from an independent trusted source. Use the SDK README to set the pins.</p>
         <CodeBlock label="observe.ts" language="ts" code={request} copyable={false} size="sm" wrap />
         <a class="link inline-block" href="/playground">Try the guided builder →</a>
       </> },
@@ -50,7 +51,7 @@ export const chapters: Chapter[] = [
         <p class="muted">Public feed values have no receipt.</p>
       </> },
       { id: "verification", label: "Verification", body: () => <>
-        <p>The SDK currently rejects all signed results in <code>observe</code>. This example shows how to check a receipt with the original policy and cutoff.</p>
+        <p>The SDK checks the registration proof and receipt signature in <code>observe</code>. This example shows how to check a receipt with the original policy and cutoff.</p>
         <CodeBlock code={verification} label="verify.ts" language="ts" size="sm" wrap copyable={false} />
       </> },
       { id: "freshness", label: "Stale result warning", body: () =>

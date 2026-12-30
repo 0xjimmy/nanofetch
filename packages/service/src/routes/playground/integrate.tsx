@@ -11,7 +11,7 @@ export function integrationCode({ policy, ageMs, payment }: Props, trackedHash?:
   const key = payment === "API key";
   const mpp = payment === "MPP";
   const parser = mpp ? "parseMppChallenge" : "parseX402Challenge";
-  const imports = ["createNanoFetchClient"];
+  const imports = ["createNanoFetchClient", "createVerifierTrust"];
   if (!trackedHash) imports.push("parsePolicy");
   if (http) imports.push("parseObservation", "readApiResponse");
   if (!key) imports.push(parser, "type PaymentAdapter");
@@ -56,14 +56,16 @@ const result = parseObservation(await readApiResponse(response));`
     : `const result = await api.observe(${input});`;
   return `import { ${imports.join(", ")} } from "@nanofetch/sdk";
 
+import { manifest, pins } from "./trusted-release";
+const trust = createVerifierTrust(manifest, pins);
 const baseUrl = process.env.NANOFETCH_URL;
 if (!baseUrl) throw new Error("Set NANOFETCH_URL");
 ${setup}
-const api = createNanoFetchClient({ baseUrl${http ? "" : key ? ", apiKey" : ", payment"} });
+const api = createNanoFetchClient({ baseUrl, trust${http ? "" : key ? ", apiKey" : ", payment"} });
 ${source}
 const observedAfterMs = Date.now() - ${ageMs};
 ${request}
-const session = await api.getSession(result.keyHash);
+const session = await trust.resolveSession(result.keyHash, api.getSession);
 export { result, session, observedAfterMs };`;
 }
 
@@ -198,7 +200,7 @@ export function Integration(props: Props) {
     rust: rustCode(payment),
   };
   const instructions = {
-    sdk: "The SDK rejects signed results until BLS and Groth16 verification is available. Payment can still settle.",
+    sdk: "Supply independently authenticated manifest pins in trusted-release.ts. A payment can settle before verification fails.",
     http: "Verify the receipt before you use the payload. This example only parses the response.",
     curl: "Run with Bash, jq and uuidgen. Verify the receipt before you use the payload.",
     go: `Pass JSON with ${trackedHash ? "policyHash" : "policy"} and observedAfterMs. Use the request from the cURL example.`,
@@ -234,7 +236,7 @@ export function Integration(props: Props) {
         </TabsList>
         {verifyTargets.map(({ id, file, language }) => <TabsContent key={id} value={id} class="space-y-3">
           <div class="flex flex-wrap items-center gap-2">
-            <Badge variant="outline">Verifier pending</Badge>
+            <Badge variant="outline">{id === "ts" ? "SDK verifier" : "Consumer template"}</Badge>
             <p class="muted min-w-48 flex-1">{id === "evm" || id === "svm"
               ? "Pin the deployment and registry. Register the session proof once on this chain."
               : "Check the receipt against the expected policy and the original cutoff."}</p>

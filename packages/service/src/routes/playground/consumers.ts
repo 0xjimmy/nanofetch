@@ -11,19 +11,18 @@ function decodeExample(outputs: AbiSchema) {
   return `${target} = abi.decode(payload, ${signature});`;
 }
 
-// V1 has no deployed registry ABI yet. Leave the verifier hooks abstract so
-// these templates cannot accept a receipt without a chain implementation.
+// Applications bind these hooks to the registry and policy for their deployment.
 export function consumerCode(policyHash: Hash, ageMs: number, outputs?: AbiSchema) {
   const bytes = policyHash.slice(2).match(/../g)!.map(byte => "0x" + byte);
   const decode = outputs ? decodeExample(outputs) : "";
   return {
     decode,
-    ts: `import { createPolicyVerifier, type Policy, type ObservationResult, type SessionRecord } from "@nanofetch/sdk";
+    ts: `import { createPolicyVerifier, type Policy, type ObservationResult, type SessionRecord, type VerifierTrust } from "@nanofetch/sdk";
 
 export async function consume(
-  policy: Policy, result: ObservationResult, session: SessionRecord, observedAfterMs: number,
+  trust: VerifierTrust, policy: Policy, result: ObservationResult, session: SessionRecord, observedAfterMs: number,
 ) {
-  const verifier = await createPolicyVerifier(policy);
+  const verifier = await createPolicyVerifier(policy, trust);
   if (verifier.policyHash !== "${policyHash}") throw new Error("Unexpected policy");
   const check = verifier.verifyLive(result, session, {
     observedAfterMs, maxLiveAgeMs: ${ageMs},
@@ -105,29 +104,15 @@ func Consume(v Verifier, result, session json.RawMessage, observedAfterMs uint64
 }
 
 // Keep the signed payload separate. A chain adapter handles transaction framing.
-export const chainInput = `import type { Hex } from "@nanofetch/sdk";
+export const chainInput = `import { encodeReceipt } from "@nanofetch/sdk";
+import { hexToBytes, keccak256 } from "viem";
 import { result, session } from "./observe";
 
-if (session.keyHash !== result.keyHash) {
+if (session.keyHash !== result.keyHash || keccak256(session.publicKey) !== result.keyHash) {
   throw new Error("Expected the matching V1 session");
 }
-function bytes(hex: Hex, length?: number) {
-  if (!/^0x(?:[0-9a-f]{2})+$/.test(hex) ||
-      (length !== undefined && hex.length !== 2 + 2 * length)) {
-    throw new Error("Invalid field encoding");
-  }
-  return Uint8Array.from(hex.slice(2).match(/../g)!, b => parseInt(b, 16));
-}
-
-const receipt = new Uint8Array(176);
-const times = new DataView(receipt.buffer);
-receipt.set(bytes(result.keyHash, 32), 0);
-times.setBigUint64(32, BigInt(result.startedAtMs), false);
-times.setBigUint64(40, BigInt(result.observedAtMs), false);
-receipt.set(bytes(result.signature, 128), 48);
-
 export const input = {
-  receipt,
-  payload: bytes(result.payload),
-  publicKey: bytes(session.publicKey, 256),
+  receipt: hexToBytes(encodeReceipt(result)),
+  payload: hexToBytes(result.payload),
+  publicKey: hexToBytes(session.publicKey),
 };`;

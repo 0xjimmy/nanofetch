@@ -30,6 +30,8 @@
     "main": "./dist/index.js"
   },
   "dependencies": {
+    "@noble/curves": "2.2.0",
+    "@scure/base": "1.2.6",
     "viem": "2.58.10"
   }
 }

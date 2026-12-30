@@ -118,3 +118,10 @@ export { parseResponse, parseStrictJson, ResponseNumber } from "./policy-json.ts
 export {
   parseX402Challenge, parseMppChallenge, parsePaymentReceipt, type X402Challenge, type MppChallenge,
 } from "./payment.ts";
+export { parseManifest, type VerifierManifest } from "./manifest.ts";
+export { createProofVerifier, verifySignature, validPublicKey } from "./crypto.ts";
+export {
+  createVerifierTrust, resolveSession, sessionId, type VerifierTrust, type TrustedRegistry,
+  type RegistryPin, type RegistryEntry, type RegistryTarget,
+} from "./sessions.ts";
+export * from "./chains.ts";
