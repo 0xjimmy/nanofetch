@@ -31,11 +31,15 @@ jobs:
       AWS_RUNTIME_PERMISSIONS_BOUNDARY: ${{ vars.AWS_RUNTIME_PERMISSIONS_BOUNDARY }}
       AWS_DEPLOY_ROLE: ${{ secrets.AWS_ROLE_ARN || vars.AWS_ROLE_ARN }}
       HAS_AWS_KEYS: ${{ secrets.AWS_ACCESS_KEY_ID != '' }}
-      AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_DEFAULT_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_DEFAULT_ACCOUNT_ID || vars.CLOUDFLARE_DEFAULT_ACCOUNT_ID }}
     steps:
       - uses: actions/checkout@v4
+
+      - name: Resolve the AWS region
+        env:
+          EXPECTED_AWS_REGION: ${{ vars.AWS_REGION }}
+        run: bash scripts/nf/ci-region.sh
 
       - uses: actions/setup-node@v4
         with:

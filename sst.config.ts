@@ -6,7 +6,7 @@ import type { NanoFetchConfig } from "./scripts/nf/config.ts";
 
 export default $config({
   app(input) {
-    const region = process.env.AWS_REGION?.trim();
+    const region = process.env.AWS_REGION?.trim() || process.env.AWS_DEFAULT_REGION?.trim();
     return {
       name: process.env.NANOFETCH_VARIANT_ID?.trim() || "nanofetch",
       home: "aws",
@@ -21,6 +21,10 @@ export default $config({
     const { gatewayConfig, loadConfig, validateDeploymentStage } = await import("./scripts/nf/config.ts");
     const { gatewayDomain } = await import("./scripts/nf/gateway-domain.ts");
     const { config: cfg } = loadConfig();
+    const region = process.env.AWS_REGION?.trim() || process.env.AWS_DEFAULT_REGION?.trim();
+    if (region && region !== cfg.aws.region) {
+      throw new Error("AWS_REGION must match aws.region in the NanoFetch configuration.");
+    }
     const stage = $app.stage;
     const variantId = cfg.variant.id;
     validateDeploymentStage(cfg, stage);
@@ -111,6 +115,9 @@ async function nitroPool(cfg: NanoFetchConfig) {
   const boundary = process.env.AWS_RUNTIME_PERMISSIONS_BOUNDARY?.trim();
   const roleScope = boundary ? { path: "/" + project + "-" + stage + "/", permissionsBoundary: boundary } : {};
   const tags = { Project: project, Stage: stage, ManagedBy: "sst" };
+  if ((await aws.getRegion()).name !== cfg.aws.region) {
+    throw new Error("Active AWS provider region must match aws.region in the NanoFetch configuration.");
+  }
   const machine = await aws.ec2.getInstanceType({ instanceType: cfg.aws.instanceType });
   if (machine.nitroEnclavesSupport !== "supported" || !machine.supportedArchitectures.includes(collector.architecture) ||
       cfg.aws.enclaveCpus % machine.defaultThreadsPerCore || cfg.aws.enclaveCpus >= machine.defaultVcpus ||

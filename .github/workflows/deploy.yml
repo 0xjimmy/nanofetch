@@ -66,7 +66,6 @@ jobs:
       AWS_RUNTIME_PERMISSIONS_BOUNDARY: ${{ vars.AWS_RUNTIME_PERMISSIONS_BOUNDARY }}
       AWS_DEPLOY_ROLE: ${{ secrets.AWS_ROLE_ARN || vars.AWS_ROLE_ARN }}
       HAS_AWS_KEYS: ${{ secrets.AWS_ACCESS_KEY_ID != '' }}
-      AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_DEFAULT_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_DEFAULT_ACCOUNT_ID || vars.CLOUDFLARE_DEFAULT_ACCOUNT_ID }}
       ADMIN_EMAILS: ${{ secrets.ADMIN_EMAILS || vars.ADMIN_EMAILS }}
@@ -78,6 +77,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+      - name: Resolve the AWS region
+        env:
+          EXPECTED_AWS_REGION: ${{ vars.AWS_REGION }}
+        run: bash scripts/nf/ci-region.sh
 
       - uses: actions/setup-node@v4
         with:
@@ -130,6 +134,12 @@ jobs:
       - name: Build hosted assets for a manual deployment
         if: github.event_name == 'workflow_dispatch'
         run: pnpm --dir packages/service run build
+
+      - name: Fetch the signed release bundle
+        env:
+          RELEASE_BUNDLE_URI: ${{ secrets.RELEASE_BUNDLE_URI || vars.RELEASE_BUNDLE_URI }}
+          RELEASE_BUNDLE_SHA256: ${{ vars.RELEASE_BUNDLE_SHA256 || secrets.RELEASE_BUNDLE_SHA256 }}
+        run: node scripts/nf/fetch-release.ts
 
       - name: Check provider access and release pins
         run: pnpm nf doctor --tier hosted --stage "$STAGE" --json

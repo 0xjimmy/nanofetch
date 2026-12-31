@@ -13,8 +13,9 @@ export function buildSstEnv(
   return withLocalBinPath({
     ...authEnv,
     NANOFETCH_VARIANT_ID: cfg.variant.id,
-    AWS_REGION: authEnv["AWS_REGION"] || cfg.aws.region,
     ...extras,
+    AWS_REGION: cfg.aws.region,
+    AWS_DEFAULT_REGION: cfg.aws.region,
   });
 }
 

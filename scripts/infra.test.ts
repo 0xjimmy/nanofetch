@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -13,6 +13,7 @@ import { applyLocalD1Migrations } from "./nf/d1.ts";
 import { redactValue, renderEnvExample, stageSecrets } from "./nf/env-schema.ts";
 import { commandFailureDetail, runCapture, runStreaming } from "./nf/exec.ts";
 import { gatewayDomain } from "./nf/gateway-domain.ts";
+import { buildSstEnv } from "./nf/secrets.ts";
 import { parseSstStateOutputs } from "./nf/state.ts";
 import { checkDependencies } from "./pins.ts";
 
@@ -141,6 +142,72 @@ test("CI checks pull requests and pushes to main and v1. Only main pushes upload
   assert.match(commands, /nf doctor --tier hosted .*--json[\s\S]*nf deploy .*--stop-after-verify/);
   assert.equal(deploy.jobs.deploy.needs, "revision");
   assert.equal(deploy.jobs.deploy.if, "needs.revision.outputs.deploy == 'true'");
+});
+
+test("deploy fetches the release before doctor and deployment", () => {
+  const steps = deploy.jobs.deploy.steps;
+  const commands = steps.map((step: { run?: string }) => step.run ?? "");
+  const fetch = commands.indexOf("node scripts/nf/fetch-release.ts");
+  assert.ok(fetch >= 0);
+  assert.deepEqual(steps[fetch].env, {
+    RELEASE_BUNDLE_URI: "${{ secrets.RELEASE_BUNDLE_URI || vars.RELEASE_BUNDLE_URI }}",
+    RELEASE_BUNDLE_SHA256: "${{ vars.RELEASE_BUNDLE_SHA256 || secrets.RELEASE_BUNDLE_SHA256 }}",
+  });
+  assert.match(commands[fetch + 1], /^pnpm nf doctor /);
+  assert.ok(commands.findIndex((run: string) => run.startsWith("pnpm nf deploy ")) > fetch + 1);
+});
+
+for (const name of ["deploy", "destroy"]) {
+  test(`${name} uses the configured region and rejects a conflicting variable before AWS access`, async t => {
+    const yaml = readFileSync(`.github/workflows/${name}.yml`, "utf8");
+    assert.doesNotMatch(yaml, /us-east-1/);
+    const { steps } = parse(yaml).jobs[name];
+    const checkout = steps.findIndex((step: { uses?: string }) => step.uses?.startsWith("actions/checkout@"));
+    assert.ok(checkout >= 0);
+    const resolve = steps[checkout + 1];
+    assert.equal(resolve.env.EXPECTED_AWS_REGION, "${{ vars.AWS_REGION }}");
+    const credentials = steps.filter((step: { uses?: string }) => step.uses === "aws-actions/configure-aws-credentials@v4");
+    assert.equal(credentials.length, 2);
+    for (const step of credentials) {
+      assert.ok(steps.indexOf(step) > checkout + 1);
+      assert.equal(step.with["aws-region"], "${{ env.AWS_REGION }}");
+    }
+
+    const cwd = await temporaryDirectory(t);
+    await symlink(join(process.cwd(), "scripts"), join(cwd, "scripts"));
+    await writeFile(join(cwd, "nanofetch.config.json"), JSON.stringify({ aws: { region: "us-east-2" } }));
+    const envFile = join(cwd, "env");
+    function run(expected: string) {
+      return spawnSync("bash", ["-ec", resolve.run], {
+        cwd, encoding: "utf8", env: { PATH: process.env.PATH, EXPECTED_AWS_REGION: expected, GITHUB_ENV: envFile },
+      });
+    }
+    for (const expected of ["", "us-east-2"]) {
+      await writeFile(envFile, "");
+      const result = run(expected);
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(readFileSync(envFile, "utf8"), "AWS_REGION=us-east-2\nAWS_DEFAULT_REGION=us-east-2\n");
+    }
+    await writeFile(envFile, "");
+    const conflict = run("us-east-1");
+    assert.notEqual(conflict.status, 0);
+    assert.equal(readFileSync(envFile, "utf8"), "");
+    assert.match(conflict.stderr, /conflicts/);
+  });
+}
+
+test("the AWS identity check and SST ignore ambient regions", async t => {
+  const dir = await temporaryDirectory(t);
+  const region = "us-east-2";
+  const ambient = { PATH: dir + ":" + process.env.PATH, AWS_REGION: "us-east-1", AWS_DEFAULT_REGION: "eu-west-1" };
+  await writeFile(join(dir, "aws"), `#!/bin/sh
+test "$AWS_REGION/$AWS_DEFAULT_REGION" = "us-east-2/us-east-2" || exit 1
+echo '{"Account":"123456789012"}'
+`, { mode: 0o755 });
+  const expected = { AWS_REGION: region, AWS_DEFAULT_REGION: region };
+  assert.partialDeepStrictEqual(checkAwsAuth({ region, baseEnv: ambient }), { ok: true, region, env: expected });
+  const variant = { ...config, aws: { ...config.aws, region } };
+  assert.partialDeepStrictEqual(buildSstEnv(variant, ambient), expected);
 });
 
 test("only main can authorize production, even if v1 points at the same commit", () => {

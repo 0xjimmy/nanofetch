@@ -33,6 +33,9 @@ var loadCUDA = sync.OnceValue(func() error {
 })
 
 func (p *Prover) initBackend() error {
+	if err := configureICICLEWindow(); err != nil {
+		return err
+	}
 	p.iciclePK = icicleG16.ProvingKey{ProvingKey: *p.pk}
 	p.pinKeys = os.Getenv("NANOFETCH_GPU_PIN_KEYS") != "0"
 	return loadCUDA()
