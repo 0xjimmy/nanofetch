@@ -49,15 +49,16 @@ else
   if [[ ${runner:-gnark-cpu} == gnark-icicle ]]; then
     [[ -s icicle-backend.tar.gz ]]
     rm -rf backend
-    mkdir -m 755 backend
+    install -d -m 755 backend backend/cuda backend/bls12_381 backend/bls12_381/cuda
     libs=(libicicle_{device,field_bls12_381,curve_bls12_381}.so cuda/libicicle_backend_cuda_device.so
       bls12_381/cuda/libicicle_backend_cuda_{field,curve}_bls12_381.so)
     (umask 022 && tar --no-same-owner --no-same-permissions -xzf icicle-backend.tar.gz -C backend "${libs[@]}")
     for lib in "${libs[@]}"; do
       [[ -f backend/$lib && -s backend/$lib && ! -L backend/$lib ]]
+      chmod 444 "backend/$lib"
     done
     extra+=$'\nEnvironment=NANOFETCH_GPU_PIN_KEYS=1 ICICLE_MSM_MAX_WINDOW=13'
-    extra+=" LD_LIBRARY_PATH=$PWD/backend:$PWD/backend/bls12_381/cuda ICICLE_BACKEND_INSTALL_DIR=$PWD/backend"
+    extra+=" LD_LIBRARY_PATH=$PWD/backend:$PWD/backend/cuda:$PWD/backend/bls12_381/cuda ICICLE_BACKEND_INSTALL_DIR=$PWD/backend"
   fi
   after=
   variable=NANOFETCH_PROVER_TOKEN

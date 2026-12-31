@@ -65,7 +65,15 @@ Add the following fields to the optional deployment section. Replace the angle b
 Check the [supported EC2 sizes](https://docs.aws.amazon.com/enclaves/latest/user/nitro-enclave.html) in the target region.
 For this Arm example, use `aws.instanceType` of `c6g.large`, one enclave CPU and 512 MiB of enclave memory.
 Set `aws.market` to `spot` or `on-demand` for the collector. A fallback affects only the temporary prover.
-For a GPU prover, set `prover.runner` to `gnark-icicle` and `prover.instanceType` to `g6.2xlarge` or `g5.2xlarge`.
+For an NVIDIA L4 prover, set `prover.runner` to `gnark-icicle` and `prover.instanceType` to `g6.xlarge` or `g6.2xlarge`.
+The host sets `NANOFETCH_GPU_PIN_KEYS=1` and `ICICLE_MSM_MAX_WINDOW=13` (W13).
+ICICLE v3.2.2 defaults to window 16, which causes an illegal memory access on Ada Lovelace (`sm_89`).
+The prover uses 13 for an unset or empty window and rejects values outside `1..15`.
+
+Verified warm proofs took 4.75 seconds on `g6.xlarge` and 4.71 seconds on `g6.2xlarge` at W13.
+The [cost model](research/hosting.md#cost-model) estimates less than USD 1 per month for temporary prover compute.
+It assumes one daily renewal for 31 days and 90 billed seconds per launch.
+
 Use the [CUDA builder](../packages/circuits/Dockerfile.cuda) from the repository root.
 
 ```sh
@@ -81,6 +89,31 @@ The gateway caps request duration and transport timeout at 24 seconds. The proxy
 Qualify the prover with the full circuit under that deadline before rollout.
 Size the prover and renewal margin from the measured startup and proof times. Keep automatic registry publication disabled.
 The gateway uses the SDK to verify the registration proof before it serves observations.
+
+## Set the AWS region
+
+Set `aws.region` in the stage configuration. The CLI sets both `AWS_REGION` and `AWS_DEFAULT_REGION` from this value for SST.
+The stack stops if an explicit `AWS_REGION` differs from the configuration.
+The deploy and destroy workflows read `aws.region` from `nanofetch.config.json` before they configure AWS credentials.
+Remove the GitHub variable `AWS_REGION` or set it to the same value. A conflict stops either workflow.
+Use the same region for deployment and removal.
+
+## Supply the release to CI
+
+If `nanofetch.config.json` has no `deployment` section, the deploy workflow skips the download.
+For a Nitro deployment, set both values in the GitHub deployment environment.
+
+1. Create a gzip tar archive with the signed release files at its root.
+   Include `manifest.json`, `manifest.sig`, `collector.eif`, `nanofetch-parent`, and all circuit files listed above.
+   Include both proving keys and `icicle-backend.tar.gz` for ICICLE. Use regular files only.
+2. Set `RELEASE_BUNDLE_URI` to the `s3://` object URI or a direct `https://` URL without redirects.
+   Use a secret for a signed URL. The secret takes precedence over the variable.
+   For S3, grant the deployment role read access to the object.
+3. Set `RELEASE_BUNDLE_SHA256` to the SHA-256 digest of the compressed archive.
+   Use 64 lowercase hex digits with an optional `0x` prefix. The variable takes precedence over the secret.
+4. Set `deployment.verifier.directory` to an empty or new directory inside the repository. Do not use links or `..` components.
+
+CI checks the archive digest before extraction. Then `pnpm nf doctor` and `pnpm nf deploy` check the signature and release pins.
 
 ## Check the internal interfaces
 

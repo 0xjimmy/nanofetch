@@ -24,7 +24,10 @@ export interface CloudflareAuthResult {
 const ACCOUNT_ID_RE = /\b([0-9a-f]{32})\b/i;
 
 export function checkAwsAuth(options: { region?: string; baseEnv?: NodeJS.ProcessEnv } = {}): AwsAuthResult {
-  const baseEnv = options.baseEnv ?? process.env;
+  const regionOverride = options.region?.trim();
+  const baseEnv = regionOverride
+    ? { ...(options.baseEnv ?? process.env), AWS_REGION: regionOverride, AWS_DEFAULT_REGION: regionOverride }
+    : options.baseEnv ?? process.env;
   if (!commandExists("aws", baseEnv)) {
     return {
       ok: false,
@@ -66,7 +69,7 @@ export function checkAwsAuth(options: { region?: string; baseEnv?: NodeJS.Proces
     };
   }
 
-  let region = options.region?.trim() || baseEnv["AWS_REGION"]?.trim() || baseEnv["AWS_DEFAULT_REGION"]?.trim() || "";
+  let region = baseEnv["AWS_REGION"]?.trim() || baseEnv["AWS_DEFAULT_REGION"]?.trim() || "";
   if (!region) {
     const regOut = runCapture("aws", ["configure", "get", "region"], { env: baseEnv });
     if (regOut.ok && regOut.stdout.trim()) {

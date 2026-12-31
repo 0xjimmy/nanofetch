@@ -36,7 +36,7 @@ over IPv6 or a lower-cost relay. Keep address filtering on the relay and TLS ins
 
 ## Prover selection
 
-Start with [native gnark on CPU](proving.md#runner-comparison), the fastest option in the local synthetic trials.
+Use [native gnark on CPU](proving.md#runner-comparison) as the local baseline.
 Compile once and load the verified release key before requesting boot evidence.
 The external prover can see the private attestation. It never receives the BLS secret or response data.
 Use a larger local parent if the evidence must stay on that host.
@@ -44,7 +44,7 @@ Use a larger local parent if the evidence must stay on that host.
 | Trial | What to measure |
 | --- | --- |
 | [CPU](https://docs.aws.amazon.com/ec2/latest/instancetypes/co.html) | Start with `c8a.8xlarge` (32 cores, 64 GiB). Repeat on `c8a.16xlarge` (64 cores, 128 GiB). Vary worker count and measure scaling. |
-| [GPU](https://docs.aws.amazon.com/ec2/latest/instancetypes/ac.html) | Test `g6.2xlarge` (one L4, eight vCPUs, 32 GiB). Compare CPU and GPU on that host. Include device startup and transfers. |
+| [GPU](https://docs.aws.amazon.com/ec2/latest/instancetypes/ac.html) | Repeat the L4 tests on `g6.xlarge` and `g6.2xlarge`. Compare CPU and GPU on each host. Include device startup and transfers. |
 | [Cloudflare Containers](https://developers.cloudflare.com/containers/platform/limits/) | Test a cold load and repeated proofs on `standard-4` (four vCPUs, 12 GiB, 20 GB disk). Apply the real memory limit. |
 
 Use gnark's [experimental ICICLE backend](https://github.com/Consensys/gnark/blob/v0.16.5/backend/accelerated/icicle/doc.go)
@@ -69,9 +69,16 @@ A Container still needs to pass cold loading, memory and latency tests.
 4. Report the measured p95 and any gap above five seconds. A miss alone does not block release.
    Keep all Nitro and commitment checks. Size the renewal margin from measured end-to-end latency.
 
-No full draft proof has run on these cloud hosts. The [older AWS timing](proving.md#what-the-timers-measure)
-used a different curve. The 12-worker native mean of 23.63 seconds and the four-core warm sample of 42.69 seconds
-are local references. No measured GPU speedup is available.
+### NVIDIA L4 results
+
+Verified warm proofs with `ICICLE_MSM_MAX_WINDOW=13` (W13) took 4.75 seconds on `g6.xlarge` and 4.71 seconds on `g6.2xlarge`.
+ICICLE v3.2.2 uses window 16 by default. That window causes an illegal memory access on Ada Lovelace (`sm_89`).
+The prover defaults to 13 when the variable is unset or empty and rejects values outside `1..15`.
+
+These warm samples exclude startup and do not establish p95.
+The local 12-worker CPU mean was 23.63 seconds. A four-core warm proof took 42.69 seconds.
+The [older AWS timing](proving.md#what-the-timers-measure) used a different curve.
+Use the same host and inputs to measure the GPU speedup.
 
 ## Latency experiment
 
@@ -103,7 +110,8 @@ The estimate includes one collector, one [public IPv4 address](https://aws.amazo
 The last column adds one [Workers Paid plan](https://developers.cloudflare.com/workers/platform/pricing/) at USD 5.
 
 For a worked example, use the GPU candidate at USD 0.7001 per Spot hour.
-Assume 31 launches with **90 billed seconds each** including boot, key load, proof and shutdown.
+Assume one daily renewal for 31 days with **90 billed seconds each** including boot, key load, proof and shutdown.
+Temporary prover compute costs about USD 0.54, less than USD 1 per month under these assumptions.
 This is a cost assumption. Replace it with the selected runner's actual billed time and rate.
 
 ```text
@@ -113,6 +121,7 @@ awsUSD      = 730 * (collectorHourlyRate + 0.005) + 30 * 0.08 + proverUSD
 ```
 
 The temporary prover adds about USD 0.55 per month including IPv4 and 50 GB of temporary gp3.
+The [stack](../../sst.config.ts) provisions 16 GB for the collector and 100 GB for the prover. Adjust the storage estimates for that layout.
 At five minutes per launch, the Arm example rises to USD 23.36 for AWS, or USD 28.36 with Workers Paid.
 
 The table assumes Spot fills every request. By default, the scheduler can use one On-Demand prover per renewal.
