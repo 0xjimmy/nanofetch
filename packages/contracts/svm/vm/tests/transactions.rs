@@ -31,13 +31,17 @@ struct Case {
 
 impl Case {
     fn new() -> Self {
+        Self::with_elf(ELF)
+    }
+
+    fn with_elf(path: &str) -> Self {
         let mut features = LiteSVM::mainnet_feature_set();
         assert!(features.is_active(&agave_feature_set::enable_bls12_381_syscall::ID));
         features.activate(&agave_feature_set::enable_big_mod_exp_syscall::ID, 0);
-        Self::using(features).unwrap()
+        Self::using(features, path).unwrap()
     }
 
-    fn using(features: agave_feature_set::FeatureSet) -> Option<Self> {
+    fn using(features: agave_feature_set::FeatureSet, path: &str) -> Option<Self> {
         let mut vm = LiteSVM::default()
             .with_feature_set(features)
             .with_builtins()
@@ -46,7 +50,8 @@ impl Case {
             .with_sigverify(true)
             .with_blockhash_check(true)
             .with_transaction_history(0);
-        vm.add_program(PROGRAM, &std::fs::read(ELF).unwrap()).ok()?;
+        vm.add_program(PROGRAM, &std::fs::read(path).unwrap())
+            .ok()?;
         let mut clock = vm.get_sysvar::<Clock>();
         clock.unix_timestamp = 1_800_000_001;
         vm.set_sysvar(&clock);
@@ -269,7 +274,7 @@ fn fail_closed_without_required_syscalls() {
         features.activate(&enable_big_mod_exp_syscall::ID, 0);
         features.deactivate(&disabled);
         // Some loaders reject unknown syscalls at load time, others at first use.
-        let Some(mut case) = Case::using(features) else {
+        let Some(mut case) = Case::using(features, ELF) else {
             continue;
         };
         if disabled == enable_bls12_381_syscall::ID {
@@ -294,4 +299,50 @@ fn verification_only() {
     ix.data[496] ^= 1;
     assert!(case.submit("bad payload", ix).is_err());
     assert!(case.vm.get_account(&case.price).is_none());
+}
+
+#[test]
+fn dual_key_receipt_checks_the_sibling_before_writing() {
+    let mut case = Case::with_elf("../target/sbpf-solana-solana/release/nanofetch_dual.so");
+    let vector: Value = serde_json::from_str(include_str!(
+        "../../../../tee/tests/vectors/dual-key-v1.json"
+    ))
+    .unwrap();
+    let session = &vector["session"];
+    let result = &vector["result"];
+    let key = bytes(&session["keyHash"]);
+    let address = Address::find_program_address(
+        &[b"session", &bytes(&session["deploymentId"]), &key],
+        &PROGRAM,
+    )
+    .0;
+    case.session = address;
+    case.register.accounts[1] = AccountMeta::new(address, false);
+    case.register.data[1..33].copy_from_slice(&key);
+    case.register.data[49..].copy_from_slice(include_bytes!("../../../testdata/dual/proof.bin"));
+    case.register();
+    let mut ix = case.receipt.clone();
+    ix.accounts[3] = AccountMeta::new_readonly(address, false);
+    ix.data.truncate(1);
+    ix.data.extend(key);
+    for field in ["startedAtMs", "observedAtMs"] {
+        ix.data
+            .extend(result[field].as_u64().unwrap().to_be_bytes());
+    }
+    ix.data.extend(bytes(&result["signature"]));
+    ix.data.extend(bytes(&session["publicKey"]));
+    ix.data.extend(bytes(&vector["leafMlDsa"]));
+    ix.data.extend(bytes(&result["payload"]));
+    let mut missing = ix.clone();
+    missing.data.drain(433..465);
+    assert!(case.submit("missing sibling", missing).is_err());
+    let mut wrong = ix.clone();
+    wrong.data[433] ^= 1;
+    assert!(case.submit("wrong sibling", wrong).is_err());
+    assert!(case.vm.get_account(&case.price).is_none());
+    let mut read = ix.clone();
+    read.data[0] = 4;
+    read.accounts = vec![ix.accounts[3].clone()];
+    case.submit("dual verify", read).unwrap();
+    case.submit("dual inline", ix).unwrap();
 }

@@ -2,8 +2,8 @@
 
 [Architecture](architecture.md) · [Policy](policy.md) · [HTTP API](api.md) · [Verifier manifest](implementation.md#verifier-manifest)
 
-One Nitro session creates one BLS12-381 key. One Groth16 proof over BLS12-381 certifies the key and its lifetime.
-The same proof works on every target in the deployment. Each observation has a BLS signature.
+One Nitro session creates a BLS12-381 key and an ML-DSA-65 key. One Groth16 proof certifies their commitment and lifetime.
+The same proof works on every target in the deployment. The enclave signs each observation with both keys.
 
 The byte layouts below define the review vectors. Freeze the backend proof encoding after the
 [interoperability tests](research/backends.md). Never accept a beta or trial proof under this format.
@@ -27,7 +27,9 @@ rootHash     = SHA256(nitroRootDER)
 caHash       = SHA256(exactHttpsBundlePem)
 deploymentId = H("deployment", releaseTag:32, 1:u16, rootHash, PCR0:48, PCR1:48, PCR2:48, caHash)
 feedId       = H("feed", deploymentId, specId)
-keyHash      = K(publicKey)
+single-keccak256: keyHash = K(publicKey)
+keyset-v1: leaf[i] = K(ASCII("nanofetch:key:v1:") || ASCII(suiteId[i]) || publicKey[i])
+           keyHash = K(ASCII("nanofetch:keyset:v1") || leaf[0] || leaf[1])
 ```
 
 - The canonical policy commits to `time.maxRequestDurationMs` and every [guard](policy.md#source-freshness).
@@ -38,6 +40,10 @@ keyHash      = K(publicKey)
   Never take it from the gateway. The HTTP API uses `policyHash`.
 - The same policy can run under another deployment. Its policy hash stays the same. Its feed ID changes.
   Renewal preserves the feed ID. Each release tag identifies one approved combination of image, circuit and setup.
+
+The manifest fixes the binding and suite order. For two keys, use `bls12381-g1-min-sig-v1` first and `ml-dsa-65-v1` second.
+A single suite uses the original `single-keccak256` binding. The circuit takes only the resulting 32-byte commitment.
+The proof scheme does not change the deployment ID.
 
 ## Boot credential
 
@@ -51,16 +57,16 @@ boot(ttlSeconds, bundle):
     require 0 < ttlSeconds <= maxSessionTtlSeconds
     require SHA256(bundle) == pinnedCaHash
     reserve one of two key slots atomically or fail
-    sk, publicKey = generateFreshBlsKeyFromEnclaveEntropy()
-    keyHash = K(encodeG2(publicKey))
+    secrets, publicKeys = generateFreshKeysFromEnclaveEntropy()
+    keyHash = bindKeys(pinnedBinding, pinnedSuites, publicKeys)
     data = H("boot", releaseTag, pinnedCaHash, keyHash, ttlSeconds:u32)
     q = readNitro(data)
     deploymentId = deriveDeployment(releaseTag, q.rootHash, q.PCRs, pinnedCaHash)
     issuedAtMs = q.timestamp
     expiresAtMs = checkedAdd(issuedAtMs, 1000 * widen(ttlSeconds))
     sessionId = H("register", deploymentId, keyHash, issuedAtMs:u64, expiresAtMs:u64)
-    retain sk and immutable session fields only in enclave memory
-    return encoded public key, q, ttlSeconds
+    retain secrets and immutable session fields only in enclave memory
+    return encoded public keys, q, ttlSeconds
 ```
 
 The enclave creates a fresh key for each session. [Renewal](gateway.md#session-renewal) runs in the same enclave.
@@ -68,7 +74,7 @@ Never seal, copy or export the secret.
 
 ### Key retirement
 
-- Limit each enclave to **two private keys**, including a pending replacement or a key finishing earlier collections.
+- Limit each enclave to **two session key sets**, including a pending replacement or a key finishing earlier collections.
   Never evict the current key to make space. If boot fails, erase any new secret and release its slot.
 - `retire(keyHash)` closes that key to new collections immediately. Repeat calls have no effect.
   Erase the secret automatically when the last admitted collection ends. If none remain, erase it immediately.
@@ -153,8 +159,8 @@ signObservation(session, policy, bundle):
     checkDuration(start, end, p.time.maxRequestDurationMs)
     checkGuards(p.program, env, end)
     message = H("receipt", session.id, feedId, start:u64, end:u64, K(payload))
-    signature = encodeG1(BLS.sign(session.sk, message))
-    return {payload, keyHash: session.keyHash, startedAtMs: start, observedAtMs: end, signature}
+    signatures = signWithBothKeys(session.secrets, message)
+    return {payload, keyHash: session.keyHash, startedAtMs: start, observedAtMs: end, signatures, signature: signatures[BLS]}
 
 checkDuration(start, end, maxRequestDurationMs):
     require 0 < start <= end and end - start <= maxRequestDurationMs
@@ -169,14 +175,18 @@ Abort on any failure. Never expose a method that signs a caller-supplied digest 
 
 ### Receipt encoding
 
-Use the BLS basic scheme, G1 signatures and G2 public keys. Hash the raw 32-byte message to G1.
+Both suites sign the same 32-byte message. Use pure FIPS 204 ML-DSA-65 with the 20 ASCII context bytes
+`nanofetch:receipt:v1`. Use a 1,952-byte public key and a 3,309-byte signature. Get fresh NSM entropy for each signature.
+Only the [test vector](../packages/tee/tests/vectors/dual-key-v1.json) uses 32 zero bytes for signing randomness.
+
+For the BLS receipt, use the BLS basic scheme, G1 signatures and G2 public keys. Hash the raw 32-byte message to G1.
 Use [RFC 9380](https://www.rfc-editor.org/rfc/rfc9380.html#section-8.8.1) with the exact BLS domain
-`BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_NUL_`. Verify each observation with one signature and one registered session key.
+`BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_NUL_`.
 The protocol does not support aggregate signatures or aggregate public keys.
 
 | Field | Bytes | Encoding |
 | --- | ---: | --- |
-| `keyHash` | 32 | Keccak-256 of the entire canonical public key |
+| `keyHash` | 32 | Session key commitment |
 | `startedAtMs` | 8 | First time |
 | `observedAtMs` | 8 | Second time |
 | `signature` | 128 | G1, `x || y` |
@@ -191,6 +201,8 @@ Convert explicitly at library boundaries. The Groth16 proof has its own codec.
 ## Verification
 
 The SDK exposes two methods that call one internal verifier. Both use the caller's expected policy and pinned trust settings.
+Pass `{ sigSuite, proofScheme }` to each method. Select one pinned suite or a nonempty list of distinct pinned suites.
+Check each selected signature. The gateway requires both signatures.
 The [requested route](api.md#sdk-verification-by-route) selects the method for API calls.
 
 - `verifyLive` uses the current manifest and the consumer's clock. A failed live check returns an error.
@@ -203,13 +215,13 @@ verify(result, expectedPolicy, manifest, mode, now, limits):
     require mode in {live, history}
     feedId, schema = deriveExpected(expectedPolicy, manifest)
     s = verifiedSession(manifest, result.keyHash)
-    require K(s.publicKey) == result.keyHash
+    require bindKeys(pinnedBinding, pinnedSuites, s.publicKeys) == result.keyHash
     require s.issuedAtMs <= result.startedAtMs <= result.observedAtMs < s.expiresAtMs
     require trustAllows(manifest, result.keyHash, s.issuedAtMs, result.startedAtMs, result.observedAtMs)
     values = decodeCanonicalStruct(schema, result.payload)
     checkDuration(result.startedAtMs, result.observedAtMs, expectedPolicy.time.maxRequestDurationMs)
     message = receiptDigest(s.id, feedId, result.startedAtMs, result.observedAtMs, result.payload)
-    require BLS.verify(s.publicKey, message, result.signature)
+    require every selected suite verifies its signature over message
     if mode == history: return historical(values)
     require trustAllowsLiveUse(manifest, result.keyHash, now)
     require s.issuedAtMs <= now < s.expiresAtMs
@@ -244,7 +256,7 @@ The gateway always verifies the proof before it stores the session.
 
 1. Look up the verified session by `manifestDigest` and `result.keyHash`. Reuse a matching entry under the same trust settings.
 2. On a miss, fetch the complete [session record](api.md#result-and-session-lookup). Require the pinned deployment and requested key hash.
-   Validate the [public key encoding](#receipt-encoding), session times and lifetime cap. Require `K(publicKey) == result.keyHash`.
+   Validate the [public key encoding](#receipt-encoding), session times and lifetime cap. Recompute the full commitment and compare it with `result.keyHash`.
 3. If the caller configured a registry, read the entry for that hash on the pinned chain and deployment.
    A confirmed entry must match both `issuedAtMs` and `expiresAtMs`. Reject a conflict. A match replaces only the Groth16 check.
 4. Without a confirmed entry, verify the [registration proof](#registration-proof) locally.
@@ -259,6 +271,9 @@ NanoFetch requires a registry and a receipt verifier on both the EVM and Solana.
 Use one registry per deployment on each chain. Both chains verify the same session proof, receipt and ABI payload.
 Preserve those bytes across all transport methods. Each application must meet its chain's transaction and execution limits.
 
+Both chains verify the BLS signature. For `keyset-v1`, supply the ML-DSA leaf after the BLS public key.
+The consumer recomputes the BLS leaf and the full commitment. This check does not verify the ML-DSA signature.
+
 Both registries store only `issuedAtMs` and `expiresAtMs` for each `keyHash`.
 The EVM stores both `uint64` values in one mapping value slot. The mapping key is a 32-byte digest.
 
@@ -272,8 +287,8 @@ register(keyHash, issuedAtMs, expiresAtMs, proof):
     require old is empty or old == (issuedAtMs, expiresAtMs)
     if old is empty: sessions[keyHash] = (issuedAtMs, expiresAtMs)
 
-consume(result, publicKey):
-    require K(publicKey) == result.keyHash
+consume(result, publicKey, sibling):
+    require bindBlsKey(pinnedBinding, publicKey, sibling) == result.keyHash
     times = sessions[result.keyHash]
     require times exist
     use times, publicKey and the pinned deployment as the verified session

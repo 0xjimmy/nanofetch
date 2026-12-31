@@ -1,7 +1,7 @@
 import { bytesToHex, hexToBytes } from "viem";
 import type { DurableObjectState } from "@cloudflare/workers-types";
 import {
-  canonicalJson, hashPolicy, parseObservation, parsePolicy, parseSession, PolicyError,
+  GNARK, canonicalJson, hashPolicy, parseObservation, parsePolicy, parseSession, PolicyError,
   type Hash, type ObservationResult, type Policy, type SessionRecord,
 } from "@nanofetch/sdk";
 import { error, InvalidRequest, PayloadTooLarge, readJson, record, timestamp } from "../routes/api/validation.ts";
@@ -37,7 +37,7 @@ export function admission(config: GatewayConfig, { policy, policyHash }: Work) {
 export function isLive(config: GatewayConfig, { result, session }: Collected, cutoff: number) {
   const now = Date.now();
   const age = now - result.observedAtMs;
-  return !!session.registrationProof && result.keyHash === session.keyHash && session.issuedAtMs <= now && now < session.expiresAtMs &&
+  return !!(session.registrationProofs?.[GNARK] ?? session.registrationProof) && result.keyHash === session.keyHash && session.issuedAtMs <= now && now < session.expiresAtMs &&
     result.observedAtMs > cutoff && age >= -config.maxFutureSkewMs && age <= config.maxLiveAgeSeconds * 1000 &&
     (result.payload.length - 2) / 2 <= (config.limits.maxPayloadBytes ?? 65_536);
 }

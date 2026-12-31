@@ -1,6 +1,6 @@
 import { bytesToHex } from "viem";
 import type { DurableObjectStorage } from "@cloudflare/workers-types";
-import type { Hash, SessionRecord } from "@nanofetch/sdk";
+import { GNARK, HYBRID, type Hash, type SessionRecord } from "@nanofetch/sdk";
 import { archiveScope, createArchive } from "./archive.ts";
 import type { GatewayConfig, PoolConfig, WorkerEnv } from "./config.ts";
 import { poolApi, sameBoot, type Attempt, type Generation, type Inventory, type Selector } from "./pool-api.ts";
@@ -65,6 +65,7 @@ function owns(host: Inventory, selector: Selector, record: SessionRecord, active
 
 function matches(expected: SessionRecord, session: SessionRecord) {
   return expected.keyHash === session.keyHash && expected.publicKey === session.publicKey &&
+    HYBRID.every(id => expected.publicKeys?.[id] === session.publicKeys?.[id]) &&
     expected.issuedAtMs === session.issuedAtMs && expected.expiresAtMs === session.expiresAtMs &&
     expected.deploymentId === session.deploymentId;
 }
@@ -257,7 +258,7 @@ export class Renewal {
       if (lease.proofs < 2) return;
       return this.failed(lease);
     }
-    if (!matches(evidence.session, session) || session.registrationProof?.length !== 1154 ||
+    if (!matches(evidence.session, session) || (session.registrationProofs?.[GNARK] ?? session.registrationProof)?.length !== 1154 ||
         !await verifyRegistration(this.env, session) || !owns(await api.inventory(attemptDeadline), selector, session, false)) {
       throw new Error("Unverified session.");
     }

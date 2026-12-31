@@ -48,3 +48,50 @@ func TestRegistrationExample(t *testing.T) {
 		}
 	}
 }
+
+func TestDualSession(t *testing.T) {
+	raw, err := os.ReadFile("../../tee/tests/vectors/dual-key-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var vector struct {
+		Session   map[string]any
+		SessionID string
+	}
+	if err := json.Unmarshal(raw, &vector); err != nil {
+		t.Fatal(err)
+	}
+	proof, err := os.ReadFile("../../contracts/testdata/dual/proof.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	vector.Session["registrationProofs"] = map[string]string{Gnark: Hex(proof)}
+	encoded, err := json.Marshal(vector.Session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var session Session
+	for range 2 {
+		if err := json.Unmarshal(encoded, &session); err != nil {
+			t.Fatal(err)
+		}
+		if err := session.Validate(session.DeploymentID, 86400); err != nil {
+			t.Fatal(err)
+		}
+		if Hex(session.SessionID[:]) != vector.SessionID {
+			t.Fatal("wrong dual session ID")
+		}
+		encoded, err = json.Marshal(session)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	session.PublicKeys[MLDSA] = Hex(make([]byte, 1952))
+	if session.Validate(session.DeploymentID, 86400) == nil {
+		t.Fatal("accepted changed ML-DSA key")
+	}
+	delete(session.PublicKeys, MLDSA)
+	if session.Validate(session.DeploymentID, 86400) == nil {
+		t.Fatal("accepted missing ML-DSA key")
+	}
+}

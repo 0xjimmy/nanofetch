@@ -19,6 +19,8 @@ solana_program::entrypoint!(process_instruction);
 include!(concat!(env!("OUT_DIR"), "/release_pins.rs"));
 
 #[cfg(all(not(nanofetch_release_pins), any(test, feature = "test-pins")))]
+include!(concat!(env!("OUT_DIR"), "/test_pins.rs"));
+#[cfg(all(not(nanofetch_release_pins), any(test, feature = "test-pins")))]
 pub const REGISTRY: Pubkey = Pubkey::new_from_array([35; 32]);
 #[cfg(all(not(nanofetch_release_pins), any(test, feature = "test-pins")))]
 pub const DEPLOYMENT: [u8; 32] =
@@ -195,13 +197,11 @@ fn verify<T: Feed>(
     now: u64,
 ) -> Result<Verified<T>> {
     check(
-        receipt.len() == 176
-            && public_key.len() == 256
-            && (1..=MAX_PAYLOAD).contains(&payload.len()),
+        receipt.len() == 176 && (1..=MAX_PAYLOAD).contains(&payload.len()),
         Error::Encoding,
     )?;
     let key = receipt[..32].try_into().unwrap();
-    check(&keccak(public_key)? == key, Error::Key)?;
+    check(&message::key_hash(public_key)? == key, Error::Key)?;
     let start = number(&receipt[32..40]);
     let end = number(&receipt[40..48]);
     let id = session_id(key, times, now, end.max(now))?;
@@ -224,7 +224,7 @@ fn verify<T: Feed>(
         &receipt[32..48],
         &keccak(payload)?,
     ])?;
-    signature(&digest, &receipt[48..], public_key)?;
+    signature(&digest, &receipt[48..], &public_key[..256])?;
     Ok(Verified {
         values,
         observed_at_ms: end,

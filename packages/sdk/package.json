@@ -31,6 +31,7 @@
   },
   "dependencies": {
     "@noble/curves": "2.5.2",
+    "@noble/post-quantum": "0.8.2",
     "@scure/base": "1.2.6",
     "viem": "2.58.10"
   }

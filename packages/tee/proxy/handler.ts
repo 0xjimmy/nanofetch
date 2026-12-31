@@ -27,6 +27,7 @@ const commands = new Map([
 ]);
 const proofFields = ["jobId", "sessionGeneration", "manifestDigest", "evidenceDigest", "releaseTag", "caHash",
   "keyHash", "publicKey", "ttlSeconds", "attestationDocument"];
+const keysetProofFields = [...proofFields, "publicKeys"];
 
 function exactFields(data: object, names: string[] | undefined) {
   return names && Object.keys(data).length === names.length && names.every(name => Object.hasOwn(data, name));
@@ -75,7 +76,8 @@ export function createProxy(env: NodeJS.ProcessEnv, send = fetch) {
     } else {
       const data = objectBody(event, MAX_COMMAND);
       if (!data || (ticket
-        ? data.jobId !== ticket.jobId || data.manifestDigest !== MANIFEST_DIGEST || !exactFields(data, proofFields)
+        ? data.jobId !== ticket.jobId || data.manifestDigest !== MANIFEST_DIGEST ||
+          !exactFields(data, Object.hasOwn(data, "publicKeys") ? keysetProofFields : proofFields)
         : typeof data.command !== "string" || !exactFields(data, commands.get(data.command)))) {
         return response(400, { code: "invalid_request" });
       }

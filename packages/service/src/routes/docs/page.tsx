@@ -4,12 +4,14 @@ import { CodeBlock } from "@/components/ui/code-block";
 import { TableCell, TableRow } from "@/components/ui/table";
 import { DataTable } from "@/layout";
 
-const request = `import { createNanoFetchClient, createPolicyVerifier, createVerifierTrust } from "@nanofetch/sdk";
+const request = `import { GNARK, HYBRID, createNanoFetchClient, createPolicyVerifier, createVerifierTrust } from "@nanofetch/sdk";
 import { manifest, pins, policyHash } from "./trusted-release";
 
 const trust = createVerifierTrust(manifest, pins);
 
+const options = { sigSuite: HYBRID, proofScheme: GNARK } as const;
 const api = createNanoFetchClient({
+  verification: options,
   trust, baseUrl: process.env.NANOFETCH_URL!,
   apiKey: process.env.NANOFETCH_API_KEY!
 });
@@ -22,7 +24,7 @@ const result = await api.observe({
 const verification = `const session = await api.getSession(result.keyHash);
 const policy = await api.getPolicy(policyHash);
 const verifier = await createPolicyVerifier(policy, trust);
-const check = verifier.verifyLive(result, session, { observedAfterMs });
+const check = verifier.verifyLive(result, session, { observedAfterMs }, options);
 if (!check.ok) throw new Error(check.error);
 console.log(check.values);`;
 

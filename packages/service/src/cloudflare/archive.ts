@@ -1,6 +1,6 @@
 import type { D1Database, R2Bucket } from "worker-types";
 import {
-  abiSignature, hashRequest, parseStrictJson, canonicalJson, decodeAbi, hashPolicy, parseObservation, parsePolicy, parseSession, type Hash, type SessionRecord,
+  GNARK, abiSignature, hashRequest, parseStrictJson, canonicalJson, decodeAbi, hashPolicy, parseObservation, parsePolicy, parseSession, type Hash, type SessionRecord,
   type ObservationResult, type Policy, type TrackedFeed,
 } from "@nanofetch/sdk";
 import { catalog, catalogFeeds } from "../catalog";
@@ -117,7 +117,7 @@ export async function createArchive(db: D1Database, bucket: R2Bucket, config: Ga
   }
 
   async function sessionInsert(signer: SessionRecord) {
-    if (!signer.registrationProof || (config.pool && signer.deploymentId !== config.pool.deploymentId)) {
+    if (!(signer.registrationProofs?.[GNARK] ?? signer.registrationProof) || (config.pool && signer.deploymentId !== config.pool.deploymentId)) {
       throw new Error("Missing proof or wrong deployment.");
     }
     const key = await put("sessions", signer);

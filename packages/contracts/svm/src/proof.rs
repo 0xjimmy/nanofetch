@@ -1,14 +1,7 @@
 use super::{check, curve::*, Error, Result};
-#[cfg(nanofetch_release_pins)]
 use super::{VK, VK_HASH};
 use ark_bls12_381::Fr;
 use ark_ff::{BigInteger, PrimeField};
-
-#[cfg(all(not(nanofetch_release_pins), any(test, feature = "test-pins")))]
-const VK: &[u8; 1440] = include_bytes!("../../testdata/compact.key");
-#[cfg(all(not(nanofetch_release_pins), any(test, feature = "test-pins")))]
-const VK_HASH: [u8; 32] =
-    hex_literal::hex!("1b84aa9826f63a505fadfa2dc8c1b5c810272719fa3e0a27eab50dd1a6db64a3");
 
 fn g2(i: usize) -> G2 {
     let start = 96 + 192 * i;

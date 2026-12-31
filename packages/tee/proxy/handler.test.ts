@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { issueTicket } from "../fleet/service.ts";
 import { createProxy } from "./handler.ts";
@@ -38,6 +39,19 @@ test("REST proxy forwards only service credentials to the pinned hosts", async (
     "GET http://10.42.1.10:8080/health Bearer collector", "POST http://10.42.1.10:8080/observe Bearer collector",
     "GET http://10.42.1.20:8081/health Bearer prover", "POST http://10.42.1.20:8081/prove Bearer prover",
   ]);
+});
+
+test("the proxy forwards both session keys and rejects extra proof fields", async () => {
+  const { session } = JSON.parse(readFileSync(new URL("../tests/vectors/dual-key-v1.json", import.meta.url), "utf8"));
+  const { keyHash, publicKey, publicKeys } = session;
+  const job = { ...proof, keyHash, publicKey, publicKeys };
+  const body = JSON.stringify(job);
+  const proxy = createProxy(env, async (_, init) => {
+    assert.equal(init?.body, body);
+    return Response.json({ ok: true });
+  });
+  assert.equal((await proxy({ ...prove, body })).statusCode, 200);
+  assert.equal((await proxy({ ...prove, body: JSON.stringify({ ...job, extra: true }) })).statusCode, 400);
 });
 
 test("invalid routes, credentials, commands, tickets and proof bindings never reach either host", async () => {

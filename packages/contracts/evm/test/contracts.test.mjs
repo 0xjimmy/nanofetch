@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { bls12_381 as bls } from "@noble/curves/bls12-381.js";
 import { concat, getAddress, getBytes, getCreateAddress, hexlify, keccak256, toBeHex, ZeroAddress, ZeroHash } from "ethers";
-import { prepareEvmRelease } from "../release.mjs";
+import { prepareEvmRelease, scheme, schemeId } from "../release.mjs";
 import { address, chain, now, verifierHash } from "./evm.mjs";
 
 const example = (name) => JSON.parse(readFileSync(`../../../docs/examples/${name}.json`, "utf8"));
@@ -31,7 +31,7 @@ test("release bytecode deploys with the pinned strict verifier", async t => {
   const manifest = {
     collector: { deploymentId, maxSessionTtlSeconds: 86400 },
     activation: { activeFromMs: issuedAtMs, retireAtMs: expiresAtMs },
-    proof: { artifacts },
+    proofs: { [scheme]: { scheme, artifacts } },
   };
   writeFileSync(join(dir, "manifest.json"), JSON.stringify(manifest));
   const { vm, send, sender } = await chain();
@@ -39,13 +39,16 @@ test("release bytecode deploys with the pinned strict verifier", async t => {
   const verifierAddress = getCreateAddress({ from: sender, nonce: 0 });
   const first = prepareEvmRelease({ dir, revoker });
   assert.equal(first.registryDeployData, null);
-  const release = prepareEvmRelease({ dir, revoker, verifierAddress });
+  const adapterAddress = getCreateAddress({ from: sender, nonce: 1 });
+  const release = prepareEvmRelease({ dir, revoker, verifierAddress, adapterAddress });
   assert.equal(first.verifierBytecode, release.verifierBytecode);
   assert.equal(release.verifierCodeHash, verifierHash);
   const target = await send(undefined, release.verifierBytecode);
   assert.equal(getAddress(target), verifierAddress);
   assert.equal(hexlify(await vm.stateManager.getCode(address(target))), release.verifierDeployedBytecode);
-  assert.deepEqual(release.constructorArgs, [deploymentId, verifierAddress, verifierHash, 86400, issuedAtMs, expiresAtMs, revoker]);
+  assert.equal(getAddress(await send(undefined, release.adapterDeployData)), adapterAddress);
+  assert.equal(keccak256(await vm.stateManager.getCode(address(adapterAddress))), release.adapterCodeHash);
+  assert.deepEqual(release.constructorArgs, [deploymentId, [[schemeId, adapterAddress, release.adapterCodeHash]], 86400, issuedAtMs, expiresAtMs, revoker]);
   assert.ok(await send(undefined, release.registryDeployData));
   assert.throws(() => prepareEvmRelease({ dir, revoker: ZeroAddress }), /revoker/);
   assert.throws(() => prepareEvmRelease({ dir, revoker, verifierAddress: ZeroAddress }), /verifier/);
@@ -58,14 +61,17 @@ test("release bytecode deploys with the pinned strict verifier", async t => {
   assert.throws(() => prepareEvmRelease({ dir, revoker }), /digest.*compact.key/);
 });
 
-async function setup() {
+async function setup(dual = false) {
   const { vm, sender, deploy } = await chain();
-  const verifier = await deploy("Verifier.sol", "Verifier");
-  const pins = [deploymentId, verifier.target, verifierHash, 86400, issuedAtMs, expiresAtMs + 1000, sender];
+  const verifier = await deploy(dual ? "Dual.sol" : "Verifier.sol", "Verifier");
+  const hash = async target => keccak256(await vm.stateManager.getCode(address(target)));
+  const adapter = await deploy("src/GnarkGroth16VerifierAdapter.sol", "GnarkGroth16VerifierAdapter",
+    [verifier.target, await hash(verifier.target)]);
+  const pins = [deploymentId, [[schemeId, adapter.target, await hash(adapter.target)]], 86400, issuedAtMs, expiresAtMs + 1000, sender];
   const registry = (args = pins, options) => deploy("src/SessionRegistry.sol", "SessionRegistry", args, options);
   const sessions = await registry();
   const consumer = (age = 30000, skew = 1000, cutoff = request.observedAfterMs) =>
-    deploy("src/PriceConsumer.sol", "PriceConsumer", [sessions.target, age, skew, cutoff]);
+    deploy("src/PriceConsumer.sol", "PriceConsumer", [sessions.target, dual ? 1 : 0, age, skew, cutoff]);
   const harness = (spec = expected.specId, duration = 10000) =>
     deploy("test/Harness.sol", "Harness", [sessions.target, spec, duration]);
   return { vm, deploy, verifier, pins, registry, sessions, consumer, harness };
@@ -139,27 +145,30 @@ test("registration rejects malformed and altered Groth16 points, commitment and 
 });
 
 test("registration pins the verifier address, runtime code hash and empty return ABI", async () => {
-  const { vm, sessions, pins, registry, verifier } = await setup();
-  await registry(pins.with(1, pins[6]), { error: "InvalidVerifier()" });
-  await registry(pins.with(2, ZeroHash), { error: "InvalidVerifier()" });
+  const { vm, sessions, pins, registry, verifier, deploy } = await setup();
+  await registry(pins.with(1, [[schemeId, pins[5], verifierHash]]), { error: "InvalidVerifier()" });
+  await registry(pins.with(1, [[schemeId, pins[1][0][1], ZeroHash]]), { error: "InvalidVerifier()" });
   const target = address(verifier.target);
   await vm.stateManager.putCode(target, new Uint8Array());
   await sessions.call("register", registration, { error: "InvalidVerifier()" });
   // A runtime that returns a word violates the gnark ABI, even if pinned.
   const badCode = getBytes("0x60205ff3");
   await vm.stateManager.putCode(target, badCode);
-  const bad = await registry(pins.with(2, keccak256(badCode)));
+  const bad = await registry(pins.with(1, [[schemeId, verifier.target, keccak256(badCode)]]));
   await bad.call("register", registration, { error: "InvalidProof()" });
+  const adapter = await deploy("src/GnarkGroth16VerifierAdapter.sol", "GnarkGroth16VerifierAdapter",
+    [verifier.target, keccak256(badCode)]);
+  await adapter.call("verifyRegistration", [sessionId, proof], { error: "InvalidProof()" });
 });
 
 test("activation, trust expiry and irreversible key and deployment cutoffs", async () => {
   const { pins, registry, sessions, consumer } = await setup();
-  const unauthorized = await registry(pins.with(6, sessions.target));
+  const unauthorized = await registry(pins.with(5, sessions.target));
   await unauthorized.call("revokeKey", [keyHash, issuedAtMs], { error: "InvalidRevocation()" });
   await unauthorized.call("revokeDeployment", [issuedAtMs], { error: "InvalidRevocation()" });
-  const inactive = await registry(pins.with(4, issuedAtMs + 1));
+  const inactive = await registry(pins.with(3, issuedAtMs + 1));
   await inactive.call("register", registration, { error: "Untrusted()" });
-  const ending = await registry(pins.with(5, observedAtMs));
+  const ending = await registry(pins.with(4, observedAtMs));
   await ending.call("register", registration);
   await ending.call("liveSession", [keyHash, startedAtMs, observedAtMs], { error: "Untrusted()" });
   await ending.call("register", registration, { time: now + 1, error: "Untrusted()" });
@@ -313,4 +322,44 @@ test("gnark uses the compact key, raw commitment challenge and two separate pair
     g1(raw, 0), ...bs, g1(raw, 288), g2(480), g1(key, 0), g2(96),
   ]));
   assert.equal(hexlify(getBytes(main).slice(1280)), g2(288));
+});
+
+test("a multi-scheme registry requires an explicit pinned adapter and checks its code again", async () => {
+  const { registry, pins, vm, deploy } = await setup();
+  const other = keccak256(Buffer.from("second-test-scheme"));
+  const second = await deploy("Dual.sol", "Verifier");
+  const codeHash = async target => keccak256(await vm.stateManager.getCode(address(target)));
+  const adapter = await deploy("src/GnarkGroth16VerifierAdapter.sol", "GnarkGroth16VerifierAdapter",
+    [second.target, await codeHash(second.target)]);
+  const pin = [other, adapter.target, await codeHash(adapter.target)];
+  await registry(pins.with(1, []), { error: "InvalidConfiguration()" });
+  await registry(pins.with(1, [pin, pin]), { error: "InvalidVerifier()" });
+  const multi = await registry(pins.with(1, [...pins[1], pin]));
+  await multi.call("register", registration, { error: "InvalidVerifier()" });
+  await multi.call("register", [ZeroHash, ...registration], { error: "InvalidVerifier()" });
+  await multi.call("register", [other, ...registration], { error: "InvalidProof()" });
+  await multi.call("register", [schemeId, ...registration], { measure: "explicit registration" });
+  await multi.call("register", [other, ...dualRegistration()]);
+  await vm.stateManager.putCode(address(adapter.target), new Uint8Array());
+  await multi.call("register", [other, ...dualRegistration()], { error: "InvalidVerifier()" });
+});
+
+const dual = JSON.parse(readFileSync("../../tee/tests/vectors/dual-key-v1.json", "utf8"));
+function dualRegistration() {
+  return [dual.session.keyHash, dual.session.issuedAtMs, dual.session.expiresAtMs,
+    hexlify(readFileSync("../testdata/dual/proof.bin"))];
+}
+
+test("dual-key prices bind the ML-DSA sibling to the registered hash", async () => {
+  const { sessions, consumer } = await setup(true);
+  const { result: r, session: s } = dual;
+  const data = concat([s.keyHash, toBeHex(r.startedAtMs, 8), toBeHex(r.observedAtMs, 8),
+    r.signature, s.publicKey, dual.leafMlDsa, r.payload]);
+  await sessions.call("register", [schemeId, ...dualRegistration()], { measure: "dual registration" });
+  const app = await consumer();
+  await app.call("update", [flip(data, 432)], { error: "InvalidKey()" });
+  await app.call("update", [packet], { error: "InvalidPayload()" });
+  assert.deepEqual(await app.call("verifyLive", [data, 0], { measure: "dual receipt" }), [price]);
+  await app.call("update", [data], { measure: "dual first write" });
+  assert.deepEqual(await app.call("latest"), price);
 });

@@ -34,6 +34,8 @@ fn positive(s: &str) -> u64 {
 
 fn main() {
     let test_key = hex32("1b84aa9826f63a505fadfa2dc8c1b5c810272719fa3e0a27eab50dd1a6db64a3");
+    let dual_test_key = hex32("a416f5af7ef1a197d69bd480dd35eab2b7c83d72a5c198607fa7a3bc94758553");
+    let binding = setting("KEY_BINDING");
     let Some(dir) = setting("RELEASE_DIR") else {
         if (env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("solana")
             || env::var("PROFILE").as_deref() == Ok("release"))
@@ -43,14 +45,35 @@ fn main() {
                 "refusing to build a release with synthetic pins; set NANOFETCH_SVM_RELEASE_DIR"
             );
         }
-        let fixture = fs::read("../testdata/compact.key").expect("missing test key");
-        assert_eq!(sha256(&fixture), test_key);
+        let (path, expected, width) = match binding.as_deref() {
+            None | Some("single-keccak256") => ("../testdata/compact.key", test_key, 256),
+            Some("keyset-v1") => ("../testdata/dual/compact.key", dual_test_key, 288),
+            _ => panic!("invalid test key binding"),
+        };
+        println!("cargo:rerun-if-changed={path}");
+        let fixture = fs::read(path).expect("missing test key");
+        assert_eq!(sha256(&fixture), expected);
+        let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+        fs::write(
+            out.join("test_pins.rs"),
+            format!(
+                "const KEY_BYTES: usize = {width};
+const VK: &[u8; 1440] = &{fixture:?};
+const VK_HASH: [u8; 32] = {expected:?};"
+            ),
+        )
+        .unwrap();
         return;
     };
     assert!(
         !dir.is_empty() && !dir.contains(['\r', '\n']),
         "invalid release directory"
     );
+    let key_bytes = match binding.expect("missing NANOFETCH_SVM_KEY_BINDING").as_str() {
+        "single-keccak256" => 256,
+        "keyset-v1" => 288,
+        _ => panic!("invalid key binding"),
+    };
     let program = hex32(&required("PROGRAM_ID"));
     let deployment = hash(&required("DEPLOYMENT_ID"));
     let vk_hash = hash(&required("VK_SHA256"));
@@ -65,6 +88,7 @@ fn main() {
         "test deployment"
     );
     assert_ne!(vk_hash, test_key, "test key");
+    assert_ne!(vk_hash, dual_test_key, "test key");
 
     let from = positive(&required("TRUST_FROM_MS"));
     let until = positive(&required("TRUST_UNTIL_MS"));
@@ -92,6 +116,7 @@ fn main() {
         out.join("release_pins.rs"),
         format!(
             r#"
+const KEY_BYTES: usize = {key_bytes};
 pub const REGISTRY: Pubkey = Pubkey::new_from_array({program:?});
 pub const DEPLOYMENT: [u8; 32] = {deployment:?};
 const MAX_TTL_SECONDS: u64 = {ttl};

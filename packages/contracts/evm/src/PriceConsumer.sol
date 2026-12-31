@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {BLS12381Verifier} from "./BLS12381Verifier.sol";
 import {ReceiptVerifier} from "./ReceiptVerifier.sol";
 import {SessionRegistry} from "./SessionRegistry.sol";
 
@@ -18,8 +19,8 @@ contract PriceConsumer is ReceiptVerifier {
 
     error InvalidPayload();
 
-    constructor(SessionRegistry sessions, uint64 ageMs, uint64 skewMs, uint64 cutoffMs)
-        ReceiptVerifier(sessions, SPEC_ID, 10_000, ageMs, skewMs)
+    constructor(SessionRegistry sessions, KeyBinding binding, uint64 ageMs, uint64 skewMs, uint64 cutoffMs)
+        ReceiptVerifier(sessions, new BLS12381Verifier(), binding, SPEC_ID, 10_000, ageMs, skewMs)
     {
         if (cutoffMs >= 1 << 53) revert InvalidLimits();
         initialCutoffMs = cutoffMs;
@@ -31,8 +32,8 @@ contract PriceConsumer is ReceiptVerifier {
     }
 
     function verifyLive(bytes calldata data, uint64 observedAfterMs) public view returns (Price memory value) {
-        if (data.length != 432 + 64) revert InvalidPayload();
-        bytes calldata payload = data[432:];
+        if (data.length != payloadOffset + 64) revert InvalidPayload();
+        bytes calldata payload = data[payloadOffset:];
         (value.price, value.tradeTimeMs) = abi.decode(payload, (uint128, uint64));
         bytes32 payloadHash = keccak256(payload);
         if (keccak256(abi.encode(value.price, value.tradeTimeMs)) != payloadHash) revert InvalidPayload();

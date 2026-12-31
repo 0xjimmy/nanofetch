@@ -141,3 +141,15 @@ pub fn hash_to_g1(message: &[u8; 32]) -> Result<G1> {
     }
     Ok(point)
 }
+
+// The program fixes the key binding at build time.
+pub fn key_hash(key: &[u8]) -> Result<[u8; 32]> {
+    check(key.len() == super::KEY_BYTES, Error::Encoding)?;
+    if key.len() == 256 {
+        return super::keccak(key);
+    }
+    check(key.len() == 288, Error::Encoding)?;
+    let (public, sibling) = key.split_at(256);
+    let leaf = solana_program::keccak::hashv(&[b"nanofetch:key:v1:bls12381-g1-min-sig-v1", public]);
+    Ok(solana_program::keccak::hashv(&[b"nanofetch:keyset:v1", leaf.as_ref(), sibling]).to_bytes())
+}

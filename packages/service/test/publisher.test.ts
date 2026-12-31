@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, test } from "bun:test";
-import { registryAbi, sessionAddress, solanaBase58 as base58 } from "@nanofetch/sdk";
+import { GNARK, registryAbi, sessionAddress, solanaBase58 as base58 } from "@nanofetch/sdk";
 import {
-  decodeFunctionData, encodeFunctionResult, hexToBytes, keccak256, parseTransaction, recoverTransactionAddress,
+  decodeFunctionData, encodeFunctionResult, hexToBytes, keccak256, stringToHex, parseTransaction, recoverTransactionAddress,
   type TransactionSerializedEIP1559,
 } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
@@ -107,7 +107,7 @@ test("EVM broadcasts the signed EIP-1559 register call through the gateway contr
   assert.equal(tx.chainId, 1);
   assert.equal(tx.nonce, 2);
   assert.deepEqual(decodeFunctionData({ abi: registryAbi, data: tx.data! }), {
-    functionName: "register", args: [keyHash, BigInt(issuedAtMs), BigInt(expiresAtMs), session.registrationProof],
+    functionName: "register", args: [keccak256(stringToHex(GNARK)), keyHash, BigInt(issuedAtMs), BigInt(expiresAtMs), session.registrationProof],
   });
 });
 

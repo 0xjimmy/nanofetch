@@ -34,7 +34,8 @@ The command prints the source that the tests compile as `Verifier.sol`.
 For a release, review the export and use the approved release key.
 Pin the Keccak-256 hash of the **compiled runtime code** of the strict verifier in the trusted manifest.
 Use the same compiler, settings and source paths. Do not use a proxy.
-The registry checks that the verifier has code at construction and checks its hash on each registration.
+The registry pins the adapter address and its runtime hash. The adapter pins the gnark address and its runtime hash.
+Both contracts check the code at construction and on each registration.
 The verifier must implement `verifyProof(bytes,uint256[2])`. It must revert on failure and return no bytes on success.
 
 ## Prepare a release
@@ -44,32 +45,39 @@ Authenticate the manifest and review the release files first. Use a nonzero chec
 ```sh
 node release.mjs --dir "$release" --revoker "$revoker"
 node release.mjs --dir "$release" --revoker "$revoker" --verifier "$verifier"
+node release.mjs --dir "$release" --revoker "$revoker" --verifier "$verifier" --adapter "$adapter"
 ```
 
 The first command checks the source and key digests and prints JSON with the bytecode and runtime hash.
-Deploy `verifierBytecode`. Supply its address to the second command to encode `registryDeployData`.
-Check the deployed code against `verifierCodeHash` before you deploy the registry.
+Deploy `verifierBytecode`. Check its runtime hash against `verifierCodeHash`.
+Supply the verifier address to the second command. Deploy `adapterDeployData`.
+Check the adapter runtime hash against `adapterCodeHash`. Supply both addresses to the third command to get `registryDeployData`.
 
 ## Register a session
 
-Configure [SessionRegistry](src/SessionRegistry.sol) with the deployment ID, verifier address, runtime code hash,
+Configure [SessionRegistry](src/SessionRegistry.sol) with the deployment ID, list of proof pins,
 maximum TTL in seconds, inclusive trust start, exclusive trust end and revocation authority.
 Use Unix milliseconds for all timestamps.
 The authority can move a key or deployment cutoff earlier. It cannot remove a cutoff or extend trust.
 
 Read `sessions(keyHash)` first. Skip a matching entry and reject conflicting times.
-Call `register(keyHash, issuedAtMs, expiresAtMs, proof)` with the 576 original proof bytes.
-The registry derives the session ID and splits it into two 128-bit inputs, high half first.
+Each pin contains a scheme ID, an adapter address and its runtime hash. Use Keccak-256 of the ASCII scheme name for the ID.
+Call `register(proofSchemeId, keyHash, issuedAtMs, expiresAtMs, proof)` with the 576 original proof bytes.
+Only a registry with one pin accepts the four-argument call without a scheme ID.
+The registry derives the session ID. The gnark adapter splits it into two 128-bit inputs, high half first.
 It verifies each submission, including a concurrent retry. It stores both times in one slot.
 
 ## Verify a price
 
-Configure [PriceConsumer](src/PriceConsumer.sol) with the trusted registry, maximum age, future skew and initial cutoff.
+Configure [PriceConsumer](src/PriceConsumer.sol) with the trusted registry, key binding, maximum age, future skew and initial cutoff.
 Use milliseconds. The example pins the [price policy](../../../docs/examples/policy.json) and a 10-second request limit.
 It derives the feed ID from the registry deployment and the fixed specification ID.
 For a different policy, use [ReceiptVerifier](src/ReceiptVerifier.sol) with that policy's limits and canonical ABI checks.
 
-Concatenate these bytes in order. The SDK function `encodePriceUpdate` builds the complete update call.
+Use binding 0 for `single-keccak256` and binding 1 for `keyset-v1`.
+For binding 1, insert the 32-byte ML-DSA leaf at offset 432. The payload then starts at offset 464.
+The contract checks the commitment and the BLS signature.
+Concatenate these bytes in order for binding 0. The SDK function `encodePriceUpdate` builds the complete update call.
 
 | Offset | Bytes | Content |
 | --- | ---: | --- |
@@ -91,9 +99,13 @@ Each row measures one signed legacy transaction on the shared example.
 
 | Transaction | Gas | Calldata bytes | Signed transaction bytes |
 | --- | ---: | ---: | ---: |
-| Register and store the session | 387,228 | 740 | 846 |
-| Verify the live receipt | 170,205 | 612 | 718 |
-| Verify and write the first price | 192,110 | 580 | 686 |
+| Register and store the session | 395,345 | 740 | 846 |
+| Verify the live receipt | 173,321 | 612 | 718 |
+| Verify and write the first price | 195,237 | 580 | 686 |
+| Register with a scheme ID | 395,943 | 772 | 878 |
+| Register both keys with a scheme ID | 395,955 | 772 | 878 |
+| Verify the dual-key receipt | 174,000 | 644 | 750 |
+| Verify and write the first dual-key price | 195,988 | 612 | 718 |
 
 Gas includes the transaction base cost and calldata. The last row includes verification.
 The read-only call takes an extra cutoff argument.

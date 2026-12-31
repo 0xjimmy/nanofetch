@@ -24,16 +24,17 @@ import (
 )
 
 type job struct {
-	ID         string `json:"jobId"`
-	Generation uint64 `json:"sessionGeneration"`
-	Manifest   string `json:"manifestDigest"`
-	Evidence   string `json:"evidenceDigest"`
-	Tag        string `json:"releaseTag"`
-	CA         string `json:"caHash"`
-	Key        string `json:"keyHash"`
-	Public     string `json:"publicKey"`
-	TTL        uint32 `json:"ttlSeconds"`
-	Document   string `json:"attestationDocument"`
+	PublicKeys map[string]string `json:"publicKeys,omitempty"`
+	ID         string            `json:"jobId"`
+	Generation uint64            `json:"sessionGeneration"`
+	Manifest   string            `json:"manifestDigest"`
+	Evidence   string            `json:"evidenceDigest"`
+	Tag        string            `json:"releaseTag"`
+	CA         string            `json:"caHash"`
+	Key        string            `json:"keyHash"`
+	Public     string            `json:"publicKey"`
+	TTL        uint32            `json:"ttlSeconds"`
+	Document   string            `json:"attestationDocument"`
 }
 
 type server struct {
@@ -60,9 +61,21 @@ func (s *server) prepare(data []byte) (string, *relation.Circuit, *statement.Ses
 	in.DeploymentID = s.manifest.DeploymentID
 	in.TTLSeconds = j.TTL
 	in.MaxSessionTTLSeconds = c.MaxTTL
-	in.PublicKey = make([]byte, 256)
+	if !s.manifest.AcceptsKeys(j.PublicKeys) {
+		return "", nil, nil, invalid
+	}
+	in.PublicKeys = j.PublicKeys
+	if j.Public == "" {
+		j.Public = j.PublicKeys[statement.BLS]
+	}
+	if j.Public != "" {
+		in.PublicKey = make([]byte, 256)
+		if statement.Decode(in.PublicKey, j.Public) != nil {
+			return "", nil, nil, invalid
+		}
+	}
 	if statement.Decode(in.ReleaseTag[:], j.Tag) != nil || statement.Decode(in.CaHash[:], j.CA) != nil ||
-		statement.Decode(in.PublicKey, j.Public) != nil || len(j.Document) > base64.StdEncoding.EncodedLen(nitro.MaxDocument) ||
+		len(j.Document) > base64.StdEncoding.EncodedLen(nitro.MaxDocument) ||
 		strings.ContainsAny(j.Document, "\r\n") {
 		return "", nil, nil, invalid
 	}

@@ -1,3 +1,4 @@
+import { BLS, ML_DSA, GNARK, blsDescriptor, mlDsaDescriptor } from "./suites.ts";
 import { concatHex, isHex, sha256, stringToHex, type Hash, type Hex } from "viem";
 import { canonicalJson, text, utf8 } from "./policy-json.ts";
 
@@ -92,6 +93,64 @@ function publicInputs(value: unknown, path: string) {
 
 const time = positive();
 const revocation = { revokedAtMs: time, effectiveCutoffMs: time };
+const domains = object({
+  boot: fixed("nanofetch:boot:v1"), deployment: fixed("nanofetch:deployment:v1"),
+  register: fixed("nanofetch:register:v1"), receipt: fixed("nanofetch:receipt:v1"),
+  policy: fixed("nanofetch:policy:v1"), spec: fixed("nanofetch:spec:v1"), feed: fixed("nanofetch:feed:v1"),
+});
+const legacySession = object({
+  sigSuite: fixed("bls12381-g1-min-sig-v1"),
+  blsSuite: fixed("BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_NUL_"),
+  signatureEncoding: fixed("eip2537-g1-128"), publicKeyEncoding: fixed("eip2537-g2-256"),
+  publicKeyBytes: fixed(256), signatureBytes: fixed(128), receiptBytes: fixed(176),
+  domains,
+});
+function suiteId(value: unknown, path: string) {
+  return value === BLS || value === ML_DSA ? value : invalid(path);
+}
+function descriptor(value: unknown, path: string) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) invalid(path);
+  const id = suiteId(field(value, "id", path), path);
+  const expected = id === BLS ? blsDescriptor : mlDsaDescriptor;
+  const proto = Object.getPrototypeOf(value);
+  if ((proto !== Object.prototype && proto !== null) || Reflect.ownKeys(value).length !== Object.keys(expected).length) invalid(path);
+  for (const [key, pin] of Object.entries(expected)) {
+    if (field(value, key, path) !== pin) invalid(path + "." + key);
+  }
+  return expected;
+}
+const modularSession = object({
+  keyBinding(value, path) {
+    if (value === "single-keccak256" || value === "keyset-v1") return value;
+    return invalid(path);
+  },
+  sigSuites: list(descriptor, 1), domains,
+}, { receiptBytes: fixed(176) });
+function parseSession(input: unknown, path: string) {
+  if (!input || typeof input !== "object" || !Object.hasOwn(input, "sigSuites")) return legacySession(input, path);
+  const session = modularSession(input, path);
+  const { keyBinding, sigSuites } = session;
+  if (keyBinding === "single-keccak256" ? sigSuites.length !== 1 :
+      sigSuites.length !== 2 || sigSuites[0]?.id !== BLS || sigSuites[1]?.id !== ML_DSA) invalid(path);
+  return session;
+}
+const parseProof = object({
+  scheme: fixed(GNARK),
+  profileId: fixed("nitro-register-gnark-groth16-bls12-381-1"),
+  curve: fixed("bls12-381"), proofEncoding: fixed("bls12-381-gnark-solidity-576"), proofBytes: fixed(576),
+  publicInputs, commitments: fixed(1), commitmentHash: fixed("keccak256-mod-fr"),
+  constraints: positive(4_194_303), domainSize: fixed(4_194_304),
+  toolchain: object({ go: nonblank, gnark: nonblank, gnarkCrypto: nonblank }, {
+    solc: nonblank, solanaPlatformTools: nonblank,
+  }),
+  setup: object({ phase1Sha256: hash, phase2Sha256: hash }, {
+    phase1Source: fixed("filecoin-challenge-19"), phase1Beacon: hash, phase2Beacon: hash,
+  }),
+  artifacts: object({
+    "registration.r1cs": hash, "registration.pk": hash, "registration.vk": hash, "compact.key": hash, "Verifier.sol": hash,
+  }, { "icicle-backend.tar.gz": hash, "registration.pk.raw": hash, "vk.json": hash, "ceremony.json": hash, "nitro-prover": hash }),
+});
+const parseProofs = object({ [GNARK]: parseProof });
 const parseBody = object({
   manifestVersion: fixed(1),
   releaseAuthority: nonblank,
@@ -104,33 +163,7 @@ const parseBody = object({
     pcrs: object({ pcr0: pcr, pcr1: pcr, pcr2: pcr }),
     imageSha256: hash, caBundleSha256: hash, deploymentId: hash, maxSessionTtlSeconds: positive(0xffff_ffff),
   }),
-  session: object({
-    sigSuite: fixed("bls12381-g1-min-sig-v1"),
-    blsSuite: fixed("BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_NUL_"),
-    signatureEncoding: fixed("eip2537-g1-128"), publicKeyEncoding: fixed("eip2537-g2-256"),
-    publicKeyBytes: fixed(256), signatureBytes: fixed(128), receiptBytes: fixed(176),
-    domains: object({
-      boot: fixed("nanofetch:boot:v1"), deployment: fixed("nanofetch:deployment:v1"),
-      register: fixed("nanofetch:register:v1"), receipt: fixed("nanofetch:receipt:v1"),
-      policy: fixed("nanofetch:policy:v1"), spec: fixed("nanofetch:spec:v1"), feed: fixed("nanofetch:feed:v1"),
-    }),
-  }),
-  proof: object({
-    scheme: fixed("gnark-groth16-bls12381-pedersen1-v1"),
-    profileId: fixed("nitro-register-gnark-groth16-bls12-381-1"),
-    curve: fixed("bls12-381"), proofEncoding: fixed("bls12-381-gnark-solidity-576"), proofBytes: fixed(576),
-    publicInputs, commitments: fixed(1), commitmentHash: fixed("keccak256-mod-fr"),
-    constraints: positive(4_194_303), domainSize: fixed(4_194_304),
-    toolchain: object({ go: nonblank, gnark: nonblank, gnarkCrypto: nonblank }, {
-      solc: nonblank, solanaPlatformTools: nonblank,
-    }),
-    setup: object({ phase1Sha256: hash, phase2Sha256: hash }, {
-      phase1Source: fixed("filecoin-challenge-19"), phase1Beacon: hash, phase2Beacon: hash,
-    }),
-    artifacts: object({
-      "registration.r1cs": hash, "registration.pk": hash, "registration.vk": hash, "compact.key": hash, "Verifier.sol": hash,
-    }, { "icicle-backend.tar.gz": hash, "registration.pk.raw": hash, "vk.json": hash, "ceremony.json": hash, "nitro-prover": hash }),
-  }),
+  session: parseSession,
   consumers: object({
     evm: list(object({
       chainId: positive(), registryAddress: address, verifierAddress: address, verifierCodeHash: hash,
@@ -146,17 +179,30 @@ const parseBody = object({
         return value === "confirmed" || value === "finalized" ? value : invalid(path);
       },
     }), 1),
-  }),
+  }, { stellar: list(object({ networkPassphrase: nonblank, contractId: nonblank, sigSuite: suiteId }), 1) }),
   offline: object({
     compactKeyEncoding: fixed("bls12-381-unpadded-c0c1-1440"),
     vectorsSha256: hash, trustUpdateSource: nonblank,
     revokedKeys: list(object({ keyHash: hash, ...revocation })),
     revokedReleases: list(object({ releaseTag: hash, ...revocation })),
   }),
-});
+}, { proof: parseProof, proofs: parseProofs });
+
+function normalize(body: ReturnType<typeof parseBody>) {
+  if (!!body.proof === !!body.proofs) invalid("manifest proof schemes");
+  const proof = body.proof ?? body.proofs![GNARK];
+  const proofs = body.proofs ?? Object.freeze({ [GNARK]: proof });
+  const session = "sigSuites" in body.session ? body.session : Object.freeze({
+    ...body.session, keyBinding: "single-keccak256" as const, sigSuites: Object.freeze([blsDescriptor]),
+  });
+  for (const consumer of body.consumers.stellar ?? []) {
+    if (!session.sigSuites.some(s => s.id === consumer.sigSuite)) invalid("Stellar suite");
+  }
+  return { ...body, proof, proofs, session };
+}
 
 type ManifestPins = { manifestDigest: Hash; releaseAuthority: string; compactKey: Hex };
-export type VerifierManifest = ReturnType<typeof parseBody> & Readonly<ManifestPins>;
+export type VerifierManifest = ReturnType<typeof normalize> & Readonly<ManifestPins>;
 
 const parsed = new WeakSet<VerifierManifest>();
 
@@ -166,10 +212,11 @@ export function assertParsedManifest(manifest: VerifierManifest): void {
 
 /** Authenticate the pins separately. The body excludes the detached release signature. */
 export function parseManifest(body: unknown, pins: ManifestPins): VerifierManifest {
-  const manifest = parseBody(body, "manifest");
+  const raw = parseBody(body, "manifest");
+  const manifest = normalize(raw);
   const { activation, collector, session, proof, offline } = manifest;
   if (proof.constraints <= proof.domainSize / 2) invalid("manifest.proof.constraints");
-  const manifestDigest = sha256(utf8.encode(canonicalJson(manifest)));
+  const manifestDigest = sha256(utf8.encode(canonicalJson(raw)));
   if (manifestDigest !== field(pins, "manifestDigest", "manifest digest")) invalid("manifest digest");
   if (manifest.releaseAuthority !== field(pins, "releaseAuthority", "release authority")) invalid("release authority");
   const compactKey = hex(1440)(field(pins, "compactKey", "compact key"), "compact key");

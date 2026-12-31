@@ -126,3 +126,43 @@ func TestReadPinnedAuthenticatesBothPasses(t *testing.T) {
 		t.Fatal("accepted an incorrect pin")
 	}
 }
+
+func TestModularManifest(t *testing.T) {
+	var body, schema map[string]any
+	for path, dst := range map[string]*map[string]any{"testdata/manifest.json": &body, "verifier-manifest.schema.json": &schema} {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(raw, dst); err != nil {
+			t.Fatal(err)
+		}
+	}
+	defs := schema["$defs"].(map[string]any)
+	suites := []any{defs["bls"].(map[string]any)["const"], defs["mlDsa"].(map[string]any)["const"]}
+	body["session"] = map[string]any{"domains": body["session"].(map[string]any)["domains"], "keyBinding": "keyset-v1", "sigSuites": suites}
+	body["proofs"] = map[string]any{statement.Gnark: body["proof"]}
+	delete(body, "proof")
+	body["consumers"].(map[string]any)["stellar"] = []any{map[string]string{
+		"contractId": "test", "networkPassphrase": "test", "sigSuite": statement.MLDSA,
+	}}
+	parse := func() (*Manifest, error) {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var canonical jsontext.Value
+		return parseManifest(bytes.NewReader(raw), "", &canonical)
+	}
+	m, err := parse()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Proof.Artifacts["compact.key"] == "" || m.AcceptsKeys(nil) || !m.AcceptsKeys(map[string]string{statement.BLS: "bls", statement.MLDSA: "ml"}) {
+		t.Fatal("missing proof or key set pins")
+	}
+	suites[1] = suites[0]
+	if _, err := parse(); err == nil {
+		t.Fatal("accepted duplicate suite")
+	}
+}

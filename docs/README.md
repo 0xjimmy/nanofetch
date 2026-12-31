@@ -1,7 +1,7 @@
 # NanoFetch specification
 
 NanoFetch signs the result of a public HTTPS request. A consumer specifies the request, the calculation and the result type.
-**One Nitro session serves many policies.** The enclave generates a BLS12-381 key and signs each new observation.
+**One Nitro session serves many policies.** The enclave generates BLS12-381 and ML-DSA-65 keys. It signs each new observation with both keys.
 A separate prover runs once per session. Consumers reuse the same Groth16 registration proof on every supported chain.
 
 Start with the [implementation sequence](implementation.md#implementation-sequence) and [renewal flow](gateway.md#session-renewal).
