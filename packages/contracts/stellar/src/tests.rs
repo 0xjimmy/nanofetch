@@ -452,3 +452,59 @@ fn compare_read_only_verifiers() {
     );
     assert_eq!(client.latest(), None);
 }
+
+#[test]
+fn shared_dual_key_vector_parity() {
+    fn parse_hex<const N: usize>(json: &str, key: &str) -> [u8; N] {
+        let needle = std::format!("\"{key}\": \"0x");
+        let rest = json.split(&needle).nth(1).expect("missing vector key");
+        let hex = rest.split('"').next().expect("unterminated hex");
+        assert_eq!(hex.len(), N * 2);
+        let mut out = [0u8; N];
+        for (slot, pair) in out.iter_mut().zip(hex.as_bytes().chunks_exact(2)) {
+            let hi = (pair[0] as char).to_digit(16).unwrap() as u8;
+            let lo = (pair[1] as char).to_digit(16).unwrap() as u8;
+            *slot = (hi << 4) | lo;
+        }
+        out
+    }
+
+    let vector = include_str!("../../../tee/tests/vectors/dual-key-v1.json");
+    let vk: &[u8; 1440] = include_bytes!("../../testdata/dual/compact.key");
+    let proof: &[u8; 576] = include_bytes!("../../testdata/dual/proof.bin");
+
+    let env = Env::default();
+    let client = setup(&env, true, vk);
+    env.ledger().set_timestamp(1_800_000_000);
+
+    let (result_part, session_part) = vector.split_once("\"session\"").unwrap();
+    let key_hash = BytesN::from_array(&env, &parse_hex::<32>(result_part, "keyHash"));
+    let leaf_bls = BytesN::from_array(&env, &parse_hex::<32>(result_part, "leafBls"));
+    let leaf_mldsa = BytesN::from_array(&env, &parse_hex::<32>(result_part, "leafMlDsa"));
+    let sig_bls = BytesN::from_array(&env, &parse_hex::<128>(result_part, "bls12381-g1-min-sig-v1"));
+    let sig_mldsa = BytesN::from_array(&env, &parse_hex::<3309>(result_part, "ml-dsa-65-v1"));
+    let pk_bls = BytesN::from_array(&env, &parse_hex::<256>(session_part, "bls12381-g1-min-sig-v1"));
+    let pk_mldsa = BytesN::from_array(&env, &parse_hex::<1952>(session_part, "ml-dsa-65-v1"));
+    let payload = BytesN::from_array(&env, &parse_hex::<64>(result_part, "payload"));
+
+    client.register(&key_hash, &SESSION, &BytesN::from_array(&env, proof));
+    let obs = Observation {
+        key_hash,
+        started_at_ms: 1_800_000_000_100,
+        observed_at_ms: 1_800_000_000_400,
+        payload,
+    };
+    let expected = Price {
+        price: 400_000_100,
+        trade_time_ms: 1_800_000_000_000,
+        observed_at_ms: 1_800_000_000_400,
+    };
+    assert_eq!(
+        client.verify_observation_bls(&obs, &pk_bls, &sig_bls, &leaf_mldsa),
+        expected
+    );
+    assert_eq!(
+        client.consume_price(&obs, &pk_mldsa, &sig_mldsa, &Some(leaf_bls)),
+        expected
+    );
+}

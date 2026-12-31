@@ -170,12 +170,12 @@ struct KeyBundle {
 }
 impl KeyBundle {
     fn generate(provider: &dyn TeeProvider, dual: bool) -> Outcome<Self> {
-        let ikm = provider.random().map_err(|_| NSM)?;
+        let ikm = zeroize::Zeroizing::new(provider.random().map_err(|_| NSM)?);
         let bls = Box::new(Bls12381G1Suite(
             SecretKey::key_gen(&ikm, &[]).map_err(|_| NSM)?,
         ));
         let ml = if dual {
-            let bytes = provider.random().map_err(|_| NSM)?;
+            let bytes = zeroize::Zeroizing::new(provider.random().map_err(|_| NSM)?);
             let seed = bytes.get(..32).ok_or(NSM)?.try_into().map_err(|_| NSM)?;
             Some(Box::new(MlDsa65Suite(ml_dsa::SigningKey::from_seed(seed))))
         } else {

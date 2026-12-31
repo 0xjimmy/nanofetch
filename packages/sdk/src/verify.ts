@@ -73,7 +73,11 @@ function verify<T>(
   } catch {
     return fail("INVALID_PAYLOAD");
   }
-  if (!trust || !feedId) return fail(session.registrationProof ? "VERIFIER_UNAVAILABLE" : "MISSING_REGISTRATION_PROOF");
+  if (!trust || !feedId) {
+    const hasProof = Boolean(session.registrationProof ||
+      (session.registrationProofs && Object.keys(session.registrationProofs).length > 0));
+    return fail(hasProof ? "VERIFIER_UNAVAILABLE" : "MISSING_REGISTRATION_PROOF");
+  }
   assertTrust(trust);
   const { manifest } = trust;
   if (![issuedAtMs, startedAtMs, observedAtMs].every(t => allowed(manifest, session.keyHash, t))) return fail("UNTRUSTED");
