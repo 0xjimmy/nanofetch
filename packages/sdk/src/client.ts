@@ -1,10 +1,12 @@
+import { BLS, ML_DSA, GNARK, type SigSuiteId } from "./suites.ts";
+import { SIGNATURE_SUITES, type SuiteBytes } from "./crypto.ts";
 import { isHash, isHex, type Hash, type Hex } from "viem";
 import { parseAccess } from "./access.ts";
 import { NanoFetchError, purchase, send, type PaymentAdapter, type RequestFetch } from "./payment.ts";
 import { parseFeedSchema, parsePolicy } from "./policy.ts";
 import { maxPolicyBytes, parseStrictJson, PolicyError } from "./policy-json.ts";
 import type { VerifierTrust } from "./sessions.ts";
-import { createPolicyVerifier } from "./verify.ts";
+import { createPolicyVerifier, selectVerification, type VerificationOptions } from "./verify.ts";
 import type {
   HealthResponse, HistoryPage, HistoryQuery, ObservationResult,
   ObserveRequest, PublicFeedValue, SessionRecord, TrackedFeed,
@@ -119,31 +121,54 @@ function parsePublicValue(value: unknown): PublicFeedValue {
   };
 }
 
+function suiteMap(input: unknown, field: "publicKeyBytes" | "signatureBytes"): SuiteBytes | undefined {
+  if (input === undefined) return;
+  const record = asRecord(input, field, [BLS, ML_DSA]);
+  if (!Object.keys(record).length) throw new Error("Empty suite map.");
+  const bytes: Partial<Record<SigSuiteId, Hex>> = {};
+  for (const id of [BLS, ML_DSA] as const) {
+    if (!Object.hasOwn(record, id)) continue;
+    const size = SIGNATURE_SUITES[id][field];
+    const value = asHex(record[id], id, size);
+    if (value.length !== 2 + size * 2) throw new Error("Invalid suite encoding.");
+    bytes[id] = value;
+  }
+  return Object.freeze(bytes);
+}
+
 export function parseObservation(value: unknown): ObservationResult {
-  const obj = asRecord(value, "observation result", ["payload", "observedAtMs", "startedAtMs", "keyHash", "signature"]);
+  const obj = asRecord(value, "observation result", ["payload", "observedAtMs", "startedAtMs", "keyHash", "signature", "signatures"]);
+  const signatures = suiteMap(obj.signatures, "signatureBytes");
+  const signature = obj.signature === undefined ? signatures?.[BLS] : asHex(obj.signature, "result.signature", 128);
+  if (!signature && !signatures || signature && signatures && signature !== signatures[BLS]) throw new Error("Invalid signature mirror.");
   return {
     payload: asHex(obj.payload, "result.payload"),
     keyHash: asHash(obj.keyHash, "result.keyHash"),
     startedAtMs: asPositiveInt(obj.startedAtMs, "result.startedAtMs"),
     observedAtMs: asPositiveInt(obj.observedAtMs, "result.observedAtMs"),
-    signature: asHex(obj.signature, "result.signature", 128),
+    ...(signature && { signature }), ...(signatures && { signatures }),
   };
 }
 
 export function parseSession(value: unknown): SessionRecord {
   const obj = asRecord(value, "session record", [
-    "deploymentId", "keyHash", "publicKey", "issuedAtMs", "expiresAtMs", "registrationProof",
+    "deploymentId", "keyHash", "publicKey", "publicKeys", "issuedAtMs", "expiresAtMs", "registrationProof", "registrationProofs",
   ]);
-  const registrationProof = obj.registrationProof === undefined ? undefined : asHex(obj.registrationProof, "session.registrationProof", 576);
+  const proofs = obj.registrationProofs === undefined ? undefined : asRecord(obj.registrationProofs, "proofs", [GNARK]);
+  const proof = proofs && asHex(proofs[GNARK], GNARK, 576);
+  const registrationProof = obj.registrationProof === undefined ? proof : asHex(obj.registrationProof, "session.registrationProof", 576);
+  if (proof && (proof !== registrationProof || proof.length !== 1154)) throw new Error("Invalid registration proof.");
   const issuedAtMs = asPositiveInt(obj.issuedAtMs, "session.issuedAtMs");
   const expiresAtMs = asPositiveInt(obj.expiresAtMs, "session.expiresAtMs");
-  const publicKey = asHex(obj.publicKey, "session.publicKey", 256);
-  if (issuedAtMs >= expiresAtMs || publicKey.length !== 514) throw new Error("Invalid session record.");
+  const publicKeys = suiteMap(obj.publicKeys, "publicKeyBytes");
+  const publicKey = obj.publicKey === undefined ? publicKeys?.[BLS] : asHex(obj.publicKey, "session.publicKey", 256);
+  if (issuedAtMs >= expiresAtMs || !publicKey && !publicKeys || publicKey && (publicKey.length !== 514 ||
+      publicKeys && publicKeys[BLS] !== publicKey)) throw new Error("Invalid session record.");
   return {
     deploymentId: asHash(obj.deploymentId, "session.deploymentId"),
     keyHash: asHash(obj.keyHash, "session.keyHash"),
-    publicKey, issuedAtMs, expiresAtMs,
-    ...(registrationProof !== undefined && { registrationProof }),
+    issuedAtMs, expiresAtMs, ...(publicKey && { publicKey }), ...(publicKeys && { publicKeys }),
+    ...(registrationProof && { registrationProof }), ...(proof && { registrationProofs: Object.freeze({ [GNARK]: proof }) }),
   };
 }
 
@@ -224,13 +249,14 @@ async function readPolicy(response: Response) {
 export interface ClientOptions {
   baseUrl: string;
   trust?: VerifierTrust;
+  verification?: VerificationOptions;
   historyTrust?: VerifierTrust;
   apiKey?: string;
   payment?: PaymentAdapter;
   requestFetch?: RequestFetch;
 }
 
-export function createNanoFetchClient({ baseUrl, apiKey, payment, requestFetch = fetch, trust, historyTrust = trust }: ClientOptions) {
+export function createNanoFetchClient({ baseUrl, apiKey, payment, requestFetch = fetch, trust, historyTrust = trust, verification }: ClientOptions) {
   if (apiKey !== undefined && payment) throw new Error("Select one payment method.");
   const adapter: PaymentAdapter | undefined = apiKey === undefined ? payment : { method: "api", authorize: () => apiKey };
   const endpoint = (path: string) => new URL("/api/" + path, baseUrl).href;
@@ -245,8 +271,15 @@ export function createNanoFetchClient({ baseUrl, apiKey, payment, requestFetch =
     return session;
   }
 
-  function resolve(keyHash: Hash, context: VerifierTrust | undefined) {
-    return context ? context.resolveSession(keyHash, getSession) : getSession(keyHash);
+  function selection(context: VerifierTrust | undefined) {
+    if (!context) return verification;
+    const selected = selectVerification(context, verification);
+    if (typeof selected === "string") throw new Error(selected);
+    return { sigSuite: selected.suites, proofScheme: selected.scheme };
+  }
+
+  function resolve(keyHash: Hash, context: VerifierTrust | undefined, options: VerificationOptions | undefined) {
+    return context ? context.resolveSession(keyHash, getSession, options?.proofScheme) : getSession(keyHash);
   }
 
   async function resolvePolicy(hash: Hash, context = trust) {
@@ -268,13 +301,15 @@ export function createNanoFetchClient({ baseUrl, apiKey, payment, requestFetch =
     const request = { idempotencyKey, url: endpoint("observe"), product: "observation", body: JSON.stringify(body) } as const;
     async function execute() {
       if (adapter && adapter.method !== "api" && !trust) throw new Error("VERIFIER_UNAVAILABLE");
+      const options = selection(trust);
       const verifier = body.policyHash === undefined
         ? await createPolicyVerifier(body.policy, trust)
         : (await resolvePolicy(body.policyHash)).verifier;
       const result = parseObservation(await readApiResponse(await purchase(requestFetch, request, adapter)));
-      const session = await resolve(result.keyHash, trust);
-      const verification = verifier.verifyLive(result, session, { observedAfterMs });
-      if (!verification.ok) throw new Error(verification.error);
+      const session = await resolve(result.keyHash, trust, options);
+      if (!options) throw new Error("VERIFIER_UNAVAILABLE");
+      const outcome = verifier.verifyLive(result, session, { observedAfterMs }, options);
+      if (!outcome.ok) throw new Error(outcome.error);
       return result;
     }
     return { idempotencyKey, execute };
@@ -286,13 +321,15 @@ export function createNanoFetchClient({ baseUrl, apiKey, payment, requestFetch =
     const read = readPage(parseObservation, params);
     const request = { idempotencyKey, url, product: "historyPage" } as const;
     async function execute() {
+      const options = selection(historyTrust);
       const page = read(await readApiResponse(await purchase(requestFetch, request, adapter)));
       if (!page.items.length) return page;
       const { verifier } = await resolvePolicy(policyHash, historyTrust);
       for (const result of page.items) {
-        const session = await resolve(result.keyHash, historyTrust);
-        const verification = verifier.verifyHistory(result, session);
-        if (!verification.ok) throw new Error(verification.error);
+        const session = await resolve(result.keyHash, historyTrust, options);
+        if (!options) throw new Error("VERIFIER_UNAVAILABLE");
+        const outcome = verifier.verifyHistory(result, session, options);
+        if (!outcome.ok) throw new Error(outcome.error);
       }
       return page;
     }

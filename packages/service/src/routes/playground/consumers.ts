@@ -17,7 +17,7 @@ export function consumerCode(policyHash: Hash, ageMs: number, outputs?: AbiSchem
   const decode = outputs ? decodeExample(outputs) : "";
   return {
     decode,
-    ts: `import { createPolicyVerifier, type Policy, type ObservationResult, type SessionRecord, type VerifierTrust } from "@nanofetch/sdk";
+    ts: `import { BLS, GNARK, HYBRID, createPolicyVerifier, type Policy, type ObservationResult, type SessionRecord, type VerifierTrust } from "@nanofetch/sdk";
 
 export async function consume(
   trust: VerifierTrust, policy: Policy, result: ObservationResult, session: SessionRecord, observedAfterMs: number,
@@ -26,7 +26,7 @@ export async function consume(
   if (verifier.policyHash !== "${policyHash}") throw new Error("Unexpected policy");
   const check = verifier.verifyLive(result, session, {
     observedAfterMs, maxLiveAgeMs: ${ageMs},
-  });
+  }, { sigSuite: trust.manifest.session.keyBinding === "keyset-v1" ? HYBRID : BLS, proofScheme: GNARK });
   if (!check.ok) throw new Error(check.error);
   return check.values;
 }`,
@@ -104,15 +104,20 @@ func Consume(v Verifier, result, session json.RawMessage, observedAfterMs uint64
 }
 
 // Keep the signed payload separate. A chain adapter handles transaction framing.
-export const chainInput = `import { encodeReceipt } from "@nanofetch/sdk";
-import { hexToBytes, keccak256 } from "viem";
+export const chainInput = `import { BLS, HYBRID, ML_DSA, computeKeyHash, encodeReceipt, siblingLeafHashes } from "@nanofetch/sdk";
+import { hexToBytes } from "viem";
 import { result, session } from "./observe";
 
-if (session.keyHash !== result.keyHash || keccak256(session.publicKey) !== result.keyHash) {
+const keys = session.publicKeys ?? { [BLS]: session.publicKey };
+const dual = !!session.publicKeys?.[ML_DSA];
+const suites = dual ? HYBRID : [BLS] as const;
+if (!session.publicKey || session.keyHash !== result.keyHash ||
+    computeKeyHash(dual ? "keyset-v1" : "single-keccak256", suites, keys) !== result.keyHash) {
   throw new Error("Session key does not match the observation");
 }
 export const input = {
   receipt: hexToBytes(encodeReceipt(result)),
   payload: hexToBytes(result.payload),
   publicKey: hexToBytes(session.publicKey),
+  siblings: siblingLeafHashes(suites, keys, BLS),
 };`;

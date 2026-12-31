@@ -47,12 +47,12 @@ pub fn process_instruction(
 ) -> ProgramResult {
     check(program_id == &REGISTRY, Error::Account)?;
     if let (Some((4, body)), [session]) = (data.split_first(), accounts) {
-        check(body.len() == 496, Error::Encoding)?;
+        let offset = source_offset(body, 64)?;
         verify_live::<Price>(
             session,
             &body[..176],
-            &body[176..432],
-            &body[432..],
+            &body[176..offset],
+            &body[offset..],
             PRICE_LIMITS,
         )?;
         return Ok(());
@@ -147,6 +147,15 @@ fn register<'a>(payer: &AccountInfo<'a>, target: &AccountInfo<'a>, body: &[u8]) 
     Ok(())
 }
 
+fn source_offset(body: &[u8], source_bytes: usize) -> Result<usize> {
+    let offset = body
+        .len()
+        .checked_sub(source_bytes)
+        .ok_or(Error::Encoding)?;
+    check(offset == 176 + KEY_BYTES, Error::Encoding)?;
+    Ok(offset)
+}
+
 #[inline(never)]
 fn consume(accounts: &[AccountInfo], mode: u8, body: &[u8]) -> ProgramResult {
     let [payer, state, _, session, sources @ ..] = accounts else {
@@ -155,8 +164,16 @@ fn consume(accounts: &[AccountInfo], mode: u8, body: &[u8]) -> ProgramResult {
     let (address, bump) = Pubkey::find_program_address(&[b"price", &PRICE_FEED], &REGISTRY);
     check(state.key == &address, Error::Account)?;
     let initialized = existing(state, 32)?;
-    check(body.len() >= 432, Error::Encoding)?;
-    let (receipt, key, source) = (&body[..176], &body[176..432], &body[432..]);
+    let offset = source_offset(
+        body,
+        match mode {
+            1 => 64,
+            2 => 8,
+            3 => 24,
+            _ => return Err(Error::Encoding.into()),
+        },
+    )?;
+    let (receipt, key, source) = (&body[..176], &body[176..offset], &body[offset..]);
     let verify =
         |payload: &[u8]| verify_live::<Price>(session, receipt, key, payload, PRICE_LIMITS);
     let verified = match (mode, sources) {

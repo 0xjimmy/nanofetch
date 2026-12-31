@@ -64,8 +64,8 @@ The response cannot change that choice.
 
 | Route | SDK action |
 | --- | --- |
-| `POST /api/observe` | Call `verifyLive(result, expectedPolicy, limits)` with the original `observedAfterMs`, including on cache hits and retries. |
-| `GET /api/history` | Call `verifyHistory(result, expectedPolicy)` for each signed row, even if the session is still active. |
+| `POST /api/observe` | Call `verifyLive(result, session, limits, options)` with the original `observedAfterMs`, including on cache hits and retries. |
+| `GET /api/history` | Call `verifyHistory(result, session, options)` for each signed row, even if the session is still active. |
 | Public feed values | Use neither method. These rows have no receipt. |
 
 If live verification fails, return the error. Never retry the result as history.
@@ -100,11 +100,13 @@ X-API-Key: <credential>
 ## Result and session lookup
 
 ```text
-Result = {payload, keyHash, startedAtMs, observedAtMs, signature}
-Session = {deploymentId, keyHash, publicKey, issuedAtMs, expiresAtMs, registrationProof}
+Result = {payload, keyHash, startedAtMs, observedAtMs, signature, signatures}
+Session = {deploymentId, keyHash, publicKey, publicKeys, issuedAtMs, expiresAtMs, registrationProof, registrationProofs}
 ```
 
-All fields are required. The [example result](examples/observation.json) uses the same format for new and reused sessions.
+For dual sessions, `publicKeys` and `signatures` map suite IDs to hex bytes. The singular fields repeat the BLS entries.
+The `registrationProofs` map uses the proof scheme ID. The singular proof repeats the gnark entry.
+Reject conflicting copies. The [single-key example](examples/observation.json) omits the maps.
 The gateway selects the signing key internally. Callers cannot request a specific key.
 Always use the returned `keyHash`. A cached result can still carry the previous key's signature after [renewal](gateway.md#session-renewal).
 The [example session](examples/registration.json) omits the proof deliberately. It tests rejection of an incomplete lookup.
@@ -113,7 +115,7 @@ The [example session](examples/registration.json) omits the proof deliberately. 
 2. Check the SDK's verified session cache. On a miss, fetch `GET /api/sessions/{keyHash}` for the public key, times and proof.
    The SDK [verifies registration locally by default](protocol.md#sdk-session-verification).
    If you configure a trusted registry, a confirmed entry with matching times can replace the local Groth16 check.
-3. For every result, check `keccak256(publicKey) == result.keyHash` and verify the [receipt signature](protocol.md#verification).
+3. For every result, recompute the pinned key commitment and verify the selected [receipt signatures](protocol.md#verification).
    Check the schema, timestamps and consumer limits.
    For a live request, compare the signed observation time with the cutoff saved by the caller.
    A consumer can set a maximum key age or minimum remaining lifetime locally.

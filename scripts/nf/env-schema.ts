@@ -27,7 +27,7 @@ export function stageSecrets(cfg: NanoFetchConfig): readonly StageSecret[] {
 
 const settings: Setting[] = [
   { name: "NANOFETCH_CONFIG", example: "nanofetch.config.json", description: "Path to the configuration file." },
-  { name: "AWS_REGION", example: "us-east-1", description: "Use the same region as aws.region for SST state." },
+  { name: "AWS_REGION", example: "us-east-2", description: "Use the same region as aws.region for SST state." },
   { name: "AWS_PROFILE", description: "AWS CLI profile for local access." },
   { name: "AWS_RUNTIME_PERMISSIONS_BOUNDARY", description: "Optional IAM permissions boundary ARN for stage roles." },
   { name: "CLOUDFLARE_API_TOKEN", description: "Use a Cloudflare API token in CI or wrangler login locally." },

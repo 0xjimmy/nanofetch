@@ -205,3 +205,29 @@ test("the manifest schema rejects malformed pins, time bounds, chain settings an
   reject({ offline: { ...offline, revokedKeys: [{ keyHash, revokedAtMs: expiresAtMs }] } });
   reject({ offline: { ...offline, revokedReleases: [releaseTag] } });
 });
+
+test("modular key bindings and scheme-specific pins are closed", async () => {
+  const { GNARK, ML_DSA, blsDescriptor, mlDsaDescriptor } = await import("../packages/sdk/src/suites.ts");
+  const { proof, ...base } = body;
+  const modular = {
+    ...base, proofs: { [GNARK]: proof },
+    session: { keyBinding: "keyset-v1", sigSuites: [blsDescriptor, mlDsaDescriptor], domains: session.domains },
+    consumers: { ...consumers, stellar: [{ networkPassphrase: "test", contractId: "test", sigSuite: ML_DSA }] },
+  };
+  assert.ok(validate(modular), JSON.stringify(validate.errors));
+  reject({ consumers: modular.consumers });
+  for (const suite of modular.session.sigSuites) {
+    const single = { ...modular, session: { ...modular.session, keyBinding: "single-keccak256", sigSuites: [suite] } };
+    assert.ok(validate({ ...single, consumers }));
+    assert.equal(validate(single), suite.id === ML_DSA);
+  }
+  for (const sigSuites of [[], [blsDescriptor], [blsDescriptor, blsDescriptor], [mlDsaDescriptor, blsDescriptor],
+    [blsDescriptor, { ...mlDsaDescriptor, context: "HashML-DSA" }]]) {
+    assert.equal(validate({ ...modular, session: { ...modular.session, sigSuites } }), false);
+  }
+  for (const proofs of [{}, { other: proof }, { [GNARK]: { ...proof, commitments: 0 } },
+    { [GNARK]: { ...proof, artifacts: { ...proof.artifacts, "compact.key": "bad" } } }]) {
+    assert.equal(validate({ ...modular, proofs }), false);
+  }
+  assert.equal(validate({ ...modular, proof }), false);
+});

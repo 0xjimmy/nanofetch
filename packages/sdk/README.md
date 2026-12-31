@@ -31,24 +31,29 @@ The SDK checks the manifest digest, deployment ID, suite, key digest, and key po
 A missing trust context cannot verify signed data.
 
 ```ts
-import { createNanoFetchClient, createPolicyVerifier, createVerifierTrust } from "@nanofetch/sdk";
+import { GNARK, HYBRID, createNanoFetchClient, createPolicyVerifier, createVerifierTrust } from "@nanofetch/sdk";
 import { manifest, pins, policyHash } from "./trusted-release";
 
-const trust = createVerifierTrust(manifest, pins);
-const api = createNanoFetchClient({ baseUrl: "https://gateway.example", trust });
+const trust = createVerifierTrust(manifest, pins, { proofScheme: GNARK });
+const verification = { sigSuite: HYBRID, proofScheme: GNARK } as const;
+const api = createNanoFetchClient({ baseUrl: "https://gateway.example", trust, verification });
 const policy = await api.getPolicy(policyHash);
 const verifier = await createPolicyVerifier(policy, trust);
 const observedAfterMs = Date.now() - 10_000;
 const result = await api.observe({ policyHash, observedAfterMs });
 const session = await trust.resolveSession(result.keyHash, api.getSession);
-const check = verifier.verifyLive(result, session, { observedAfterMs });
+const check = verifier.verifyLive(result, session, { observedAfterMs }, verification);
 if (!check.ok) throw new Error(check.error);
 console.log(check.values);
 ```
 
+Use `HYBRID` for both signatures. Select `BLS` or `ML_DSA` to check only that signature.
+The SDK checks the complete key commitment for every selection. It rejects missing, empty, duplicate or unpinned selections.
+For direct registration checks, pass `trust.verifyRegistration(session, GNARK)` or set the proof scheme on the trust context.
+
 The client already checks each paid response. The example repeats the live check to decode the values at use time.
 For historical data, pass the archived trust context as `historyTrust` to the client.
-Use `verifyHistory` with a verifier for that context. Supply authenticated historical intervals and current revocation cutoffs.
+Use `verifyHistory(result, session, verification)` with a verifier for that context. Supply authenticated historical intervals and current revocation cutoffs.
 Replace the context when trust changes. Do not use historical values for live updates.
 
 Each context caches up to 128 verified sessions. It checks the key hash, signature, and time limits on each receipt.
@@ -69,7 +74,7 @@ The helper skips matching times and rejects conflicts. A submitted transaction s
 Use `registryAbi` with viem. For Solana, supply the payer address in the target.
 Include all accounts, budget instructions, and signatures before returning the bytes from `sign`.
 The helper rejects signed Solana packets over 1,232 bytes before broadcast.
-For the price example, use `encodePriceUpdate` on the EVM or `solanaPriceInstruction` on Solana.
+For the price example, use `encodePriceUpdate(result, session)` on the EVM or `solanaPriceInstruction` on Solana.
 Call `checkTransaction("solana", signedBytes)` before sending a consumer transaction.
 Your application controls the payload source, uploads, and account cleanup.
 

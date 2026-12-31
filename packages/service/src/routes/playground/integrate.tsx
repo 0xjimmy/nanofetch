@@ -12,7 +12,7 @@ export function integrationCode({ policy, ageMs, payment }: Props, trackedHash?:
   const key = payment === "API key";
   const mpp = payment === "MPP";
   const parser = mpp ? "parseMppChallenge" : "parseX402Challenge";
-  const imports = ["createNanoFetchClient", "createVerifierTrust"];
+  const imports = ["BLS", "GNARK", "HYBRID", "createNanoFetchClient", "createVerifierTrust"];
   if (!trackedHash) imports.push("parsePolicy");
   if (http) imports.push("parseObservation", "readApiResponse");
   if (!key) imports.push(parser, "type PaymentAdapter");
@@ -58,11 +58,12 @@ const result = parseObservation(await readApiResponse(response));`
   return `import { ${imports.join(", ")} } from "@nanofetch/sdk";
 
 import { manifest, pins } from "./trusted-release";
-const trust = createVerifierTrust(manifest, pins);
+const trust = createVerifierTrust(manifest, pins, { proofScheme: GNARK });
+const verification = { sigSuite: trust.manifest.session.keyBinding === "keyset-v1" ? HYBRID : BLS, proofScheme: GNARK } as const;
 const baseUrl = process.env.NANOFETCH_URL;
 if (!baseUrl) throw new Error("Set NANOFETCH_URL");
 ${setup}
-const api = createNanoFetchClient({ baseUrl, trust${http ? "" : key ? ", apiKey" : ", payment"} });
+const api = createNanoFetchClient({ baseUrl, trust, verification${http ? "" : key ? ", apiKey" : ", payment"} });
 ${source}
 const observedAfterMs = Date.now() - ${ageMs};
 ${request}

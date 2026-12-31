@@ -57,7 +57,7 @@ fn session_id(deployment: &Hash, key: &Hash, issued: u64, expires: u64) -> Hash 
 }
 fn message(session: &Hash, feed: &Hash, start: u64, end: u64, payload: &[u8]) -> Hash {
     digest(
-        b"nanofetch:receipt:v1",
+        CONTEXT,
         &[
             session,
             feed,
@@ -93,15 +93,118 @@ struct Observation<'a> {
     payload: &'a [u8],
 }
 
-trait SessionSigner {
-    fn public_key(&self) -> [u8; 256];
-    fn sign_observation(&self, observation: Observation<'_>) -> [u8; 128];
-}
-impl SessionSigner for SecretKey {
-    fn public_key(&self) -> [u8; 256] {
-        g2(self.sk_to_pk().serialize())
+const BLS: &str = "bls12381-g1-min-sig-v1";
+const ML: &str = "ml-dsa-65-v1";
+const CONTEXT: &[u8] = b"nanofetch:receipt:v1";
+
+// The signer must fail if the NSM cannot supply fresh hedging bytes.
+struct Entropy<'a>(&'a dyn TeeProvider);
+impl rand_core::TryCryptoRng for Entropy<'_> {}
+impl rand_core::TryRng for Entropy<'_> {
+    type Error = std::io::Error;
+    fn try_next_u32(&mut self) -> std::io::Result<u32> {
+        let mut bytes = [0; 4];
+        self.try_fill_bytes(&mut bytes)?;
+        Ok(u32::from_le_bytes(bytes))
     }
-    fn sign_observation(&self, observation: Observation<'_>) -> [u8; 128] {
+    fn try_next_u64(&mut self) -> std::io::Result<u64> {
+        let mut bytes = [0; 8];
+        self.try_fill_bytes(&mut bytes)?;
+        Ok(u64::from_le_bytes(bytes))
+    }
+    fn try_fill_bytes(&mut self, dst: &mut [u8]) -> std::io::Result<()> {
+        for chunk in dst.chunks_mut(32) {
+            let bytes = self.0.random().map_err(std::io::Error::other)?;
+            chunk.copy_from_slice(
+                bytes
+                    .get(..chunk.len())
+                    .ok_or(std::io::ErrorKind::UnexpectedEof)?,
+            );
+        }
+        Ok(())
+    }
+}
+
+trait SignatureSuite {
+    fn public_key(&self) -> Vec<u8>;
+    fn sign(&self, digest: &Hash, entropy: &mut Entropy<'_>) -> Outcome<Vec<u8>>;
+}
+struct Bls12381G1Suite(SecretKey);
+struct MlDsa65Suite(ml_dsa::SigningKey<ml_dsa::MlDsa65>);
+
+impl SignatureSuite for Bls12381G1Suite {
+    fn public_key(&self) -> Vec<u8> {
+        g2(self.0.sk_to_pk().serialize()).to_vec()
+    }
+    fn sign(&self, digest: &Hash, _: &mut Entropy<'_>) -> Outcome<Vec<u8>> {
+        Ok(g1(self.0.sign(digest, DST, &[]).serialize()).to_vec())
+    }
+}
+impl SignatureSuite for MlDsa65Suite {
+    fn public_key(&self) -> Vec<u8> {
+        self.0.expanded_key().verifying_key().encode().to_vec()
+    }
+    fn sign(&self, digest: &Hash, entropy: &mut Entropy<'_>) -> Outcome<Vec<u8>> {
+        let signature = self
+            .0
+            .expanded_key()
+            .sign_randomized(digest, CONTEXT, entropy)
+            .map_err(|_| NSM)?;
+        Ok(signature.encode().to_vec())
+    }
+}
+
+fn leaf(id: &str, public: &[u8]) -> Hash {
+    Keccak256::new()
+        .chain_update(b"nanofetch:key:v1:")
+        .chain_update(id)
+        .chain_update(public)
+        .finalize()
+        .into()
+}
+
+// Both libraries erase their signing keys on drop. A slot owns the entire bundle.
+struct KeyBundle {
+    bls: Box<Bls12381G1Suite>,
+    ml: Option<Box<MlDsa65Suite>>,
+}
+impl KeyBundle {
+    fn generate(provider: &dyn TeeProvider, dual: bool) -> Outcome<Self> {
+        let ikm = provider.random().map_err(|_| NSM)?;
+        let bls = Box::new(Bls12381G1Suite(
+            SecretKey::key_gen(&ikm, &[]).map_err(|_| NSM)?,
+        ));
+        let ml = if dual {
+            let bytes = provider.random().map_err(|_| NSM)?;
+            let seed = bytes.get(..32).ok_or(NSM)?.try_into().map_err(|_| NSM)?;
+            Some(Box::new(MlDsa65Suite(ml_dsa::SigningKey::from_seed(seed))))
+        } else {
+            None
+        };
+        Ok(Self { bls, ml })
+    }
+    fn binding(&self) -> (Hash, Value) {
+        let bls = self.bls.public_key();
+        let mut keys = json!({(BLS): encoded(&bls)});
+        let hash = if let Some(ml) = &self.ml {
+            let pk = ml.public_key();
+            keys[ML] = encoded(&pk).into();
+            Keccak256::new()
+                .chain_update(b"nanofetch:keyset:v1")
+                .chain_update(leaf(BLS, &bls))
+                .chain_update(leaf(ML, &pk))
+                .finalize()
+                .into()
+        } else {
+            Keccak256::digest(&bls).into()
+        };
+        (hash, keys)
+    }
+    fn sign_observation(
+        &self,
+        observation: Observation<'_>,
+        provider: &dyn TeeProvider,
+    ) -> Outcome<Value> {
         let Observation {
             session,
             feed,
@@ -109,21 +212,22 @@ impl SessionSigner for SecretKey {
             end,
             payload,
         } = observation;
-        g1(self
-            .sign(&message(session, feed, start, end, payload), DST, &[])
-            .serialize())
+        let digest = message(session, feed, start, end, payload);
+        let mut rng = Entropy(provider);
+        let mut signatures = json!({(BLS): encoded(&self.bls.sign(&digest, &mut rng)?)});
+        if let Some(ml) = &self.ml {
+            signatures[ML] = encoded(&ml.sign(&digest, &mut rng)?).into();
+        }
+        Ok(signatures)
     }
 }
-
 enum Phase {
     Pending(Value),
     Active,
     Retiring,
 }
 struct Slot {
-    // blst implements Zeroize on Drop. Keep its allocation stable on removal
-    // of the adjacent slot. Only the lock owner can use or erase the key.
-    secret: Box<SecretKey>,
+    secret: KeyBundle,
     hash: Hash,
     session: Hash,
     generation: u64,
@@ -329,12 +433,8 @@ impl<P: TeeProvider> Sessions<P> {
         {
             return Err(FULL);
         }
-        let secret = {
-            let ikm = state.provider.random().map_err(|_| NSM)?;
-            Box::new(SecretKey::key_gen(&ikm, &[]).map_err(|_| NSM)?)
-        };
-        let public = secret.public_key();
-        let key: Hash = Keccak256::digest(public).into();
+        let secret = KeyBundle::generate(&state.provider, true)?;
+        let (key, public) = secret.binding();
         let data = boot_hash(&self.release, &self.ca, &key, ttl);
         let deadline = Instant::now() + Duration::from_secs(ttl.into());
         let q = state.read(Some(&data))?;
@@ -348,7 +448,7 @@ impl<P: TeeProvider> Sessions<P> {
         }
         let session = session_id(&self.deployment, &key, issued, expires);
         let result = json!({"ok":true,"replicaId":c.replica_id,"bootGeneration":self.boot,"sessionGeneration":generation,
-            "deploymentId":encoded(&self.deployment),"keyHash":encoded(&key),"publicKey":encoded(&public),
+            "deploymentId":encoded(&self.deployment),"keyHash":encoded(&key),"publicKey":public[BLS],"publicKeys":public,
             "issuedAtMs":issued,"expiresAtMs":expires,"ttlSeconds":ttl,"bootUserData":encoded(&data),
             "attestationDocument":STANDARD.encode(q.document)});
         state.slots.push(Slot {
@@ -436,17 +536,23 @@ impl<P: TeeProvider> Sessions<P> {
         if Instant::now() >= slot.deadline {
             return Err(EXPIRED);
         }
-        let signature = slot.secret.sign_observation(Observation {
-            session: &slot.session,
-            feed: &feed,
-            start,
-            end,
-            payload: &payload,
-        });
+        let signatures = slot.secret.sign_observation(
+            Observation {
+                session: &slot.session,
+                feed: &feed,
+                start,
+                end,
+                payload: &payload,
+            },
+            &state.provider,
+        )?;
+        if Instant::now() >= slot.deadline {
+            return Err(EXPIRED);
+        }
         Ok(
             json!({"ok":true,"jobId":c.job_id,"attemptGeneration":c.attempt_generation,"replicaId":c.replica_id,
             "bootGeneration":self.boot,"sessionGeneration":job.generation,
-            "result":{"payload":encoded(&payload),"keyHash":encoded(&slot.hash),"startedAtMs":start,"observedAtMs":end,"signature":encoded(&signature)}}),
+            "result":{"payload":encoded(&payload),"keyHash":encoded(&slot.hash),"startedAtMs":start,"observedAtMs":end,"signature":signatures[BLS],"signatures":signatures}}),
         )
     }
 }
@@ -535,7 +641,7 @@ mod tests {
         control(&sessions, "activate", 1, &key).unwrap();
         let state = sessions.lock();
         let slot = &state.slots[0];
-        let public = slot.secret.sk_to_pk();
+        let public = slot.secret.bls.0.sk_to_pk();
         let source = include_str!("../../../docs/examples/policy.json");
         let body = br#"[{"price":"4.00000100","time":150}]"#;
         let mut first: Option<Hash> = None;
@@ -543,13 +649,20 @@ mod tests {
             let p = Policy::parse(request.as_bytes()).unwrap();
             let payload = p.evaluate(body, 150, 200).unwrap();
             let feed = p.feed_id(&sessions.deployment);
-            let bytes = slot.secret.sign_observation(Observation {
-                session: &slot.session,
-                feed: &feed,
-                start: 150,
-                end: 200,
-                payload: &payload,
-            });
+            let signatures = slot
+                .secret
+                .sign_observation(
+                    Observation {
+                        session: &slot.session,
+                        feed: &feed,
+                        start: 150,
+                        end: 200,
+                        payload: &payload,
+                    },
+                    &state.provider,
+                )
+                .unwrap();
+            let bytes = bytes(&signatures[BLS]);
             let sig =
                 Signature::sig_validate(&[&bytes[16..64], &bytes[80..]].concat(), true).unwrap();
             let msg = message(&slot.session, &feed, 150, 200, &payload);
@@ -576,6 +689,7 @@ mod tests {
     }
     impl TeeProvider for Readings {
         fn random(&self) -> Result<Zeroizing<Vec<u8>>> {
+            ensure!(self.entropy.get() < u8::MAX);
             let next = self.entropy.get() + 1;
             self.entropy.set(next);
             Ok(Zeroizing::new(vec![next; 32]))
@@ -634,6 +748,94 @@ mod tests {
             .as_str()
             .unwrap()
             .into()
+    }
+    #[test]
+    fn dual_vector() {
+        fn erased_on_drop<T: zeroize::ZeroizeOnDrop>() {}
+        // blst uses #[zeroize(drop)] without the ZeroizeOnDrop marker.
+        assert!(std::mem::needs_drop::<SecretKey>());
+        erased_on_drop::<ml_dsa::SigningKey<ml_dsa::MlDsa65>>();
+        let s = sessions();
+        let boot = control(&s, "boot", 1, "").unwrap();
+        let state = s.lock();
+        let single = KeyBundle::generate(&state.provider, false).unwrap();
+        assert_eq!(
+            single.binding().0,
+            Hash::from(Keccak256::digest(single.bls.public_key()))
+        );
+        let bundle = &state.slots[0].secret;
+        let (key, keys) = bundle.binding();
+        assert_eq!(boot["publicKeys"], keys);
+        assert_eq!(boot["publicKey"], keys[BLS]);
+        assert_eq!(boot["keyHash"], encoded(&key));
+        let reg: Value =
+            serde_json::from_str(include_str!("../../../docs/examples/registration.json")).unwrap();
+        let obs: Value =
+            serde_json::from_str(include_str!("../../../docs/examples/observation.json")).unwrap();
+        let mut session = reg["session"].clone();
+        let mut result = obs["result"].clone();
+        session["publicKey"] = keys[BLS].clone();
+        session["publicKeys"] = keys.clone();
+        session["keyHash"] = encoded(&key).into();
+        result["keyHash"] = encoded(&key).into();
+        let id = session_id(
+            &hash(session["deploymentId"].as_str().unwrap()).unwrap(),
+            &key,
+            session["issuedAtMs"].as_u64().unwrap(),
+            session["expiresAtMs"].as_u64().unwrap(),
+        );
+        let feed = hash(obs["expected"]["feedId"].as_str().unwrap()).unwrap();
+        let start = result["startedAtMs"].as_u64().unwrap();
+        let end = result["observedAtMs"].as_u64().unwrap();
+        let payload = bytes(&result["payload"]);
+        let digest = message(&id, &feed, start, end, &payload);
+        let observation = || Observation {
+            session: &id,
+            feed: &feed,
+            start,
+            end,
+            payload: &payload,
+        };
+        let mut signatures = bundle
+            .sign_observation(observation(), &state.provider)
+            .unwrap();
+        state.provider.entropy.set(u8::MAX);
+        assert_eq!(
+            bundle.sign_observation(observation(), &state.provider),
+            Err(NSM)
+        );
+        let single_signature = single
+            .sign_observation(observation(), &state.provider)
+            .unwrap();
+        assert_eq!(single_signature.as_object().unwrap().len(), 1);
+        for (keys, signed) in [(&single, &single_signature), (bundle, &signatures)] {
+            let sig = bytes(&signed[BLS]);
+            let signature =
+                Signature::sig_validate(&[&sig[16..64], &sig[80..128]].concat(), true).unwrap();
+            assert_eq!(
+                signature.verify(true, &digest, DST, &[], &keys.bls.0.sk_to_pk(), true),
+                BLST_ERROR::BLST_SUCCESS
+            );
+        }
+        let ml = bundle.ml.as_ref().unwrap().0.expanded_key();
+        let hedged = ml_dsa::Signature::try_from(bytes(&signatures[ML]).as_slice()).unwrap();
+        let deterministic = ml.sign_deterministic(&digest, CONTEXT).unwrap();
+        assert_ne!(hedged, deterministic);
+        for sig in [hedged, deterministic.clone()] {
+            assert!(
+                ml.verifying_key()
+                    .verify_with_context(&digest, CONTEXT, &sig)
+            );
+            assert!(!ml.verifying_key().verify_with_context(&digest, b"", &sig));
+        }
+        signatures[ML] = encoded(&deterministic.encode()).into();
+        result["signature"] = signatures[BLS].clone();
+        result["signatures"] = signatures;
+        let vector = json!({"session":session,"result":result,"sessionId":encoded(&id),"receiptDigest":encoded(&digest),
+            "feedId":encoded(&feed),"leafBls":encoded(&leaf(BLS,&bytes(&keys[BLS]))),"leafMlDsa":encoded(&leaf(ML,&bytes(&keys[ML])))});
+        let expected: Value =
+            serde_json::from_str(include_str!("../tests/vectors/dual-key-v1.json")).unwrap();
+        assert_eq!(vector, expected);
     }
     #[test]
     fn race_renewals_and_drain_admitted_jobs() {

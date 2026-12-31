@@ -3,7 +3,7 @@
 [Review guide](README.md) · [Protocol](protocol.md) · [Implementation](implementation.md)
 
 A **deployment** pins one collector image, trust policy, circuit and verifier set.
-A **session** starts at the signed Nitro timestamp for a fresh enclave key.
+A **session** starts at the signed Nitro timestamp for a fresh set of enclave keys.
 A **policy** describes one HTTPS request, extraction program, output schema and duration limit.
 An **observation** records one successful execution. A **receipt** authenticates its payload and times.
 
@@ -22,7 +22,7 @@ flowchart LR
     V -->|Verified session| C
 ```
 
-1. The enclave generates a volatile BLS key. Nitro signs the key commitment and issuance time.
+1. The enclave generates a volatile BLS and ML-DSA key set. Nitro signs the key commitment and issuance time.
 2. An external prover proves the [registration statement](protocol.md#registration-proof) once.
    The gateway verifies and stores the public session record. Anyone can register it on a supported chain.
 3. A buyer supplies a policy or its hash and an [observation cutoff](api.md#request-an-observation) in Unix milliseconds.
@@ -49,7 +49,7 @@ The prover can see the private attestation. It receives no signing secret, HTTPS
 The gateway verifies the proof against the pinned deployment before it accepts a session.
 Release the prover after saving the proof. Publication and delivery continue without it.
 
-Each enclave holds **at most two signing keys**. Only one accepts new collections.
+Each enclave holds **at most two session key sets**. Only one accepts new collections.
 During [renewal](gateway.md#session-renewal), the current key serves requests while the prover certifies the replacement.
 After the switch, the enclave automatically erases the old key when its last collection ends or the key expires, whichever comes first.
 A restart destroys all keys. The new collector must complete boot registration before signing results.

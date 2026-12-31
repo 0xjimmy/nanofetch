@@ -74,7 +74,59 @@ func KeyHash(raw []byte) (out [32]byte, err error) {
 	return out, nil
 }
 
+const (
+	BLS   = "bls12381-g1-min-sig-v1"
+	MLDSA = "ml-dsa-65-v1"
+	Gnark = "gnark-groth16-bls12381-pedersen1-v1"
+)
+
+// BoundKeyHash checks the BLS mirror before binding the ordered V1 key set.
+func BoundKeyHash(blsKey []byte, keys map[string]string) ([32]byte, error) {
+	var out [32]byte
+	invalid := errors.New("invalid session keys")
+	if keys == nil {
+		return KeyHash(blsKey)
+	}
+	if len(keys) == 0 || len(keys) > 2 {
+		return out, invalid
+	}
+	if len(blsKey) != 0 {
+		if keys[BLS] != Hex(blsKey) {
+			return out, invalid
+		}
+		single, err := KeyHash(blsKey)
+		if err != nil || len(keys) == 1 {
+			return single, err
+		}
+	} else if len(keys) != 1 {
+		return out, invalid
+	}
+	var ml [1952]byte
+	if Decode(ml[:], keys[MLDSA]) != nil {
+		return out, invalid
+	}
+	h := sha3.NewLegacyKeccak256()
+	if len(keys) == 1 {
+		h.Write(ml[:])
+	} else {
+		h.Write([]byte("nanofetch:keyset:v1"))
+		for _, id := range []string{BLS, MLDSA} {
+			leaf := sha3.NewLegacyKeccak256()
+			leaf.Write([]byte("nanofetch:key:v1:" + id))
+			if id == BLS {
+				leaf.Write(blsKey)
+			} else {
+				leaf.Write(ml[:])
+			}
+			h.Write(leaf.Sum(nil))
+		}
+	}
+	h.Sum(out[:0])
+	return out, nil
+}
+
 type Session struct {
+	PublicKeys                       map[string]string
 	DeploymentID, KeyHash, SessionID [32]byte
 	PublicKey, RegistrationProof     []byte
 	IssuedAtMs, ExpiresAtMs          uint64
@@ -89,7 +141,7 @@ func (s *Session) Validate(deployment [32]byte, capSeconds uint32) error {
 	if ms%1000 != 0 || ms > uint64(capSeconds)*1000 {
 		return errors.New("invalid session lifetime")
 	}
-	key, err := KeyHash(s.PublicKey)
+	key, err := BoundKeyHash(s.PublicKey, s.PublicKeys)
 	if err != nil || key != s.KeyHash || SessionID(deployment, key, s.IssuedAtMs, s.ExpiresAtMs) != s.SessionID {
 		return errors.New("invalid session binding")
 	}
@@ -100,12 +152,14 @@ func (s *Session) Validate(deployment [32]byte, capSeconds uint32) error {
 }
 
 type record struct {
-	DeploymentID      string `json:"deploymentId"`
-	KeyHash           string `json:"keyHash"`
-	PublicKey         string `json:"publicKey"`
-	IssuedAtMs        uint64 `json:"issuedAtMs"`
-	ExpiresAtMs       uint64 `json:"expiresAtMs"`
-	RegistrationProof string `json:"registrationProof"`
+	PublicKeys         map[string]string `json:"publicKeys,omitempty"`
+	RegistrationProofs map[string]string `json:"registrationProofs,omitempty"`
+	DeploymentID       string            `json:"deploymentId"`
+	KeyHash            string            `json:"keyHash"`
+	PublicKey          string            `json:"publicKey,omitempty"`
+	IssuedAtMs         uint64            `json:"issuedAtMs"`
+	ExpiresAtMs        uint64            `json:"expiresAtMs"`
+	RegistrationProof  string            `json:"registrationProof"`
 }
 
 func Hex(raw []byte) string { return "0x" + hex.EncodeToString(raw) }
@@ -119,7 +173,15 @@ func Decode(dst []byte, s string) error {
 }
 
 func (s Session) MarshalJSON() ([]byte, error) {
-	return json.Marshal(record{Hex(s.DeploymentID[:]), Hex(s.KeyHash[:]), Hex(s.PublicKey), s.IssuedAtMs, s.ExpiresAtMs, Hex(s.RegistrationProof)})
+	r := record{DeploymentID: Hex(s.DeploymentID[:]), KeyHash: Hex(s.KeyHash[:]), PublicKeys: s.PublicKeys,
+		IssuedAtMs: s.IssuedAtMs, ExpiresAtMs: s.ExpiresAtMs, RegistrationProof: Hex(s.RegistrationProof)}
+	if len(s.PublicKey) > 0 {
+		r.PublicKey = Hex(s.PublicKey)
+	}
+	if s.PublicKeys != nil {
+		r.RegistrationProofs = map[string]string{Gnark: r.RegistrationProof}
+	}
+	return json.Marshal(r)
 }
 
 func (s *Session) UnmarshalJSON(data []byte) error {
@@ -127,8 +189,23 @@ func (s *Session) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &r, json.RejectUnknownMembers(true)); err != nil {
 		return err
 	}
-	v := Session{IssuedAtMs: r.IssuedAtMs, ExpiresAtMs: r.ExpiresAtMs, PublicKey: make([]byte, 256), RegistrationProof: make([]byte, ProofBytes)}
-	if Decode(v.DeploymentID[:], r.DeploymentID) != nil || Decode(v.KeyHash[:], r.KeyHash) != nil || Decode(v.PublicKey, r.PublicKey) != nil || Decode(v.RegistrationProof, r.RegistrationProof) != nil {
+	if r.PublicKey == "" {
+		r.PublicKey = r.PublicKeys[BLS]
+	}
+	if r.RegistrationProof == "" {
+		r.RegistrationProof = r.RegistrationProofs[Gnark]
+	}
+	if r.RegistrationProofs != nil && (len(r.RegistrationProofs) != 1 || r.RegistrationProofs[Gnark] != r.RegistrationProof) {
+		return errors.New("conflicting registration proofs")
+	}
+	v := Session{IssuedAtMs: r.IssuedAtMs, ExpiresAtMs: r.ExpiresAtMs, PublicKeys: r.PublicKeys, RegistrationProof: make([]byte, ProofBytes)}
+	if r.PublicKey != "" {
+		v.PublicKey = make([]byte, 256)
+		if Decode(v.PublicKey, r.PublicKey) != nil {
+			return errors.New("invalid BLS key")
+		}
+	}
+	if Decode(v.DeploymentID[:], r.DeploymentID) != nil || Decode(v.KeyHash[:], r.KeyHash) != nil || Decode(v.RegistrationProof, r.RegistrationProof) != nil {
 		return errors.New("invalid session encoding")
 	}
 	v.SessionID = SessionID(v.DeploymentID, v.KeyHash, v.IssuedAtMs, v.ExpiresAtMs)

@@ -9,7 +9,7 @@ import { badProof, body, pins, session } from "./registration.ts";
 
 const observation = example.result;
 const nowMs = observation.observedAtMs;
-const payload = { id: 42, manifest: body, pins, session, policy, observation, nowMs, mode: "live" } satisfies VerifyPayload;
+const payload = { suite: "bls", id: 42, manifest: body, pins, session, policy, observation, nowMs, mode: "live" } satisfies VerifyPayload;
 
 test("the browser verifier authenticates a live receipt and decodes the same historical value", async () => {
   for (const request of [payload, { ...payload, mode: "history" as const, nowMs: session.expiresAtMs,
@@ -57,4 +57,13 @@ test("the production Worker asset accepts a message and returns structured ABI i
   } finally {
     worker.terminate();
   }
+});
+
+test("the browser verifies each explicit dual-key choice", async () => {
+  const { dualFixture } = await import("../../sdk/test/dual-fixture.ts");
+  const { body: manifest, pins, session, result: observation } = dualFixture();
+  for (const suite of ["bls", "ml", "both"] as const) {
+    assert.ok((await verifyInWorkerPayload({ ...payload, manifest, pins, session, observation, suite })).ok);
+  }
+  assert.equal((await verifyInWorkerPayload({ ...payload, suite: "both" })).ok, false);
 });

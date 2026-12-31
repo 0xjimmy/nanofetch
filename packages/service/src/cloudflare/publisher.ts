@@ -144,7 +144,7 @@ export default {
     if (request.method !== "POST") return new Response(null, { status: 405, headers: { Allow: "POST" } });
     const invalid = () => new Response(null, { status: 400 });
     try {
-      const body = await readJson(request, 4096);
+      const body = await readJson(request, 16_384);
       if (!record(body) || Object.keys(body).length !== 4) return invalid();
       const { target } = body;
       const id = hash(body.id);

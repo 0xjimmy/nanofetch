@@ -1,5 +1,5 @@
 import {
-  createPolicyVerifier, createVerifierTrust, parseObservation, parsePolicy, parseSession, parseStrictJson,
+  BLS, ML_DSA, HYBRID, GNARK, createPolicyVerifier, createVerifierTrust, parseObservation, parsePolicy, parseSession, parseStrictJson,
 } from "@nanofetch/sdk";
 import { isHash, isHex } from "viem";
 
@@ -10,6 +10,7 @@ export type VerifyPayload = {
   policy: unknown;
   session: unknown;
   observation: unknown;
+  suite: "bls" | "ml" | "both";
   mode: "live" | "history";
   observedAfterMs?: number;
   maxAgeMs?: number;
@@ -29,6 +30,9 @@ export async function verifyInWorkerPayload(payload: VerifyPayload) {
   try {
     const { mode, nowMs = Date.now(), maxAgeMs = 60_000, maxFutureSkewMs = 1_000 } = payload;
     if (mode !== "live" && mode !== "history") throw new Error("Select live or history.");
+    const { suite } = payload;
+    if (suite !== "bls" && suite !== "ml" && suite !== "both") throw new Error("Select a signature suite.");
+    const options = { sigSuite: suite === "both" ? HYBRID : suite === "bls" ? BLS : ML_DSA, proofScheme: GNARK } as const;
     const pins = input(payload.pins);
     if (!pins || typeof pins !== "object" ||
         !("manifestDigest" in pins && typeof pins.manifestDigest === "string" && isHash(pins.manifestDigest)) ||
@@ -39,10 +43,10 @@ export async function verifyInWorkerPayload(payload: VerifyPayload) {
     const verifier = await createPolicyVerifier(parsePolicy(payload.policy), trust);
     const session = parseSession(input(payload.session));
     const observation = parseObservation(input(payload.observation));
-    const result = mode === "history" ? verifier.verifyHistory(observation, session)
+    const result = mode === "history" ? verifier.verifyHistory(observation, session, options)
       : verifier.verifyLive(observation, session, {
         observedAfterMs: payload.observedAfterMs ?? nowMs - maxAgeMs, maxLiveAgeMs: maxAgeMs, maxFutureSkewMs, nowMs,
-      });
+      }, options);
     if (!result.ok) return { id, ok: false, error: result.error } as const;
     return { id, ok: true, decoded: result.values, observedAtMs: observation.observedAtMs,
       keyHash: observation.keyHash, durationMs: performance.now() - start } as const;

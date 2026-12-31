@@ -1,5 +1,5 @@
 import {
-  createPolicyVerifier, createVerifierTrust,
+  GNARK, HYBRID, createPolicyVerifier, createVerifierTrust,
   type Hash, type Hex, type ObservationResult, type Policy, type SessionRecord, type VerifierTrust,
 } from "@nanofetch/sdk";
 import { readGatewayConfig, readPoolConfig, type WorkerEnv } from "./config.ts";
@@ -46,11 +46,11 @@ export function resolveTrust(env: VerifierEnv) {
   }
   const bytes = Uint8Array.from(atob(parts.join("")), char => char.charCodeAt(0));
   const { body, pins } = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
-  const trust = createVerifierTrust(body, pins);
+  const trust = createVerifierTrust(body, pins, { proofScheme: GNARK });
   if (env.NANOFETCH_POOL_CONFIG !== undefined) {
     const pool = readPoolConfig(env.NANOFETCH_POOL_CONFIG);
     const { collector } = trust.manifest;
-    if (pool.manifestDigest !== trust.manifestDigest || pool.deploymentId !== collector.deploymentId ||
+    if (trust.manifest.session.keyBinding !== "keyset-v1" || pool.manifestDigest !== trust.manifestDigest || pool.deploymentId !== collector.deploymentId ||
         pool.releaseTag !== collector.releaseTag || pool.caHash !== collector.caBundleSha256 ||
         pool.ttlSeconds > collector.maxSessionTtlSeconds) throw new Error("Pool pins do not match the approved release");
   }
@@ -62,8 +62,8 @@ export async function verifyRegistration(env: WorkerEnv, session: SessionRecord)
   try {
     const now = Date.now();
     const trust = resolveTrust(env);
-    return !!session.registrationProof && session.issuedAtMs <= now && now < session.expiresAtMs &&
-      active(trust.manifest, now, session.keyHash) && trust.verifyRegistration(session) === true;
+    return session.issuedAtMs <= now && now < session.expiresAtMs &&
+      active(trust.manifest, now, session.keyHash) && trust.verifyRegistration(session, GNARK) === true;
   } catch {
     return false;
   }
@@ -82,7 +82,7 @@ export async function verifyCollectedObservation({ env, policy, policyHash, resu
     const check = verifier.verifyLive(result, session, {
       observedAfterMs: 1, nowMs: Date.now(), maxLiveAgeMs: config.maxLiveAgeSeconds * 1000,
       maxFutureSkewMs: config.maxFutureSkewMs,
-    });
+    }, { sigSuite: HYBRID, proofScheme: GNARK });
     // Each waiter checks its own cutoff after shared collection.
     if (check.ok && check.mode === "live") return { ok: true };
     return { ok: false, code: "INVALID_RECEIPT", message: "Receipt verification failed." };

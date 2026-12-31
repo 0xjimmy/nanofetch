@@ -39,6 +39,30 @@ var schema = sync.OnceValues(func() (*jsonschema.Schema, error) {
 	return c.Compile(name)
 })
 
+type ProofPins struct {
+	Constraints int               `json:"constraints"`
+	Toolchain   map[string]string `json:"toolchain"`
+	Artifacts   map[string]string `json:"artifacts"`
+}
+
+func (m *Manifest) AcceptsKeys(keys map[string]string) bool {
+	if len(m.Session.Suites) == 0 {
+		return keys == nil || (len(keys) == 1 && keys[statement.BLS] != "")
+	}
+	if keys == nil {
+		return len(m.Session.Suites) == 1 && m.Session.Suites[0].ID == statement.BLS
+	}
+	if len(keys) != len(m.Session.Suites) {
+		return false
+	}
+	for _, suite := range m.Session.Suites {
+		if keys[suite.ID] == "" {
+			return false
+		}
+	}
+	return true
+}
+
 // Manifest retains the fields needed by the prover after full schema validation.
 type Manifest struct {
 	Collector struct {
@@ -62,11 +86,19 @@ type Manifest struct {
 			Tag string `json:"releaseTag"`
 		} `json:"revokedReleases"`
 	} `json:"offline"`
-	Proof struct {
-		Constraints int               `json:"constraints"`
-		Toolchain   map[string]string `json:"toolchain"`
-		Artifacts   map[string]string `json:"artifacts"`
-	} `json:"proof"`
+	Proof   ProofPins            `json:"proof"`
+	Proofs  map[string]ProofPins `json:"proofs"`
+	Session struct {
+		Binding string `json:"keyBinding"`
+		Suites  []struct {
+			ID string `json:"id"`
+		} `json:"sigSuites"`
+	} `json:"session"`
+	Consumers struct {
+		Stellar []struct {
+			Suite string `json:"sigSuite"`
+		} `json:"stellar"`
+	} `json:"consumers"`
 	DeploymentID [32]byte `json:"-"`
 }
 
@@ -85,6 +117,18 @@ func (m *Manifest) Revoked(key string) bool {
 }
 
 func (m *Manifest) validate() error {
+	if m.Proofs != nil {
+		m.Proof = m.Proofs[statement.Gnark]
+	}
+	for _, consumer := range m.Consumers.Stellar {
+		pinned := len(m.Session.Suites) == 0 && consumer.Suite == statement.BLS
+		for _, suite := range m.Session.Suites {
+			pinned = pinned || suite.ID == consumer.Suite
+		}
+		if !pinned {
+			return errors.New("unpinned Stellar suite")
+		}
+	}
 	if m.Proof.Constraints <= 1<<21 {
 		return errors.New("unexpected proving domain")
 	}

@@ -4,6 +4,7 @@ package witness
 import (
 	"bytes"
 	"errors"
+	"maps"
 
 	"github.com/0xjimmy/nanofetch/packages/circuits/nitro"
 	"github.com/0xjimmy/nanofetch/packages/circuits/relation"
@@ -12,6 +13,7 @@ import (
 )
 
 type BootInput struct {
+	PublicKeys                       map[string]string
 	AttestationDoc, PublicKey        []byte
 	ReleaseTag, CaHash, DeploymentID [32]byte
 	TTLSeconds, MaxSessionTTLSeconds uint32
@@ -21,7 +23,7 @@ func Build(in BootInput) (*relation.Circuit, *statement.Session, error) {
 	if in.TTLSeconds == 0 || in.TTLSeconds > in.MaxSessionTTLSeconds {
 		return nil, nil, errors.New("invalid session lifetime")
 	}
-	key, err := statement.KeyHash(in.PublicKey)
+	key, err := statement.BoundKeyHash(in.PublicKey, in.PublicKeys)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -45,7 +47,7 @@ func bind(in BootInput, key [32]byte, att *nitro.Attestation) (*relation.Circuit
 		return nil, nil, errors.New("invalid session time")
 	}
 	s := &statement.Session{
-		DeploymentID: deployment, KeyHash: key, PublicKey: bytes.Clone(in.PublicKey),
+		DeploymentID: deployment, KeyHash: key, PublicKey: bytes.Clone(in.PublicKey), PublicKeys: maps.Clone(in.PublicKeys),
 		IssuedAtMs: att.TimestampMs, ExpiresAtMs: att.TimestampMs + duration,
 	}
 	s.SessionID = statement.SessionID(deployment, key, s.IssuedAtMs, s.ExpiresAtMs)

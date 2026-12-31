@@ -3,6 +3,36 @@
   "$id": "https://nanofetch.dev/schemas/verifier-manifest.schema.json",
   "title": "NanoFetch verifier manifest body",
   "$defs": {
+    "legacySession": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sigSuite", "blsSuite", "signatureEncoding", "publicKeyEncoding",
+        "publicKeyBytes", "signatureBytes", "receiptBytes", "domains"
+      ],
+      "properties": {
+        "sigSuite": {"const": "bls12381-g1-min-sig-v1"},
+        "blsSuite": {"const": "BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_NUL_"},
+        "signatureEncoding": {"const": "eip2537-g1-128"},
+        "publicKeyEncoding": {"const": "eip2537-g2-256"},
+        "publicKeyBytes": {"const": 256},
+        "signatureBytes": {"const": 128},
+        "receiptBytes": {"const": 176},
+        "domains": {
+          "const": {
+            "boot": "nanofetch:boot:v1",
+            "deployment": "nanofetch:deployment:v1",
+            "register": "nanofetch:register:v1",
+            "receipt": "nanofetch:receipt:v1",
+            "policy": "nanofetch:policy:v1",
+            "spec": "nanofetch:spec:v1",
+            "feed": "nanofetch:feed:v1"
+          }
+        }
+      }
+    },
+    "bls": {"const": {"id": "bls12381-g1-min-sig-v1", "encoding": "eip2537-g1-128", "publicKeyEncoding": "eip2537-g2-256", "publicKeyBytes": 256, "signatureBytes": 128, "domain": "BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_NUL_"}},
+    "mlDsa": {"const": {"id": "ml-dsa-65-v1", "encoding": "fips204-sig-3309", "publicKeyEncoding": "fips204-pk-1952", "publicKeyBytes": 1952, "signatureBytes": 3309, "context": "nanofetch:receipt:v1"}},
     "positive": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
     "text": {"type": "string", "pattern": "\\S"},
     "hash": {"type": "string", "pattern": "^0x[0-9a-f]{64}$"},
@@ -11,7 +41,26 @@
   },
   "type": "object",
   "additionalProperties": false,
-  "required": ["manifestVersion", "releaseAuthority", "activation", "collector", "session", "proof", "consumers", "offline"],
+  "required": ["manifestVersion", "releaseAuthority", "activation", "collector", "session", "consumers", "offline"],
+  "oneOf": [{"properties":{"proof":true},"required":["proof"]}, {"properties":{"proofs":true},"required":["proofs"]}],
+  "allOf": [
+    {
+      "if": {"properties": {"session": {"type": "object", "properties": {
+        "sigSuites": {"type": "array", "items": {"$ref": "#/$defs/bls"}}
+      }}}},
+      "then": {"properties": {"consumers": {"type": "object", "properties": {
+        "stellar": {"type": "array", "items": {"type": "object", "properties": {"sigSuite": {"const": "bls12381-g1-min-sig-v1"}}}}
+      }}}}
+    },
+    {
+      "if": {"properties": {"session": {"type": "object", "required": ["sigSuites"], "properties": {
+        "sigSuites": {"type": "array", "items": {"$ref": "#/$defs/mlDsa"}}
+      }}}},
+      "then": {"properties": {"consumers": {"type": "object", "properties": {
+        "stellar": {"type": "array", "items": {"type": "object", "properties": {"sigSuite": {"const": "ml-dsa-65-v1"}}}}
+      }}}}
+    }
+  ],
   "properties": {
     "manifestVersion": {"const": 1},
     "releaseAuthority": {"$ref": "#/$defs/text"},
@@ -66,32 +115,34 @@
       }
     },
     "session": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "sigSuite", "blsSuite", "signatureEncoding", "publicKeyEncoding",
-        "publicKeyBytes", "signatureBytes", "receiptBytes", "domains"
-      ],
-      "properties": {
-        "sigSuite": {"const": "bls12381-g1-min-sig-v1"},
-        "blsSuite": {"const": "BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_NUL_"},
-        "signatureEncoding": {"const": "eip2537-g1-128"},
-        "publicKeyEncoding": {"const": "eip2537-g2-256"},
-        "publicKeyBytes": {"const": 256},
-        "signatureBytes": {"const": 128},
-        "receiptBytes": {"const": 176},
-        "domains": {
-          "const": {
-            "boot": "nanofetch:boot:v1",
-            "deployment": "nanofetch:deployment:v1",
-            "register": "nanofetch:register:v1",
-            "receipt": "nanofetch:receipt:v1",
-            "policy": "nanofetch:policy:v1",
-            "spec": "nanofetch:spec:v1",
-            "feed": "nanofetch:feed:v1"
-          }
+      "oneOf": [
+        {"$ref": "#/$defs/legacySession"},
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["keyBinding", "sigSuites", "domains"],
+          "properties": {
+            "keyBinding": {"enum": ["single-keccak256", "keyset-v1"]},
+            "sigSuites": {"type": "array", "minItems": 1, "maxItems": 2, "uniqueItems": true},
+            "domains": {"$ref": "#/$defs/legacySession/properties/domains"},
+            "receiptBytes": {"const": 176}
+          },
+          "oneOf": [
+            {"properties": {
+              "keyBinding": {"const": "single-keccak256"},
+              "sigSuites": {"type": "array", "maxItems": 1, "items": {"oneOf": [{"$ref": "#/$defs/bls"}, {"$ref": "#/$defs/mlDsa"}]}}
+            }},
+            {"properties": {
+              "keyBinding": {"const": "keyset-v1"},
+              "sigSuites": {"type": "array", "minItems": 2, "maxItems": 2, "prefixItems": [{"$ref": "#/$defs/bls"}, {"$ref": "#/$defs/mlDsa"}]}
+            }}
+          ]
         }
-      }
+      ]
+    },
+    "proofs": {
+      "type": "object", "additionalProperties": false,
+      "required": ["gnark-groth16-bls12381-pedersen1-v1"],
+      "properties": {"gnark-groth16-bls12381-pedersen1-v1": {"$ref": "#/properties/proof"}}
     },
     "proof": {
       "type": "object",
@@ -159,6 +210,18 @@
       "additionalProperties": false,
       "required": ["evm", "solana"],
       "properties": {
+        "stellar": {
+          "type": "array", "minItems": 1,
+          "items": {
+            "type": "object", "additionalProperties": false,
+            "required": ["networkPassphrase", "contractId", "sigSuite"],
+            "properties": {
+              "networkPassphrase": {"$ref": "#/$defs/text"},
+              "contractId": {"$ref": "#/$defs/text"},
+              "sigSuite": {"enum": ["bls12381-g1-min-sig-v1", "ml-dsa-65-v1"]}
+            }
+          }
+        },
         "evm": {
           "type": "array",
           "minItems": 1,

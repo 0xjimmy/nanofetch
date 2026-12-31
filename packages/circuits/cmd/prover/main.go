@@ -120,7 +120,7 @@ func run(args []string) error {
 		if err = session.Validate(m.DeploymentID, m.Collector.MaxTTL); err != nil {
 			return err
 		}
-		if !m.Active(session.IssuedAtMs) || m.Revoked(statement.Hex(session.KeyHash[:])) {
+		if !m.AcceptsKeys(session.PublicKeys) || !m.Active(session.IssuedAtMs) || m.Revoked(statement.Hex(session.KeyHash[:])) {
 			return errors.New("untrusted session")
 		}
 		return proof.Verify(vk, session.SessionID, session.RegistrationProof)

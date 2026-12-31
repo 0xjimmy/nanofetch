@@ -1,3 +1,7 @@
+import type { SuiteBytes } from "./crypto.ts";
+import type { ProofSchemeId } from "./suites.ts";
+export * from "./suites.ts";
+export { SIGNATURE_SUITES, PROOF_SCHEMES, computeKeyHash, siblingLeafHashes, type ProofVerifierPlugin, type SuiteBytes } from "./crypto.ts";
 import type { Hash, Hex } from "viem";
 import type { AbiValues } from "./abi.ts";
 
@@ -44,16 +48,19 @@ export interface PublicFeedValue {
 export interface ObservationResult extends PublicFeedValue {
   keyHash: Hash;
   startedAtMs: number;
-  signature: Hex;
+  signature?: Hex;
+  signatures?: SuiteBytes;
 }
 
 export interface SessionRecord {
   deploymentId: Hash;
   keyHash: Hash;
-  publicKey: Hex;
+  publicKey?: Hex;
+  publicKeys?: SuiteBytes;
   issuedAtMs: number;
   expiresAtMs: number;
   registrationProof?: Hex;
+  registrationProofs?: Readonly<Partial<Record<ProofSchemeId, Hex>>>;
 }
 
 export interface TrackedFeed {

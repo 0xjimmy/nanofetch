@@ -6,15 +6,16 @@ import { createLegacyTx } from "@ethereumjs/tx";
 import { createAccount, createAddressFromPrivateKey, createAddressFromString } from "@ethereumjs/util";
 import { createVM, runTx } from "@ethereumjs/vm";
 import { concat, getBytes, hexlify, Interface, keccak256, id } from "ethers";
-import { compile } from "../release.mjs";
+import { compile, verifierSources } from "../release.mjs";
 import { strictVerifier } from "../strict-verifier.mjs";
 
 const sources = {};
-for (const file of ["src/BLS12381.sol", "src/SessionRegistry.sol", "src/ReceiptVerifier.sol", "src/PriceConsumer.sol", "test/Harness.sol"]) {
+for (const file of [...verifierSources, "src/ReceiptVerifier.sol", "src/PriceConsumer.sol", "test/Harness.sol"]) {
   sources[file] = { content: readFileSync(file, "utf8") };
 }
 const gnark = readFileSync("../testdata/Verifier.sol", "utf8");
 sources["Verifier.sol"] = { content: strictVerifier(gnark) };
+sources["Dual.sol"] = { content: strictVerifier(readFileSync("../testdata/dual/Verifier.sol", "utf8")) };
 sources["Raw.sol"] = { content: gnark };
 const contracts = compile(sources);
 
@@ -56,6 +57,8 @@ export async function chain() {
     return {
       target,
       async call(method, params = [], opts) {
+        if (method === "register" && params.length === 4) method = "register(bytes32,uint64,uint64,bytes)";
+        if (method === "register" && params.length === 5) method = "register(bytes32,bytes32,uint64,uint64,bytes)";
         const data = await send(address(target), iface.encodeFunctionData(method, params), opts);
         if (data) return iface.decodeFunctionResult(method, data).toArray(true);
       },

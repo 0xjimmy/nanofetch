@@ -80,7 +80,7 @@ export async function verifyRelease(cfg: NanoFetchConfig) {
       collector.maxSessionTtlSeconds < deployment.collector.sessionTtlSeconds) {
     throw new Error("Collector pins or session lifetime do not match the release.");
   }
-  const hashes = fields(fields(body.proof).artifacts);
+  const hashes = fields(fields(body.proofs === undefined ? body.proof : fields(body.proofs)[sdk.GNARK]).artifacts);
   if (Object.keys(hashes).some(name => !allowed.has(name)) || required.some(name => !Object.hasOwn(hashes, name))) {
     throw new Error("Unsupported or incomplete prover release.");
   }

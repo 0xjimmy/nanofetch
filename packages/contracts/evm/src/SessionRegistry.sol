@@ -3,9 +3,7 @@ pragma solidity 0.8.30;
 
 import {BLS12381} from "./BLS12381.sol";
 
-interface IGnarkVerifier {
-    function verifyProof(bytes calldata proof, uint256[2] calldata input) external view;
-}
+import {IProofVerifier} from "./IProofVerifier.sol";
 
 contract SessionRegistry {
     struct Session {
@@ -15,8 +13,15 @@ contract SessionRegistry {
 
     uint64 private constant MAX_MS = (1 << 53) - 1;
     bytes32 public immutable deploymentId;
-    address public immutable verifier;
-    bytes32 public immutable verifierCodeHash;
+    struct ProofPin {
+        bytes32 proofSchemeId;
+        address verifier;
+        bytes32 verifierCodeHash;
+    }
+
+    // Only the constructor writes these pins. The revoker cannot change them.
+    mapping(bytes32 => ProofPin) public proofVerifiers;
+    bytes32 public immutable soleScheme;
     uint32 public immutable maxSessionTtlSeconds;
     uint64 public immutable trustedFromMs;
     uint64 public immutable trustedUntilMs;
@@ -40,8 +45,7 @@ contract SessionRegistry {
 
     constructor(
         bytes32 deployment,
-        address gnark,
-        bytes32 expectedCodeHash,
+        ProofPin[] memory pins,
         uint32 ttlCapSeconds,
         uint64 fromMs,
         uint64 untilMs,
@@ -51,9 +55,14 @@ contract SessionRegistry {
             deployment == 0 || ttlCapSeconds == 0 || fromMs == 0 || fromMs >= untilMs ||
             untilMs > MAX_MS || authority == address(0)
         ) revert InvalidConfiguration();
-        if (gnark.code.length == 0 || gnark.codehash != expectedCodeHash) revert InvalidVerifier();
-        verifier = gnark;
-        verifierCodeHash = expectedCodeHash;
+        if (pins.length == 0) revert InvalidConfiguration();
+        for (uint256 i; i < pins.length; ++i) {
+            ProofPin memory pin = pins[i];
+            if (pin.proofSchemeId == 0 || proofVerifiers[pin.proofSchemeId].verifier != address(0) ||
+                pin.verifier.code.length == 0 || pin.verifier.codehash != pin.verifierCodeHash) revert InvalidVerifier();
+            proofVerifiers[pin.proofSchemeId] = pin;
+        }
+        soleScheme = pins.length == 1 ? pins[0].proofSchemeId : bytes32(0);
         deploymentId = deployment;
         maxSessionTtlSeconds = ttlCapSeconds;
         trustedFromMs = fromMs;
@@ -62,6 +71,13 @@ contract SessionRegistry {
     }
 
     function register(bytes32 keyHash, uint64 issuedAtMs, uint64 expiresAtMs, bytes calldata proof) external {
+        register(soleScheme, keyHash, issuedAtMs, expiresAtMs, proof);
+    }
+
+    function register(bytes32 proofSchemeId, bytes32 keyHash, uint64 issuedAtMs, uint64 expiresAtMs, bytes calldata proof) public {
+        ProofPin storage pin = proofVerifiers[proofSchemeId];
+        address verifier = pin.verifier;
+        if (verifier == address(0) || verifier.codehash != pin.verifierCodeHash) revert InvalidVerifier();
         if (issuedAtMs == 0 || issuedAtMs >= expiresAtMs || expiresAtMs > MAX_MS) revert InvalidLifetime();
         uint64 ttlMs = expiresAtMs - issuedAtMs;
         if (ttlMs % 1000 != 0 || ttlMs / 1000 > maxSessionTtlSeconds) revert InvalidLifetime();
@@ -73,13 +89,12 @@ contract SessionRegistry {
         }
 
         // Even a concurrent second submission must supply a valid proof.
-        BLS12381.checkProofEncoding(proof);
-        uint256 id = uint256(_digest(keyHash, issuedAtMs, expiresAtMs));
-        uint256[2] memory limbs = [id >> 128, id & type(uint128).max];
-        if (verifier.codehash != verifierCodeHash) revert InvalidVerifier();
-        (bool ok, bytes memory result) = verifier.staticcall(abi.encodeCall(IGnarkVerifier.verifyProof, (proof, limbs)));
-        // The pinned gnark verifier reverts on failure and returns no data on success.
-        if (!ok || result.length != 0) revert InvalidProof();
+        bytes32 id = _digest(keyHash, issuedAtMs, expiresAtMs);
+        (bool ok, bytes memory result) = verifier.staticcall(abi.encodeCall(IProofVerifier.verifyRegistration, (id, proof)));
+        if (!ok) {
+            assembly ("memory-safe") { revert(add(result, 32), mload(result)) }
+        }
+        if (result.length != 0) revert InvalidProof();
         if (old.issuedAtMs == 0) sessions[keyHash] = Session(issuedAtMs, expiresAtMs);
     }
 

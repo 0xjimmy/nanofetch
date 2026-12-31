@@ -1,4 +1,5 @@
 /// <reference types="bun" />
+import { BLS, GNARK } from "../src/suites.ts";
 import { test } from "bun:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -21,7 +22,7 @@ const signature = hex(observation.result.signature);
 const fixtures = new URL("../../contracts/testdata/", import.meta.url);
 const key = bytesToHex(readFileSync(new URL("compact.key", fixtures)));
 const proof = bytesToHex(readFileSync(new URL("proof.bin", fixtures)));
-const verifyProof = createProofVerifier(key);
+const verifyProof = createProofVerifier(key, GNARK);
 const { Fp, Fp2 } = bls.fields;
 
 function zeros(length: number): Hex {
@@ -43,8 +44,8 @@ function malformed(value: Hex): Hex[] {
 
 test("the example signature verifies only for the raw receipt digest", () => {
   assert.ok(validPublicKey(publicKey));
-  assert.ok(verifySignature(publicKey, digest, signature));
-  for (const bad of [sessionId, ...malformed(digest)]) assert.equal(verifySignature(publicKey, bad, signature), false);
+  assert.ok(verifySignature(publicKey, digest, signature, BLS));
+  for (const bad of [sessionId, ...malformed(digest)]) assert.equal(verifySignature(publicKey, bad, signature, BLS), false);
 });
 
 test("EIP-2537 rejects wrong lengths, padding, field aliases, infinity and reversed G2 limbs", () => {
@@ -54,11 +55,11 @@ test("EIP-2537 rejects wrong lengths, padding, field aliases, infinity and rever
     replace(publicKey, 192, "0x01"), replace(publicKey, 0, alias(publicKey)),
   ]) {
     assert.equal(validPublicKey(bad), false);
-    assert.equal(verifySignature(bad, digest, signature), false);
+    assert.equal(verifySignature(bad, digest, signature, BLS), false);
   }
   for (const bad of [
     ...malformed(signature), zeros(128), replace(signature, 64, "0x01"), replace(signature, 0, alias(signature)),
-  ]) assert.equal(verifySignature(publicKey, digest, bad), false);
+  ]) assert.equal(verifySignature(publicKey, digest, bad, BLS), false);
 });
 
 test("on-curve points outside the prime-order subgroups fail decoding", () => {
@@ -69,15 +70,15 @@ test("on-curve points outside the prime-order subgroups fail decoding", () => {
   assert.equal(validPublicKey(g2(64)), false);
   assert.equal(validProofEncoding(replace(proof, 288, g1)), false);
   assert.equal(validProofEncoding(replace(proof, 96, swapG2(g2(48), 0, 48))), false);
-  assert.throws(() => createProofVerifier(replace(key, 1344, g1)));
-  assert.throws(() => createProofVerifier(replace(key, 96, g2(48))));
+  assert.throws(() => createProofVerifier(replace(key, 1344, g1), GNARK));
+  assert.throws(() => createProofVerifier(replace(key, 96, g2(48)), GNARK));
 });
 
 test("invalid compact keys fail when the verifier is created", () => {
   for (const bad of [
     ...malformed(key), swapG2(key, 96, 48), replace(key, 0, "0x80"),
     replace(key, 864, zeros(192)), replace(key, 1056, zeros(96)),
-  ]) assert.throws(() => createProofVerifier(bad));
+  ]) assert.throws(() => createProofVerifier(bad, GNARK));
 });
 
 test("the contract proof binds both session limbs in high-first order", () => {
@@ -107,4 +108,9 @@ test("valid point encodings cannot replace the commitment, knowledge proof or Gr
     assert.ok(validProofEncoding(changed));
     assert.equal(verifyProof(sessionId, changed), false);
   }
+});
+
+test("low-level verification also requires explicit algorithms", () => {
+  assert.throws(() => Reflect.apply(createProofVerifier, null, [key]));
+  assert.equal(Reflect.apply(verifySignature, null, [publicKey, digest, signature]), false);
 });

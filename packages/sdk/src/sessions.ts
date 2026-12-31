@@ -1,5 +1,6 @@
-import { concatHex, isHash, keccak256, numberToHex, sha256, stringToHex, type Hash, type Hex } from "viem";
-import { createProofVerifier, validProofEncoding, validPublicKey } from "./crypto.ts";
+import { BLS, GNARK, type ProofSchemeId } from "./suites.ts";
+import { concatHex, isHash, numberToHex, sha256, stringToHex, type Hash, type Hex } from "viem";
+import { computeKeyHash, createProofVerifier, PROOF_SCHEMES, validPublicKey, type SuiteBytes } from "./crypto.ts";
 import { assertParsedManifest, parseManifest, type VerifierManifest } from "./manifest.ts";
 import type { SessionRecord } from "./index.ts";
 
@@ -56,13 +57,36 @@ export function allowed(manifest: VerifierManifest, keyHash: Hash, time: number)
     !offline.revokedReleases.some(r => r.releaseTag === collector.releaseTag && time >= r.effectiveCutoffMs);
 }
 
+function snapshot(input: SessionRecord) {
+  const s = { ...input };
+  if (s.publicKeys) s.publicKeys = Object.freeze({ ...s.publicKeys });
+  if (s.registrationProofs) s.registrationProofs = Object.freeze({ ...s.registrationProofs });
+  return Object.freeze(s);
+}
+
+export function sessionKeys(s: SessionRecord): SuiteBytes {
+  return s.publicKeys ?? (s.publicKey ? { [BLS]: s.publicKey } : {});
+}
+
+export function registrationProof(s: SessionRecord, scheme: ProofSchemeId) {
+  if (!s.registrationProofs) return scheme === GNARK ? s.registrationProof : undefined;
+  const proof = s.registrationProofs[scheme];
+  if (Object.keys(s.registrationProofs).length !== 1 || s.registrationProof !== undefined && s.registrationProof !== proof) return;
+  return proof;
+}
+
 function validSession(m: VerifierManifest, s: SessionRecord) {
-  const { issuedAtMs, expiresAtMs, publicKey } = s;
+  const { issuedAtMs, expiresAtMs } = s;
   const ttl = expiresAtMs - issuedAtMs;
-  return s.deploymentId === m.collector.deploymentId &&
-    Number.isSafeInteger(issuedAtMs) && issuedAtMs > 0 && Number.isSafeInteger(expiresAtMs) &&
-    ttl > 0 && ttl % 1000 === 0 && ttl / 1000 <= m.collector.maxSessionTtlSeconds &&
-    allowed(m, s.keyHash, issuedAtMs) && validPublicKey(publicKey) && keccak256(publicKey) === s.keyHash;
+  const keys = sessionKeys(s);
+  try {
+    return s.deploymentId === m.collector.deploymentId &&
+      Number.isSafeInteger(issuedAtMs) && issuedAtMs > 0 && Number.isSafeInteger(expiresAtMs) &&
+      ttl > 0 && ttl % 1000 === 0 && ttl / 1000 <= m.collector.maxSessionTtlSeconds &&
+      allowed(m, s.keyHash, issuedAtMs) && (s.publicKey === undefined || s.publicKey === keys[BLS]) &&
+      (!keys[BLS] || validPublicKey(keys[BLS])) &&
+      computeKeyHash(m.session.keyBinding, m.session.sigSuites, keys) === s.keyHash;
+  } catch { return false; }
 }
 
 function confirmed(entry: RegistryEntry) {
@@ -71,6 +95,7 @@ function confirmed(entry: RegistryEntry) {
 
 interface Cached {
   session: Readonly<SessionRecord>;
+  scheme: ProofSchemeId;
   entry?: RegistryEntry;
 }
 
@@ -82,18 +107,28 @@ export function assertTrust(trust: VerifierTrust) {
 export interface VerifierTrust {
   readonly manifest: VerifierManifest;
   readonly manifestDigest: Hash;
-  verifyRegistration(session: SessionRecord): boolean;
-  verifyLocalProof(session: SessionRecord): boolean;
-  resolveSession(keyHash: Hash, fetchSession: (hash: Hash) => Promise<SessionRecord>): Promise<Readonly<SessionRecord>>;
+  readonly proofScheme: ProofSchemeId | undefined;
+  verifyRegistration(session: SessionRecord, scheme?: ProofSchemeId): boolean;
+  verifyLocalProof(session: SessionRecord, scheme?: ProofSchemeId): boolean;
+  resolveSession(keyHash: Hash, fetchSession: (hash: Hash) => Promise<SessionRecord>, scheme?: ProofSchemeId): Promise<Readonly<SessionRecord>>;
 }
 
 // Each context owns its key, manifest, confirmation source and bounded cache.
 // A registry entry never crosses into a local-only verifier.
 export function createVerifierTrust(
-  body: unknown, pins: Parameters<typeof parseManifest>[1], registry?: TrustedRegistry,
+  body: unknown, pins: Parameters<typeof parseManifest>[1], options?: (TrustedRegistry & { proofScheme?: ProofSchemeId }) | { proofScheme: ProofSchemeId },
 ): VerifierTrust {
   const manifest = parseManifest(body, pins);
-  const checkProof = createProofVerifier(manifest.compactKey);
+  const registry = options && "target" in options ? options : undefined;
+  const proofScheme = options?.proofScheme;
+  function pinned(scheme: unknown): scheme is ProofSchemeId {
+    return typeof scheme === "string" && Object.hasOwn(PROOF_SCHEMES, scheme) &&
+      Object.hasOwn(manifest.proofs, scheme) && (proofScheme === undefined || proofScheme === scheme);
+  }
+  if (proofScheme !== undefined && !pinned(proofScheme)) throw new Error("Unpinned proof scheme.");
+  const verifiers = Object.freeze({
+    [GNARK]: createProofVerifier(manifest.compactKey, GNARK),
+  });
   const remote = registry && {
     pin: Object.freeze(registryPin(manifest, registry.target)),
     lookup: registry.lookup.bind(registry),
@@ -105,35 +140,39 @@ export function createVerifierTrust(
     cache.set(value.session.keyHash, value);
     return value.session;
   }
-  function cached(hash: Hash) {
+  function cached(hash: Hash, scheme: ProofSchemeId) {
     const item = cache.get(hash);
-    if (!item?.entry) return item;
+    if (!item || item.scheme !== scheme) return;
+    if (!item.entry) return item;
     if (confirmed(item.entry) && item.session.issuedAtMs === item.entry.issuedAtMs &&
         item.session.expiresAtMs === item.entry.expiresAtMs) return item;
     cache.delete(hash);
     return undefined;
   }
-  function verifyRegistration(input: SessionRecord, localOnly = false) {
-    const s = Object.freeze({ ...input });
-    const hit = cached(s.keyHash);
+  function verifyRegistration(input: SessionRecord, scheme = proofScheme, localOnly = false) {
+    if (!pinned(scheme)) return false;
+    const s = snapshot(input);
+    const proof = registrationProof(s, scheme);
+    if (!proof || !validSession(manifest, s)) return false;
+    const hit = cached(s.keyHash, scheme);
     const old = hit?.session;
-    if (old && (!localOnly || !hit.entry) &&
-        s.deploymentId === old.deploymentId && s.publicKey === old.publicKey &&
+    if (old && (!localOnly || !hit.entry) && s.deploymentId === old.deploymentId &&
         s.issuedAtMs === old.issuedAtMs && s.expiresAtMs === old.expiresAtMs &&
-        s.registrationProof === old.registrationProof) return true;
-    if (!s.registrationProof || !validSession(manifest, s) || !checkProof(sessionId(s), s.registrationProof)) return false;
-    remember({ session: s });
+        proof === registrationProof(old, scheme)) return true;
+    if (!verifiers[scheme](sessionId(s), proof)) return false;
+    remember({ session: s, scheme });
     return true;
   }
-  async function resolveSession(keyHash: Hash, fetchSession: (hash: Hash) => Promise<SessionRecord>) {
+  async function resolveSession(keyHash: Hash, fetchSession: (hash: Hash) => Promise<SessionRecord>, scheme = proofScheme) {
+    if (!pinned(scheme)) throw new Error("Unpinned proof scheme.");
     if (!isHash(keyHash)) throw new Error("INVALID_KEY");
-    const hit = cached(keyHash);
+    const hit = cached(keyHash, scheme);
     if (hit) return hit.session;
-    const session = Object.freeze({ ...await fetchSession(keyHash) });
+    const session = snapshot(await fetchSession(keyHash));
     if (session.keyHash !== keyHash || !validSession(manifest, session)) throw new Error("INVALID_SESSION");
-    // A confirmed entry replaces the pairing check only. Require a complete wire record.
-    if (!session.registrationProof) throw new Error("MISSING_REGISTRATION_PROOF");
-    if (!/^0x[0-9a-f]{1152}$/.test(session.registrationProof)) throw new Error("INVALID_REGISTRATION_PROOF");
+    const proof = registrationProof(session, scheme);
+    if (!proof) throw new Error("MISSING_REGISTRATION_PROOF");
+    if (!/^0x[0-9a-f]{1152}$/.test(proof)) throw new Error("INVALID_REGISTRATION_PROOF");
     if (remote) {
       let entry;
       try { entry = await remote.lookup(remote.pin, session.deploymentId, keyHash); }
@@ -142,21 +181,21 @@ export function createVerifierTrust(
         if (entry.issuedAtMs !== session.issuedAtMs || entry.expiresAtMs !== session.expiresAtMs) {
           throw new Error("REGISTRY_CONFLICT");
         }
-        if (!validProofEncoding(session.registrationProof)) throw new Error("INVALID_REGISTRATION_PROOF");
-        return remember({ session, entry });
+        if (!PROOF_SCHEMES[scheme].validEncoding(proof)) throw new Error("INVALID_REGISTRATION_PROOF");
+        return remember({ session, scheme, entry });
       }
     }
-    if (!checkProof(sessionId(session), session.registrationProof)) throw new Error("INVALID_REGISTRATION_PROOF");
-    return remember({ session });
+    if (!verifiers[scheme](sessionId(session), proof)) throw new Error("INVALID_REGISTRATION_PROOF");
+    return remember({ session, scheme });
   }
-  const trust = Object.freeze({ manifest, manifestDigest: manifest.manifestDigest, verifyRegistration, resolveSession,
-    verifyLocalProof: (session: SessionRecord) => verifyRegistration(session, true),
+  const trust = Object.freeze({ manifest, proofScheme, manifestDigest: manifest.manifestDigest, verifyRegistration, resolveSession,
+    verifyLocalProof: (session: SessionRecord, scheme?: ProofSchemeId) => verifyRegistration(session, scheme, true),
   });
   trusted.add(trust);
   return trust;
 }
 
-export function resolveSession(trust: VerifierTrust, keyHash: Hash, fetchSession: (hash: Hash) => Promise<SessionRecord>) {
+export function resolveSession(trust: VerifierTrust, keyHash: Hash, fetchSession: (hash: Hash) => Promise<SessionRecord>, scheme?: ProofSchemeId) {
   assertTrust(trust);
-  return trust.resolveSession(keyHash, fetchSession);
+  return trust.resolveSession(keyHash, fetchSession, scheme);
 }

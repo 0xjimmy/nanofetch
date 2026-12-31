@@ -19,6 +19,8 @@ export function Verify({ policy, ageMs, verifierUrl }: Props) {
   function verify(form: HTMLFormElement) {
     if (worker.current) return;
     const data = new FormData(form);
+    const suite = data.get("suite");
+    if (suite !== "bls" && suite !== "ml" && suite !== "both") return;
     const id = crypto.randomUUID();
     state.value = "loading";
     function finish(result: Result) {
@@ -32,7 +34,7 @@ export function Verify({ policy, ageMs, verifierUrl }: Props) {
       task.onmessage = ({ data }: MessageEvent<Result>) => data.id === id ? finish(data) : fail();
       task.onerror = task.onmessageerror = fail;
       task.postMessage({
-        id, policy, mode: mode.value, maxAgeMs: ageMs, manifest: data.get("manifest"),
+        id, policy, suite, mode: mode.value, maxAgeMs: ageMs, manifest: data.get("manifest"),
         pins: data.get("pins"), session: data.get("session"), observation: data.get("observation"),
       } satisfies VerifyPayload);
     } catch { fail(); }
@@ -52,6 +54,11 @@ export function Verify({ policy, ageMs, verifierUrl }: Props) {
             <Textarea name={name} required maxLength={140_000} rows={2} spellcheck={false} class="font-mono" />
           </FieldLabel>)}
         </div>
+        <RadioGroup name="suite" aria-label="Signature suite" class="flex flex-wrap gap-4">
+          <FieldLabel><RadioGroupItem required value="bls" /> BLS12-381</FieldLabel>
+          <FieldLabel><RadioGroupItem required value="ml" /> ML-DSA-65 (PQ)</FieldLabel>
+          <FieldLabel><RadioGroupItem required value="both" /> Both (Hybrid)</FieldLabel>
+        </RadioGroup>
         <RadioGroup aria-label="Verification mode" value={mode} class="flex flex-wrap gap-4">
           <FieldLabel><RadioGroupItem value="live" /> Live</FieldLabel>
           <FieldLabel><RadioGroupItem value="history" /> History</FieldLabel>

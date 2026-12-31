@@ -1,5 +1,5 @@
-import { parseObservation, parseSession, parseStrictJson, type Hash, type Policy } from "@nanofetch/sdk";
-import { concatHex, keccak256, sha256, stringToHex, toHex } from "viem";
+import { computeKeyHash, HYBRID, parseObservation, parseSession, parseStrictJson, type Hash, type Policy } from "@nanofetch/sdk";
+import { concatHex, sha256, stringToHex, toHex } from "viem";
 import { hash, readBoundedBytes, record, timestamp } from "../routes/api/validation.ts";
 import type { GatewayConfig, PoolConfig, WorkerEnv } from "./config.ts";
 
@@ -90,10 +90,11 @@ export function poolApi(env: WorkerEnv, config: GatewayConfig, pool: PoolConfig)
 
   async function boot(generation: Generation, deadline: number) {
     const data = await proxy("/observe", Math.min(deadline, Date.now() + 8000), { command: "boot", ...generation, ttlSeconds });
-    fields(data, "ok replicaId bootGeneration sessionGeneration deploymentId keyHash publicKey issuedAtMs expiresAtMs ttlSeconds bootUserData attestationDocument");
-    const { deploymentId, keyHash, publicKey, issuedAtMs, expiresAtMs, attestationDocument } = data;
-    const session = parseSession({ deploymentId, keyHash, publicKey, issuedAtMs, expiresAtMs });
-    requireValid(matches(data, generation) && deploymentId === pool.deploymentId && keccak256(session.publicKey) === keyHash &&
+    fields(data, "ok replicaId bootGeneration sessionGeneration deploymentId keyHash publicKey publicKeys issuedAtMs expiresAtMs ttlSeconds bootUserData attestationDocument");
+    const { deploymentId, keyHash, publicKey, publicKeys, issuedAtMs, expiresAtMs, attestationDocument } = data;
+    const session = parseSession({ deploymentId, keyHash, publicKey, publicKeys, issuedAtMs, expiresAtMs });
+    requireValid(matches(data, generation) && deploymentId === pool.deploymentId && session.publicKeys &&
+      computeKeyHash("keyset-v1", HYBRID, session.publicKeys) === keyHash &&
       data.ttlSeconds === ttlSeconds && session.expiresAtMs - session.issuedAtMs === ttlSeconds * 1000 &&
       session.issuedAtMs <= Date.now() && session.expiresAtMs > Date.now() &&
       data.bootUserData === sha256(concatHex([stringToHex("nanofetch:boot:v1"), releaseTag, caHash, session.keyHash, toHex(ttlSeconds, { size: 4 })])) &&
@@ -118,7 +119,7 @@ export function poolApi(env: WorkerEnv, config: GatewayConfig, pool: PoolConfig)
       fields(data, "ok replicaId bootGeneration sessionGeneration jobId attemptGeneration result");
       requireValid(matches(data, key) && data.jobId === jobId && data.attemptGeneration === attemptGeneration);
       const result = parseObservation(data.result);
-      requireValid(result.keyHash === key.keyHash && result.signature.length === 258 &&
+      requireValid(result.keyHash === key.keyHash && result.signature?.length === 258 &&
         result.payload.length <= 2 + 2 * (config.limits.maxPayloadBytes ?? 65536));
       return result;
     },
@@ -140,9 +141,9 @@ export function poolApi(env: WorkerEnv, config: GatewayConfig, pool: PoolConfig)
       return data.ready === true && data.keyLoaded === true && data.busy === false && data.manifestDigest === manifestDigest;
     },
     async prove(jobId: string, sessionGeneration: number, ticket: string, evidence: Awaited<ReturnType<typeof boot>>, deadline: number) {
-      const { session: { publicKey, keyHash }, attestationDocument, evidenceDigest } = evidence;
+      const { session: { publicKey, publicKeys, keyHash }, attestationDocument, evidenceDigest } = evidence;
       const data = await proxy("/prover/prove", Math.min(deadline, Date.now() + 28000), {
-        jobId, sessionGeneration, manifestDigest, evidenceDigest, releaseTag, caHash, keyHash, publicKey, ttlSeconds, attestationDocument,
+        jobId, sessionGeneration, manifestDigest, evidenceDigest, releaseTag, caHash, keyHash, publicKey, publicKeys, ttlSeconds, attestationDocument,
       }, ticket);
       fields(data, "ok jobId manifestDigest session metrics");
       requireValid(data.jobId === jobId && data.manifestDigest === manifestDigest && record(data.metrics));

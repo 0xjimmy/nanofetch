@@ -30,6 +30,8 @@ Each live check uses the Clock sysvar in whole seconds converted to milliseconds
 Pass the payer, writable price PDA, system program, and read-only session PDA in order.
 The price PDA uses `[b"price", feedId]`. This keeps the last accepted time across session changes.
 Each instruction contains the operation byte, 176-byte receipt, 256-byte public key, and the following source.
+For `keyset-v1`, insert the 32-byte ML-DSA leaf between the BLS public key and the source.
+The program checks the key commitment and the BLS signature. The build fixes the binding for every instruction.
 
 | Byte | Source | Remaining bytes |
 | --- | --- | --- |
@@ -60,6 +62,7 @@ Authenticate the manifest first. Set the following environment variables from th
 | Variable | Value |
 | --- | --- |
 | `NANOFETCH_SVM_RELEASE_DIR` | Absolute path to the directory with the 1,440-byte `compact.key` |
+| `NANOFETCH_SVM_KEY_BINDING` | `single-keccak256` or `keyset-v1` from the manifest |
 | `NANOFETCH_SVM_PROGRAM_ID` | Program ID as 64 lowercase hex digits without a prefix |
 | `NANOFETCH_SVM_DEPLOYMENT_ID` | `collector.deploymentId` as 64 lowercase hex digits with `0x` |
 | `NANOFETCH_SVM_VK_SHA256` | SHA-256 of `compact.key` as 64 lowercase hex digits with `0x` |
@@ -78,12 +81,11 @@ cargo +1.95.0-sbpf-solana-v1.58 build --locked --target sbpf-solana-solana --rel
 ## Local checks
 
 Use Solana platform tools v1.58 and the host Rust toolchain.
-Unset `NANOFETCH_SVM_RELEASE_DIR`. Run these commands in this directory. The VM test loads the release ELF from the default Cargo target directory.
+Unset `NANOFETCH_SVM_RELEASE_DIR`. Run these commands in this directory. The VM script builds two programs with distinct disposable keys and bindings. It tests both in LiteSVM.
 
 ```sh
 cargo test --locked
-cargo +1.95.0-sbpf-solana-v1.58 build --locked --target sbpf-solana-solana --release --features test-pins
-cargo test --manifest-path vm/Cargo.toml --locked -- --nocapture
+bash vm/test.sh
 ```
 
 LiteSVM 0.18.6 uses Agave 4.3.2. Its default feature list includes the SIMD-0388 BLS12-381 syscalls.
@@ -108,10 +110,13 @@ The figures exclude the cost to create or upload the payload account.
 | --- | ---: | ---: |
 | Register | 902 | 139,004 |
 | Register the same session again | 902 | 133,537 |
-| Verify only, inline | 740 | 955,281 |
-| Verify and write, inline | 807 | 964,679 |
-| Verify and write, account | 784 | 964,952 |
-| Verify and write, reconstructed | 767 | 964,690 |
+| Verify only, inline | 740 | 953,898 |
+| Verify and write, inline | 807 | 963,304 |
+| Verify and write, account | 784 | 963,577 |
+| Verify and write, reconstructed | 767 | 963,315 |
+| Register the dual-key session | 902 | 139,002 |
+| Verify only, dual-key inline | 772 | 954,864 |
+| Verify and write, dual-key inline | 839 | 964,270 |
 
 The VM tests disable each required feature separately. Without SIMD-0388, registration cannot create a session.
 Without SIMD-0529, receipt verification cannot write a price.

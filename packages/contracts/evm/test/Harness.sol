@@ -2,12 +2,13 @@
 pragma solidity 0.8.30;
 
 import {BLS12381} from "../src/BLS12381.sol";
+import {BLS12381Verifier} from "../src/BLS12381Verifier.sol";
 import {ReceiptVerifier} from "../src/ReceiptVerifier.sol";
 import {SessionRegistry} from "../src/SessionRegistry.sol";
 
 contract Harness is ReceiptVerifier {
     constructor(SessionRegistry registry, bytes32 specId, uint64 durationMs)
-        ReceiptVerifier(registry, specId, durationMs, 60_000, 1_000)
+        ReceiptVerifier(registry, new BLS12381Verifier(), KeyBinding.SingleKeccak256, specId, durationMs, 60_000, 1_000)
     {}
 
     function hashToG1(bytes32 message) external view returns (bytes memory) {

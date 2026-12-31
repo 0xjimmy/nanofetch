@@ -20,9 +20,11 @@ default = ["policy"]
 policy = ["dep:num-bigint", "dep:num-traits", "dep:sha3", "dep:url"]
 transport = ["dep:tokio", "dep:tokio-vsock", "dep:httparse"]
 parent = ["transport", "dep:subtle"]
-enclave = ["policy", "transport", "dep:aws-nitro-enclaves-nsm-api", "dep:aws-lc-rs", "dep:base64", "dep:blst", "dep:rustls", "dep:tokio-rustls", "dep:zeroize", "dep:webpki", "dep:x509-cert", "dep:minicbor"]
+enclave = ["dep:ml-dsa", "dep:rand_core", "policy", "transport", "dep:aws-nitro-enclaves-nsm-api", "dep:aws-lc-rs", "dep:base64", "dep:blst", "dep:rustls", "dep:tokio-rustls", "dep:zeroize", "dep:webpki", "dep:x509-cert", "dep:minicbor"]
 
 [dependencies]
+ml-dsa = { version = "0.1", features = ["zeroize", "rand_core"], optional = true }
+rand_core = { version = "0.10", optional = true }
 anyhow = "1"
 hex = "0.4"
 serde = { version = "1", features = ["derive"] }

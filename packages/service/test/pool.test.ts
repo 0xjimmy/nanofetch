@@ -3,14 +3,13 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import {
-  canonicalJson, createNanoFetchClient, createVerifierTrust, hashPolicy, parseObservation, parsePolicy, parseSession,
+  GNARK, HYBRID, ML_DSA, canonicalJson, createNanoFetchClient, createVerifierTrust, hashPolicy, parseObservation, parsePolicy, parseSession,
 } from "@nanofetch/sdk";
 import { bytesToHex, concatHex, keccak256, sha256, stringToHex, toHex } from "viem";
 import observation from "../../../docs/examples/observation.json";
 import registration from "../../../docs/examples/registration.json";
 import policyExample from "../../../docs/examples/policy.json";
-import validVector from "../../circuits/testdata/vectors/session-valid.json";
-import { testManifest } from "../../sdk/test/manifest-fixture.ts";
+import { dualFixture } from "../../sdk/test/dual-fixture.ts";
 import { archiveScope, feedId, observationId, workKey } from "../src/cloudflare/archive.ts";
 import { CollectionQueue, PoolCoordinator } from "../src/cloudflare/collector.ts";
 import { readPoolConfig } from "../src/cloudflare/config.ts";
@@ -129,11 +128,8 @@ test("renewal recovery waits for Spot release and blocks paid launches after los
   }
 });
 
-test("the gateway and SDK verify the registration proof and BLS receipt after renewal", async () => {
-  const compactKey = bytesToHex(readFileSync(new URL("../../circuits/testdata/vectors/compact.key", import.meta.url)));
-  const verifier = testManifest(compactKey);
-  const session = parseSession(validVector);
-  const result = parseObservation(observation.result);
+test("the gateway and SDK verify the registration proof and both signatures after renewal", async () => {
+  const { session, result, ...verifier } = dualFixture();
   verifier.body.activation.retireAtMs = result.observedAtMs + 1;
   verifier.pins.manifestDigest = sha256(stringToHex(canonicalJson(verifier.body)));
   const policy = parsePolicy(policyExample);
@@ -202,7 +198,7 @@ test("the gateway and SDK verify the registration proof and BLS receipt after re
     })).ok, true);
     assert.equal((await verifyCollectedObservation({
       env: service.env, policy, policyHash,
-      result: { ...result, signature: ("0x" + "00".repeat(128)) as typeof result.signature }, session,
+      result: { ...result, signature: ("0x" + "00".repeat(128)) as `0x${string}` }, session,
     })).ok, false);
 
     globalThis.fetch = (async (input, init) => {
@@ -229,6 +225,7 @@ test("the gateway and SDK verify the registration proof and BLS receipt after re
       if (url.pathname === "/prover/prove") {
         assert.equal(body.manifestDigest, livePool.manifestDigest);
         assert.equal(body.keyHash, session.keyHash);
+        assert.deepEqual(body.publicKeys, session.publicKeys);
         assert.equal(body.evidenceDigest, sha256(rawDoc));
         return Response.json({
           ok: true, jobId: body.jobId, manifestDigest: livePool.manifestDigest, session, metrics: { proveAndVerifyMs: 12 },
@@ -239,7 +236,7 @@ test("the gateway and SDK verify the registration proof and BLS receipt after re
           slot.state = "pending";
           return Response.json({
             ok: true, replicaId: body.replicaId, bootGeneration: body.bootGeneration, sessionGeneration: body.sessionGeneration,
-            deploymentId: session.deploymentId, keyHash: session.keyHash, publicKey: session.publicKey,
+            deploymentId: session.deploymentId, keyHash: session.keyHash, publicKey: session.publicKey, publicKeys: session.publicKeys,
             issuedAtMs: session.issuedAtMs, expiresAtMs: session.expiresAtMs, ttlSeconds: 86400,
             bootUserData, attestationDocument,
           });
@@ -250,7 +247,7 @@ test("the gateway and SDK verify the registration proof and BLS receipt after re
         }
         if (body.command === "collect") {
           const observed = tamperSignature
-            ? { ...result, signature: ("0x" + "11".repeat(128)) as typeof result.signature }
+            ? { ...result, signatures: { ...result.signatures, [ML_DSA]: "0x" + "11".repeat(3309) } }
             : result;
           return Response.json({
             ok: true, replicaId: body.replicaId, bootGeneration: body.bootGeneration,
@@ -281,7 +278,7 @@ test("the gateway and SDK verify the registration proof and BLS receipt after re
     tamperSignature = false;
     const trust = createVerifierTrust(verifier.body, verifier.pins);
     const client = createNanoFetchClient({
-      baseUrl: origin, apiKey, trust,
+      baseUrl: origin, apiKey, trust, verification: { sigSuite: HYBRID, proofScheme: GNARK },
       async requestFetch(url, init) { return service.gateway(new Request(url, init)); },
     });
     const request = { policy, observedAfterMs: result.observedAtMs - 1 };

@@ -1,4 +1,5 @@
 /// <reference types="bun" />
+import { BLS, GNARK } from "../src/suites.ts";
 import { test } from "bun:test";
 import { isHash, isHex } from "viem";
 import assert from "node:assert/strict";
@@ -13,6 +14,7 @@ import {
   type AbiType, type AbiValues, type Policy,
 } from "../src/index.ts";
 
+const verification = { sigSuite: BLS, proofScheme: GNARK } as const;
 const policy = parsePolicy(example);
 const { program, transport } = policy;
 const { expected } = observation;
@@ -321,7 +323,7 @@ test("paid observations require verifier trust before any request", async () => 
 
 test("explicit API key retry keeps the original request, cutoff and key and checks live freshness", async () => {
   const attempts: RequestInit[] = [];
-  const client = createNanoFetchClient({ baseUrl, apiKey: "key", async requestFetch(url, init) {
+  const client = createNanoFetchClient({ verification, baseUrl, apiKey: "key", async requestFetch(url, init) {
     if (url.pathname === "/api/sessions/" + session.keyHash) {
       assert.deepEqual([...new Headers(init.headers)], []);
       return Response.json(session);
@@ -412,17 +414,17 @@ test("both verification modes reject missing proofs and fail closed on supplied 
   const limits = { observedAfterMs: now - 1, nowMs: now };
   for (const record of [session, { ...session, registrationProof: "0x01" }] as const) {
     const error = "registrationProof" in record ? "VERIFIER_UNAVAILABLE" : "MISSING_REGISTRATION_PROOF";
-    for (const outcome of [verifyLive(result, record, policyHash, limits), verifyHistory(result, record, policyHash),
-      verifier.verifyLive(result, record, limits), verifier.verifyHistory(result, record)]) {
+    for (const outcome of [Reflect.apply(verifyLive, null, [result, record, policyHash, limits]), Reflect.apply(verifyHistory, null, [result, record, policyHash]),
+      verifier.verifyLive(result, record, limits, verification), verifier.verifyHistory(result, record, verification)]) {
       assert.deepEqual(outcome, { ok: false, error });
     }
   }
-  const live = (nowMs: number) => verifier.verifyLive(result, session, { ...limits, nowMs });
+  const live = (nowMs: number) => verifier.verifyLive(result, session, { ...limits, nowMs }, verification);
   for (const ms of [-1000, 60000]) assert.deepEqual(live(now + ms), { ok: false, error: "MISSING_REGISTRATION_PROOF" });
   for (const ms of [-1001, 60001]) assert.deepEqual(live(now + ms), { ok: false, error: "NOT_LIVE" });
   for (const row of [{ ...result, startedAtMs: session.issuedAtMs - 1 }, { ...result, startedAtMs: now + 1 },
     { ...result, observedAtMs: session.expiresAtMs }, { ...result, observedAtMs: result.startedAtMs + 10001 }]) {
-    assert.deepEqual(verifier.verifyHistory(row, session), { ok: false, error: "INVALID_TIMES" });
+    assert.deepEqual(verifier.verifyHistory(row, session, verification), { ok: false, error: "INVALID_TIMES" });
   }
-  assert.deepEqual(verifier.verifyHistory({ ...result, payload: "0xff" }, session), { ok: false, error: "INVALID_PAYLOAD" });
+  assert.deepEqual(verifier.verifyHistory({ ...result, payload: "0xff" }, session, verification), { ok: false, error: "INVALID_PAYLOAD" });
 });

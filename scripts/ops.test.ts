@@ -27,9 +27,10 @@ const cfg = { ...worker, deployment };
 const stage = "release-review";
 const instance = "i-0123456789abcdef0";
 const identity = { replicaId: instance, releaseTag: pin("ab"), caHash: pin("ac") };
-const endpoint = "https://abc123.execute-api.us-east-1.amazonaws.com/api";
+const endpoint = `https://abc123.execute-api.${cfg.aws.region}.amazonaws.com/api`;
 
 test("the Worker needs no deployment and Nitro requires all pins and a prover", () => {
+  assert.equal(worker.aws.region, "us-east-2");
   assert.throws(() => requireDeployment(worker));
   const raw = new Ajv2020({ formats: { uri: true } }).compile(schema);
   assert.ok(raw(worker));
@@ -190,19 +191,19 @@ test("registry targets require a private publisher and exact distinct addresses"
 test("health checks send the token only to API Gateway and check the collector identity", async t => {
   const request = t.mock.method(globalThis, "fetch", async (_url: URL, _init: RequestInit) =>
     Response.json({ ok: true, ready: true, protocolVersion: 2, ...identity }));
-  for (const url of ["http://example.org/api", endpoint + "?target=test", endpoint.replace("us-east-1", "us-east-2")]) {
-    await assert.rejects(collectorHealthy(url, "us-east-1", "test-only", identity));
+  for (const url of ["http://example.org/api", endpoint + "?target=test", endpoint.replace(cfg.aws.region, "us-west-2")]) {
+    await assert.rejects(collectorHealthy(url, cfg.aws.region, "test-only", identity));
   }
   assert.equal(request.mock.callCount(), 0);
-  assert.ok(await collectorHealthy(endpoint, "us-east-1", "test-only", identity));
+  assert.ok(await collectorHealthy(endpoint, cfg.aws.region, "test-only", identity));
   const [url, init] = request.mock.calls[0]!.arguments;
   assert.ok(url instanceof URL && init);
   assert.equal(url.href, endpoint + "/health");
   assert.equal(init.redirect, "error");
   assert.equal(new Headers(init.headers).get("Authorization"), "Bearer test-only");
-  assert.equal(await collectorHealthy(endpoint, "us-east-1", "test-only", { ...identity, releaseTag: pin("22") }), false);
+  assert.equal(await collectorHealthy(endpoint, cfg.aws.region, "test-only", { ...identity, releaseTag: pin("22") }), false);
   request.mock.mockImplementation(async () => new Response(null, { status: 401 }));
-  assert.equal(await collectorHealthy(endpoint, "us-east-1", "test-only", identity), false);
+  assert.equal(await collectorHealthy(endpoint, cfg.aws.region, "test-only", identity), false);
 });
 
 function fixture(t: TestContext) {

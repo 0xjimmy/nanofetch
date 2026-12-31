@@ -25,6 +25,19 @@ The key and Solidity source match the exports from `packages/circuits/testdata/v
 The proof contains the decoded `registrationProof` from `session-valid.json`.
 The proof stores G2 components in c1, c0 order. The compact key and the receipt public key use c0, c1 order.
 
+### Dual-key test data
+
+The [Rust vector](../tee/tests/vectors/dual-key-v1.json) uses the same price policy and times.
+Its key commitment and session ID differ from the original example. Use the files in [testdata/dual](testdata/dual/)
+with this vector only. A separate disposable setup of the [transcript circuit](../circuits/proof/fixture_test.go)
+produced the proof for its two session ID limbs. The proof does not certify Nitro evidence.
+
+| File | SHA-256 |
+| --- | --- |
+| `compact.key` | `a416f5af7ef1a197d69bd480dd35eab2b7c83d72a5c198607fa7a3bc94758553` |
+| `Verifier.sol` | `daaddee3451b52d9f85f52eaf44f5f1f815ab5983f12daeb82436c583896d84d` |
+| `proof.bin` | `be1e41ae0e60dacd2d5f57ccdc1db664860d6c81a732b1e53e90e3da10d697f1` |
+
 ## Check interoperability
 
 From the repository root, set `VECTORS` to the circuits vector directory and run these commands.

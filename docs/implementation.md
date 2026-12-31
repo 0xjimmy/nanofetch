@@ -100,15 +100,15 @@ A single executable can contain linked libraries. Avoid custom TLS and cryptogra
 ### Interfaces
 
 ```text
-enclave.boot(config, approvedBundle) -> publicKey, bootEvidence, ttlSeconds
+enclave.boot(config, approvedBundle) -> publicKeys, bootEvidence, ttlSeconds
 enclave.activate(keyHash) -> acknowledgement
 enclave.collect(keyHash, policy) -> Result
 enclave.retire(keyHash) -> acknowledgement
-circuit.prove(bootEvidence, publicKey, ttlSeconds, release) -> Session
+circuit.prove(bootEvidence, publicKeys, ttlSeconds, release) -> Session
 sdk.resolveSession(pinnedManifest, keyHash, trustedRegistry?) -> verifiedSession
-sdk.verifyLive(result, expectedPolicy, limits) -> live(values)
-sdk.verifyHistory(result, expectedPolicy) -> historical(values)
-registry.register(keyHash, issuedAtMs, expiresAtMs, registrationProof)
+verifier.verifyLive(result, session, limits, options) -> live(values)
+verifier.verifyHistory(result, session, options) -> historical(values)
+evm.register(proofSchemeId, keyHash, issuedAtMs, expiresAtMs, registrationProof)
 ```
 
 Use the [API types](api.md#result-and-session-lookup). Keep all enclave calls internal.
@@ -242,10 +242,15 @@ Verify the release authority, version, activation interval and revocation state 
 | Pin | Required fields |
 | --- | --- |
 | Collector | Evidence kind, release tag, root DER digest, PCRs, image digest, HTTPS bundle digest and deployment ID |
-| Session | Maximum TTL, BLS suite, domain, point encoding, time rules and digest layout |
+| Session | Key binding, ordered suites, domains, encodings, sizes and digest layout |
 | Proof | Circuit digest, compiler, setup transcript digests, proving and verification key digests, codec, public input order, commitments and proof size |
 | Consumers | EVM chain IDs and addresses, Solana cluster and program, code and upgrade policy, registry and verification budgets |
 | Offline | Rust, Node and browser verifier artifacts, test vectors, trust update source and cutoff rules |
+
+Use `session.keyBinding` and `session.sigSuites` from the [schema](schemas/verifier-manifest.schema.json).
+Use `proofs[scheme]` for each verifier. The current scheme is `gnark-groth16-bls12381-pedersen1-v1`.
+The parser also accepts the original BLS session and singular `proof` field. Do not supply both proof layouts.
+Optional `consumers.stellar` entries pin a network passphrase, contract ID and session signature suite.
 
 Require zero knowledge for private inputs. Reject unknown suites, missing pins, unsupported chains and trailing bytes.
 Pin exact root provenance, name constraints and approved PEM bytes. The collector does no live OCSP or CRL fetch.
