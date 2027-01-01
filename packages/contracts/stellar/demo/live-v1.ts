@@ -93,7 +93,7 @@ export function matchFeed(feeds: TrackedFeed[], symbol: string): TrackedFeed {
     if (want === "BTCSPOT") return label.includes("BTC") && label.includes("SPOT");
     if (want === "BTCMARK") return label.includes("BTC") && label.includes("MARK") && label.includes("BINANCE");
     if (want === "BTCHL") return label.includes("HYPERLIQUID") && label.includes("BTC");
-    return label === want || label.startsWith(`${want}/`) || label.startsWith(`${want} `);
+    return label === want || label.startsWith(`${want}/`) || label.startsWith(`${want} `) || label.includes(` ${want}/`);
   });
   const preferred =
     scored.find((feed) => feed.label.toUpperCase().startsWith(`${want}/USD`)) ??

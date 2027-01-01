@@ -19,11 +19,20 @@ const feeds: TrackedFeed[] = [
     schema: [{ name: "lastPrice", type: "uint128" }],
     intervalSeconds: 10,
   },
+  {
+    policyHash: "0x789779d9a3c326942cbe6081836dc0558208bdcc6ad8f4e5a2bb5af7c546cf77",
+    label: "Binance XLM/USDT spot last trade",
+    category: "Crypto",
+    source: "data-api.binance.vision",
+    schema: [{ name: "lastPrice", type: "uint128" }],
+    intervalSeconds: 3600,
+  },
 ];
 
 test("matchFeed prefers the SYMBOL/USD curated label", () => {
   expect(matchFeed(feeds, "BTC").label).toBe("BTC/USD perpetual mark");
   expect(matchFeed(feeds, "BTCSPOT").label).toBe("Binance BTC/USDT spot last trade");
+  expect(matchFeed(feeds, "XLM").label).toBe("Binance XLM/USDT spot last trade");
 });
 
 test("decodePricePayload accepts 32-byte curated prices and 64-byte trade times", () => {
