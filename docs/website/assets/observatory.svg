@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 460 440" class="w-full max-w-[460px] h-auto" role="img" aria-label="Stippled black radio telescope pointing toward a single amber star">
+  <defs>
+    <pattern id="stipple-heavy" width="4" height="4" patternUnits="userSpaceOnUse">
+      <rect x="0" y="0" width="2.2" height="2.2" fill="#111214"></rect>
+      <rect x="2" y="2" width="1.2" height="1.2" fill="#111214"></rect>
+    </pattern>
+    <pattern id="stipple-mid" width="6" height="6" patternUnits="userSpaceOnUse">
+      <rect x="0" y="0" width="2" height="2" fill="#111214" opacity="0.85"></rect>
+      <rect x="3" y="3" width="1" height="1" fill="#111214" opacity="0.55"></rect>
+    </pattern>
+    <pattern id="stipple-light" width="8" height="8" patternUnits="userSpaceOnUse">
+      <rect x="1" y="1" width="1.5" height="1.5" fill="#111214" opacity="0.45"></rect>
+      <rect x="5" y="5" width="1" height="1" fill="#5A5852" opacity="0.35"></rect>
+    </pattern>
+  </defs>
+
+  <!-- Faint Sky Coordinates -->
+  <circle cx="382" cy="74" r="42" fill="none" stroke="#D8D6CE" stroke-width="1" stroke-dasharray="2 4"></circle>
+  <circle cx="382" cy="74" r="76" fill="none" stroke="#D8D6CE" stroke-width="1" stroke-dasharray="2 6"></circle>
+
+  <!-- Single Amber Star -->
+  <rect x="380" y="54" width="4" height="40" fill="#E59A38"></rect>
+  <rect x="362" y="72" width="40" height="4" fill="#E59A38"></rect>
+  <rect x="374" y="66" width="16" height="16" fill="#E59A38"></rect>
+  <rect x="379" y="71" width="6" height="6" fill="#F6F5F0"></rect>
+
+  <!-- Signal Line from Star to Feed Horn -->
+  <line x1="364" y1="92" x2="256" y2="188" stroke="#E59A38" stroke-width="1.5" stroke-dasharray="3 5"></line>
+
+  <!-- Parabolic Dish (bold counterweight) -->
+  <path d="M 88 196 Q 174 316 302 250 L 242 134 Q 148 142 88 196 Z" fill="url(#stipple-heavy)"></path>
+  <path d="M 88 196 Q 174 316 302 250" fill="none" stroke="#111214" stroke-width="3.5"></path>
+  <path d="M 108 182 Q 186 278 286 226" fill="none" stroke="#F6F5F0" stroke-width="1.5" stroke-dasharray="3 3"></path>
+  <path d="M 130 166 Q 192 242 268 198" fill="none" stroke="#F6F5F0" stroke-width="1" stroke-dasharray="2 4"></path>
+
+  <!-- Feed Horn & Tripod Struts -->
+  <line x1="112" y1="192" x2="254" y2="186" stroke="#111214" stroke-width="2.5"></line>
+  <line x1="282" y1="240" x2="254" y2="186" stroke="#111214" stroke-width="2.5"></line>
+  <line x1="194" y1="252" x2="254" y2="186" stroke="#111214" stroke-width="1.5"></line>
+  <rect x="248" y="178" width="12" height="12" fill="#111214"></rect>
+  <rect x="252" y="182" width="4" height="4" fill="#E59A38"></rect>
+
+  <!-- Elevation Gear & Mount -->
+  <circle cx="176" cy="282" r="24" fill="url(#stipple-mid)" stroke="#111214" stroke-width="2.5"></circle>
+  <circle cx="176" cy="282" r="7" fill="#F6F5F0" stroke="#111214" stroke-width="2"></circle>
+
+  <!-- Steel Lattice Tower -->
+  <polygon points="152,306 200,306 236,418 116,418" fill="url(#stipple-light)" stroke="#111214" stroke-width="2"></polygon>
+  <line x1="152" y1="306" x2="218" y2="362" stroke="#111214" stroke-width="1.5"></line>
+  <line x1="200" y1="306" x2="134" y2="362" stroke="#111214" stroke-width="1.5"></line>
+  <line x1="134" y1="362" x2="236" y2="418" stroke="#111214" stroke-width="1.5"></line>
+  <line x1="218" y1="362" x2="116" y2="418" stroke="#111214" stroke-width="1.5"></line>
+  <line x1="134" y1="362" x2="218" y2="362" stroke="#111214" stroke-width="1.5"></line>
+
+  <!-- Concrete Plinth & Dithered Horizon -->
+  <rect x="92" y="418" width="168" height="14" fill="#111214"></rect>
+  <rect x="24" y="432" width="412" height="8" fill="url(#stipple-mid)"></rect>
+  <line x1="12" y1="432" x2="448" y2="432" stroke="#111214" stroke-width="1.5"></line>
+</svg>

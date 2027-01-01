@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 15 15" width="512" height="512" shape-rendering="crispEdges">
+  <g transform="translate(2,2)" fill="#F6F5F0">
+    <!-- Top crenellations -->
+    <rect x="0" y="0" width="2" height="1"/>
+    <rect x="3" y="0" width="1" height="1"/>
+    <rect x="5" y="0" width="1" height="1"/>
+    <rect x="7" y="0" width="1" height="1"/>
+    <rect x="9" y="0" width="2" height="1"/>
+    <!-- Top frame bar -->
+    <rect x="0" y="1" width="11" height="1"/>
+    <!-- Left & Right frame bars -->
+    <rect x="1" y="2" width="1" height="7"/>
+    <rect x="9" y="2" width="1" height="7"/>
+    <!-- Left crenellations -->
+    <rect x="0" y="3" width="1" height="1"/>
+    <rect x="0" y="5" width="1" height="1"/>
+    <rect x="0" y="7" width="1" height="1"/>
+    <!-- Right crenellations -->
+    <rect x="10" y="3" width="1" height="1"/>
+    <rect x="10" y="5" width="1" height="1"/>
+    <rect x="10" y="7" width="1" height="1"/>
+    <!-- Inner asymmetrical key bits -->
+    <rect x="3" y="3" width="1" height="1"/>
+    <rect x="5" y="3" width="1" height="1"/>
+    <rect x="4" y="4" width="1" height="1"/>
+    <rect x="7" y="4" width="1" height="1"/>
+    <rect x="7" y="6" width="1" height="1"/>
+    <rect x="3" y="7" width="1" height="1"/>
+    <rect x="6" y="7" width="1" height="1"/>
+    <!-- Bottom frame bar -->
+    <rect x="0" y="9" width="11" height="1"/>
+    <!-- Bottom crenellations -->
+    <rect x="0" y="10" width="2" height="1"/>
+    <rect x="3" y="10" width="1" height="1"/>
+    <rect x="5" y="10" width="1" height="1"/>
+    <rect x="7" y="10" width="1" height="1"/>
+    <rect x="9" y="10" width="2" height="1"/>
+  </g>
+</svg>

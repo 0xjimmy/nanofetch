@@ -3,14 +3,28 @@ package relation
 import (
 	"crypto/sha512"
 	"fmt"
-	"math/big"
 	"testing"
 
 	"github.com/consensys/gnark-crypto/ecc"
 	"github.com/consensys/gnark/frontend"
-	"github.com/consensys/gnark/std/math/cmp"
 	"github.com/consensys/gnark/test"
 )
+
+type maskCircuit struct{ Size v }
+
+func (c *maskCircuit) Define(api frontend.API) error {
+	prefixMask(api, c.Size, 4)
+	return nil
+}
+
+func TestPrefixMask(t *testing.T) {
+	for _, size := range []int{-1, 0, 4, 5} {
+		err := test.IsSolved(&maskCircuit{}, &maskCircuit{Size: size}, ecc.BLS12_381.ScalarField())
+		if (err == nil) != (size >= 0 && size <= 4) {
+			t.Fatalf("unexpected result for size %d: %v", size, err)
+		}
+	}
+}
 
 type hashOracle struct {
 	Length  v
@@ -19,8 +33,7 @@ type hashOracle struct {
 }
 
 func (c *hashOracle) Define(api frontend.API) error {
-	r := reader{API: api, small: cmp.NewBoundedComparator(api, big.NewInt(1<<24), false)}
-	equal(api, sha384(r, c.Message[:], c.Length), c.Digest[:])
+	equal(api, sha384(newReader(api, nil), c.Message[:], c.Length, nil), c.Digest[:])
 	return nil
 }
 
@@ -37,11 +50,18 @@ func TestSHA384Padding(t *testing.T) {
 					w.Message[i] = raw[i]
 				}
 			}
-			for i, b := range sha512.Sum384(raw) {
+			digest := sha512.Sum384(raw)
+			for i, b := range digest {
 				w.Digest[i] = b
 			}
-			if err := test.IsSolved(&hashOracle{}, &w, ecc.BN254.ScalarField()); err != nil {
+			if err := test.IsSolved(&hashOracle{}, &w, ecc.BLS12_381.ScalarField()); err != nil {
 				t.Fatal(err)
+			}
+			if length == 112 {
+				w.Digest[0] = digest[0] ^ 1
+				if err := test.IsSolved(&hashOracle{}, &w, ecc.BLS12_381.ScalarField()); err == nil {
+					t.Fatal("accepted modified SHA-384 digest")
+				}
 			}
 		})
 	}

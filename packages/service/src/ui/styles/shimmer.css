@@ -1,0 +1,78 @@
+@property --ps-shimmer-image {
+  syntax: "*";
+  inherits: false;
+}
+
+@property --ps-shimmer-fill {
+  syntax: "*";
+  inherits: false;
+}
+
+@keyframes ps-shimmer {
+  from { background-position: 100% 0; }
+  to { background-position: 0 0; }
+}
+
+@utility shimmer {
+  @supports (background-clip: text) and (color: oklch(from white l c h)) {
+    @media (prefers-reduced-motion: no-preference) {
+      --ps-shimmer-spread: var(--shimmer-spread, calc(3ch + 40px));
+      --ps-shimmer-default: oklch(from currentColor l c h / calc(alpha * 0.2));
+      --ps-shimmer-highlight: var(--shimmer-color, var(--ps-shimmer-default));
+
+      background-image: var(--ps-shimmer-image, linear-gradient(
+        calc(90deg + var(--shimmer-angle, 20deg)),
+        currentColor calc(50% - var(--ps-shimmer-spread)),
+        var(--ps-shimmer-highlight) 50%,
+        currentColor calc(50% + var(--ps-shimmer-spread))
+      ));
+      background-repeat: no-repeat;
+      background-size: calc(200% + var(--ps-shimmer-spread) * 2) 100%;
+      background-clip: text;
+      -webkit-text-fill-color: var(--ps-shimmer-fill, transparent);
+      animation: ps-shimmer var(--shimmer-duration, 2s) linear;
+      animation-iteration-count: var(--ps-shimmer-count, infinite);
+      animation-direction: var(--ps-shimmer-direction, normal);
+
+      @variant dark {
+        --ps-shimmer-default: oklch(from currentColor max(0.8, calc(l + 0.4)) c h / calc(alpha + 0.4));
+      }
+
+      &:dir(rtl) {
+        animation-direction: var(--ps-shimmer-direction-rtl, reverse);
+      }
+    }
+  }
+}
+
+@utility shimmer-once {
+  --ps-shimmer-count: 1;
+}
+
+@utility shimmer-reverse {
+  --ps-shimmer-direction: reverse;
+  --ps-shimmer-direction-rtl: normal;
+}
+
+@utility shimmer-none {
+  --ps-shimmer-image: none;
+  --ps-shimmer-fill: currentColor;
+}
+
+@utility shimmer-color-* {
+  --shimmer-color: --value(--color, [color]);
+  --shimmer-color: color-mix(in oklch, --value(--color, [color]) calc(--modifier(integer) * 1%), transparent);
+}
+
+@utility shimmer-duration-* {
+  --shimmer-duration: calc(--value(integer) * 1ms);
+}
+
+@utility shimmer-spread-* {
+  --shimmer-spread: calc(var(--spacing) * --value(integer));
+  --shimmer-spread: --value([length], [percentage]);
+}
+
+@utility shimmer-angle-* {
+  --shimmer-angle: calc(--value(integer) * 1deg);
+}

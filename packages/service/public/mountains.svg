@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="100%" shape-rendering="crispEdges" role="img" aria-label="Layered alpine ridges with an amber sunrise">
+  <style>
+    svg { color: #111214 }
+    .paper { fill: #f6f5f0 }
+    @media (prefers-color-scheme: dark) {
+      svg { color: #ededed }
+      .paper { fill: #090a0c }
+    }
+  </style>
+  <defs>
+    <!-- The root viewport uses CSS pixels. Only the ridge outlines scale with the image. -->
+    <pattern id="far" width="12" height="12" patternUnits="userSpaceOnUse">
+      <path fill="currentColor" opacity=".32" d="M0 0h2v2H0zM6 6h2v2H6z"/>
+    </pattern>
+    <pattern id="mid" width="8" height="8" patternUnits="userSpaceOnUse">
+      <path fill="currentColor" opacity=".58" d="M0 0h2v2H0zM4 4h2v2H4z"/>
+    </pattern>
+    <pattern id="near" width="8" height="8" patternUnits="userSpaceOnUse">
+      <path fill="currentColor" opacity=".86" d="M0 0h3v3H0zM4 4h3v3H4z"/>
+    </pattern>
+
+    <!-- Convert the original 1200 × 220 outlines to fractions of the viewport. -->
+    <clipPath id="far-ridge" clipPathUnits="objectBoundingBox">
+      <path transform="scale(.000833333333 .004545454545)" d="M0 176 140 114 240 146 380 90 520 138 680 82 820 126 960 86 1080 132 1200 98V220H0Z"/>
+    </clipPath>
+    <clipPath id="mid-ridge" clipPathUnits="objectBoundingBox">
+      <path transform="scale(.000833333333 .004545454545)" d="M0 194 110 150 260 170 420 112 560 162 740 118 900 158 1040 122 1200 156V220H0Z"/>
+    </clipPath>
+    <clipPath id="near-ridge" clipPathUnits="objectBoundingBox">
+      <path transform="scale(.000833333333 .004545454545)" d="M0 210 180 168 320 192 480 146 660 188 840 152 1000 186 1140 160 1200 176V220H0Z"/>
+    </clipPath>
+  </defs>
+
+  <svg x="70.67%" y="13.64%" width="24" height="24">
+    <path fill="#e59a38" d="M8 0h8v4h4v4h4v8h-4v4h-4v4H8v-4H4v-4H0V8h4V4h4Z"/>
+  </svg>
+  <rect width="100%" height="100%" clip-path="url(#far-ridge)" fill="url(#far)"/>
+  <g clip-path="url(#mid-ridge)">
+    <rect class="paper" width="100%" height="100%"/>
+    <rect width="100%" height="100%" fill="url(#mid)"/>
+  </g>
+  <g clip-path="url(#near-ridge)">
+    <rect class="paper" width="100%" height="100%"/>
+    <rect width="100%" height="100%" fill="url(#near)"/>
+  </g>
+</svg>

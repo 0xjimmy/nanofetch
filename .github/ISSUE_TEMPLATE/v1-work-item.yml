@@ -8,7 +8,7 @@ body:
     attributes:
       label: Parent Epic
       description: Link to the main v1 tracking issue
-      placeholder: "#<epic-number>"
+      placeholder: "#27"
     validations:
       required: true
   - type: input
@@ -28,7 +28,7 @@ body:
     id: scope
     attributes:
       label: Scope & Spec Reference
-      description: Link the relevant docs/v1/* spec or ADR sections and list concrete deliverables.
+      description: Link the relevant sections under docs/ on the v1 branch. List the changes and target v1 for implementation pull requests.
     validations:
       required: true
   - type: textarea

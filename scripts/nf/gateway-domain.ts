@@ -3,7 +3,7 @@ const productionDomain = "nanofetch.dev";
 
 export function gatewayDomain(
   stage: string,
-  config: { cloudflare: { productionDomain?: string }; gateway: { admin: { emailFrom: string } } },
+  config: { cloudflare: { productionDomain?: string } },
   env: NodeJS.ProcessEnv,
 ) {
   const production = stage === "production" ? config.cloudflare.productionDomain?.trim() : undefined;
@@ -15,7 +15,5 @@ export function gatewayDomain(
   // Keep GatewayAppDomain on its existing hostname. Cloudflare manages the
   // apex binding and the path-specific redirects outside the SST stack.
   const binding = stage === "production" && domain === productionDomain ? legacyDomain : domain;
-  const sender = env["AUTH_EMAIL_FROM"]?.trim() || config.gateway.admin.emailFrom.trim()
-    || (binding ? `login@${binding}` : "");
-  return { binding, origin: domain ? `https://${domain}` : "", sender };
+  return { binding, origin: domain ? `https://${domain}` : "" };
 }

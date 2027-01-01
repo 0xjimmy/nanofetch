@@ -1,0 +1,13 @@
+engine,worker_setting,affinity,sample,proof_seconds,group_warm_mean_seconds,group_mean_native_verify_ms,group_peak_rss_gib,group_peak_child_rss_gib,status
+native,12,0-15,0,22.718563,23.6266,2.9304,14.057,0.0,verified
+native,12,0-15,1,23.487409,23.6266,2.9304,14.057,0.0,verified
+native,12,0-15,2,23.765833,23.6266,2.9304,14.057,0.0,verified
+ark,12,0-15,0,55.392013,53.911,3.2254,13.066,1.022,verified
+ark,12,0-15,1,53.070204,53.911,3.2254,13.066,1.022,verified
+ark,12,0-15,2,54.751751,53.911,3.2254,13.066,1.022,verified
+ffjs,12,0-15,0,232.771106,234.6543,3.5229,13.46,4.393,verified
+ffjs,12,0-15,1,234.65427,234.6543,3.5229,13.46,4.393,verified
+native,4,0+2+4+6,0,41.351116,42.6924,3.9666,10.088,0.0,verified
+native,4,0+2+4+6,1,42.692376,42.6924,3.9666,10.088,0.0,verified
+ark,4,0+2+4+6,0,94.10859,93.8596,3.1778,10.107,0.981,verified
+ark,4,0+2+4+6,1,93.859618,93.8596,3.1778,10.107,0.981,verified

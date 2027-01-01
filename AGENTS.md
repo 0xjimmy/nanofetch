@@ -1,33 +1,46 @@
 # NanoFetch Agent Instructions
 
-NanoFetch uses Go for the measured enclave, EC2 parent and gnark circuit. The Solidity, Rust and browser consumers check one observation proof. The Cloudflare gateway serves the web app (`/`, `/playground`, `/docs`, `/status`) and Admin Panel (`/admin`).
+Use the [specification](docs/README.md) and [implementation plan](docs/implementation.md). Target implementation pull requests at `v1`.
 
-## Canonical Entry Points
-- Declarative variant & infrastructure config: [`nanofetch.config.json`](nanofetch.config.json) (schema: [`nanofetch.config.schema.json`](nanofetch.config.schema.json))
-- Unified AWS + Cloudflare SST v4 stack: [`sst.config.ts`](sst.config.ts)
-- Self-hosting & operations CLI: `pnpm nf <command>` ([`scripts/nf.ts`](scripts/nf.ts))
-- Human self-hosting guide: [`docs/self-hosting.md`](docs/self-hosting.md)
-- Variant customization guide: [`docs/variant-customization.md`](docs/variant-customization.md)
-- Day-2 operations runbooks: [`docs/operations.md`](docs/operations.md)
-- Autonomous agent deployment runbook: [`docs/self-hosting-agent.md`](docs/self-hosting-agent.md)
+The Rust collector signs observations. The Go gnark prover certifies each session once.
+The Worker and consumers verify the registration proof and the signed receipts.
 
-## Required Verification Commands
-Install the local hook with `pnpm hooks:install`. It runs `pnpm check:local` on the staged files before each commit. The command runs these checks:
-```bash
-pnpm check                 # All package tests, builds, scripts typecheck/tests, and variant sync --check
-pnpm check:infra           # Root SST v4 TypeScript check (requires prior 'pnpm sst:install')
-pnpm nf sandbox --smoke-test
-```
+## Entry points
 
-If you edit `nanofetch.config.json`, `packages/policies/feeds/*.json`, or `packages/tee/measurements.json`, regenerate derived artifacts with:
-```bash
-pnpm nf variant sync
-```
+- [Configuration](nanofetch.config.json) and [schema](nanofetch.config.schema.json)
+- [SST stack](sst.config.ts), [proxy](packages/tee/proxy/handler.ts), and [fleet controller](packages/tee/fleet/handler.ts)
+- [Operations CLI](scripts/nf.ts) and [Nitro operations](docs/nitro-operations.md)
+- [Policy catalog](packages/service/src/catalog.ts) and [CA bundle tool](scripts/nf/ca.ts)
+- [Policy and ABI](docs/policy.md)
+- [Registration and receipt verification](docs/protocol.md)
+- [Gateway and fleet](docs/gateway.md)
+- [Frontend guidelines](docs/frontend.md)
 
-## Non-Negotiable Security & Operations Rules
-1. **Provider auth pre-check:** Never deploy or destroy without verified AWS CLI auth (`aws sts get-caller-identity`) and, for `hosted` tier, verified Wrangler/Cloudflare auth (`wrangler whoami` / `CLOUDFLARE_API_TOKEN`). Always run `pnpm nf doctor --tier <tier> --json` first; exit code `2` is a hard stop requiring user auth.
-2. **Never commit or echo secrets:** `.env`, `.env.*` (except `.env.example` / `.env.selfhost.example`), `.tmp/`, and `.sst/` are gitignored. Use `pnpm nf secrets ensure --stage <stage>` to provision SST secrets without printing values.
-3. **Never weaken cryptographic pins:** Never alter `PCR0–PCR2` in `packages/tee/measurements.json`, CA digests in `nanofetch.config.json`, or VK pins in `packages/service/web/src/lib/verification/trust.generated.ts` unless performing an explicit enclave/circuit upgrade or CA rotation.
-4. **Admin authentication:** `/admin` uses Auth.js with **Email (Cloudflare Email Sending or Resend) + Passkey (`WebAuthn`) only**, strictly gated by `ADMIN_EMAILS`. Do not add password login or weaken same-origin CSRF checks.
-5. **Prevent runaway AWS spend:** Always deploy with `--stop-after-verify` when fleet control is enabled, and always tear down temporary stages with `pnpm nf destroy --stage <stage> --yes`.
-6. **Production target:** Merging to `main` deploys to `nanofetch.dev` via [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml). Do not deploy directly to `production` from a local dev branch unless explicitly instructed by the user.
+## Required verification
+
+Follow the [workspace instructions](README.md#check-the-workspace). Install the hook with `pnpm hooks:install`.
+The hook installs the frozen lockfile and runs `pnpm check:local` on the staged tree.
+This command runs `pnpm check`, `pnpm sst:install`, `pnpm check:infra`, the local Worker smoke test,
+`pnpm check:nitro`, and `pnpm check:contracts`.
+GitHub CI builds the service for pull requests, pushes to `main`, and manual runs.
+Only pushes to `main` upload deployment artifacts.
+To build and test the Worker separately, run `pnpm nf sandbox --smoke-test`.
+
+Edit the variant in `nanofetch.config.json`. The CLI and SST use the [same loader](scripts/nf/config.ts).
+Run `pnpm check` after changes to the configuration, catalog, or release pins.
+This command does not regenerate or approve trust pins.
+
+## Security and operations
+
+1. Before deployment or removal, run `pnpm nf doctor --tier hosted --json` with the stage configuration.
+   Verify AWS access with `aws sts get-caller-identity` and Cloudflare access with `wrangler whoami`.
+   Stop on exit code 2. Resolve the reported authentication, tool, or quota error before retrying.
+2. Never commit or print secrets. Keep credentials out of the example files.
+   Use `pnpm nf secrets ensure --stage <stage>` to create SST secrets.
+3. Change PCR0, PCR1, PCR2, CA digests, or release pins only for an authorized upgrade or CA rotation.
+   Keep the signed manifest and the [release checks](scripts/nf/release.ts) intact.
+4. Manage API keys and paused feeds through the operations CLI (`pnpm nf keys`, `pnpm nf feeds`).
+5. Deploy with `--stop-after-verify`. Remove temporary stages with `pnpm nf destroy --stage <stage> --yes`.
+   Use the same configuration for both commands.
+6. The [deployment workflow](.github/workflows/deploy.yml) deploys `main` to `nanofetch.dev`.
+   Never deploy to `production` from a local development branch without explicit user instructions.

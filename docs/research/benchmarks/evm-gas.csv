@@ -1,0 +1,32 @@
+trial,backend,scope,sample,execution_gas,verification_tx_gas,verification_calldata_bytes,new_registration_tx_gas,registration_calldata_bytes,receipt_check_tx_gas,receipt_first_write_tx_gas
+historical,gnark 0.16.5,full synthetic single-feed Nitro + original registry,0,320084,351284,708,379681,772,,
+historical,gnark 0.16.5,full synthetic single-feed Nitro + original registry,1,320084,351260,708,379669,772,,
+historical,gnark 0.16.5,full synthetic single-feed Nitro + original registry,2,320084,351284,708,379705,772,,
+historical,gnark 0.16.5,full synthetic single-feed Nitro + original registry,3,320084,351248,708,379645,772,,
+gas_control,ark-groth16 0.6.0 + snarkjs Solidity,two public limbs + draft registry. No Nitro evidence,0,192844,221180,580,249089,612,170137,192334
+gas_control,ark-groth16 0.6.0 + snarkjs Solidity,two public limbs + draft registry. No Nitro evidence,1,192844,221192,580,249077,612,,
+gas_control,ark-groth16 0.6.0 + snarkjs Solidity,two public limbs + draft registry. No Nitro evidence,2,192844,221180,580,249077,612,,
+gas_control,ark-groth16 0.6.0 + snarkjs Solidity,two public limbs + draft registry. No Nitro evidence,3,192844,221192,580,249089,612,,
+gas_control,Circom 2.2.3 + snarkjs 0.8.1,two public limbs + draft registry. No Nitro evidence,0,192844,221168,580,249077,612,170137,192334
+gas_control,Circom 2.2.3 + snarkjs 0.8.1,two public limbs + draft registry. No Nitro evidence,1,192844,221204,580,249089,612,,
+gas_control,Circom 2.2.3 + snarkjs 0.8.1,two public limbs + draft registry. No Nitro evidence,2,192844,221192,580,249089,612,,
+gas_control,Circom 2.2.3 + snarkjs 0.8.1,two public limbs + draft registry. No Nitro evidence,3,192844,221204,580,249101,612,,
+gas_control,gnark 0.16.5 plain,two public limbs + draft registry. No Nitro evidence,0,200476,228580,516,256682,548,170142,192339
+gas_control,gnark 0.16.5 plain,two public limbs + draft registry. No Nitro evidence,1,200476,228592,516,256670,548,,
+gas_control,gnark 0.16.5 plain,two public limbs + draft registry. No Nitro evidence,2,200476,228580,516,256670,548,,
+gas_control,gnark 0.16.5 plain,two public limbs + draft registry. No Nitro evidence,3,200476,228604,516,256694,548,,
+gas_control,gnark 0.16.5 one commitment,two public limbs + draft registry. No Nitro evidence,0,320084,351272,708,379411,740,170142,192339
+gas_control,gnark 0.16.5 one commitment,two public limbs + draft registry. No Nitro evidence,1,320084,351272,708,379387,740,,
+gas_control,gnark 0.16.5 one commitment,two public limbs + draft registry. No Nitro evidence,2,320084,351272,708,379399,740,,
+gas_control,gnark 0.16.5 one commitment,two public limbs + draft registry. No Nitro evidence,3,320084,351260,708,379387,740,,
+gas_control,gnark PLONK plain,two public limbs + draft registry. No Nitro evidence,0,335817,374941,1252,403036,1220,170137,192334
+gas_control,gnark PLONK plain,two public limbs + draft registry. No Nitro evidence,1,335817,374965,1252,403036,1220,,
+gas_control,gnark PLONK plain,two public limbs + draft registry. No Nitro evidence,2,335817,374929,1252,403012,1220,,
+gas_control,gnark PLONK plain,two public limbs + draft registry. No Nitro evidence,3,335817,374929,1252,403012,1220,,
+gas_control,gnark PLONK one commitment,two public limbs + draft registry. No Nitro evidence,0,359255,400403,1380,428535,1348,170137,192334
+gas_control,gnark PLONK one commitment,two public limbs + draft registry. No Nitro evidence,1,359255,400379,1380,428487,1348,,
+gas_control,gnark PLONK one commitment,two public limbs + draft registry. No Nitro evidence,2,359255,400427,1380,428547,1348,,
+gas_control,gnark PLONK one commitment,two public limbs + draft registry. No Nitro evidence,3,359255,400439,1380,428559,1348,,
+archrog,native,full synthetic + original registry,0,320084,351260,708,379669,772,,
+archrog,ark,full synthetic + original registry,1,320084,351260,708,379669,772,,
+archrog,ffjs,full synthetic + original registry,2,320084,351260,708,379669,772,,

@@ -12,30 +12,6 @@ on:
         required: true
         default: "staging"
         type: string
-      tier:
-        description: "Deployment scope (service-only updates only Cloudflare Worker/UI/D1; hosted/prover-only provision AWS Nitro)"
-        required: true
-        default: "service-only"
-        type: choice
-        options:
-          - service-only
-          - hosted
-          - prover-only
-      verify_mode:
-        description: "Post-deploy verification depth"
-        required: true
-        default: "service"
-        type: choice
-        options:
-          - service
-          - health
-          - full-zk
-          - fleet
-      stop_after_verify:
-        description: "Stop Nitro EC2 after verification ($0/hr idle; applies to hosted/prover-only)"
-        required: true
-        default: true
-        type: boolean
 
 permissions:
   id-token: write
@@ -45,8 +21,10 @@ jobs:
   revision:
     runs-on: ubuntu-latest
     if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event.workflow_run.event == 'push' &&
+      (github.event_name == 'workflow_dispatch' &&
+       (inputs.stage != 'production' || github.ref == 'refs/heads/main')) ||
+      (github.event.workflow_run.head_branch == 'main' &&
+       github.event.workflow_run.event == 'push' &&
        github.event.workflow_run.head_repository.full_name == github.repository &&
        github.event.workflow_run.conclusion == 'success')
     permissions:
@@ -57,11 +35,17 @@ jobs:
       - id: revision
         env:
           GH_TOKEN: ${{ github.token }}
+          REQUESTED_STAGE: ${{ inputs.stage }}
+          VERIFIED_BRANCH: ${{ github.event.workflow_run.head_branch }}
           VERIFIED_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
-          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch || "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$VERIFIED_SHA" ]]; then
-            echo "deploy=true" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            [[ "$REQUESTED_STAGE" != production || "$GITHUB_REF" == refs/heads/main ]] || exit 1
+          else
+            [[ "$VERIFIED_BRANCH" == main ]] || exit 1
+            [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$VERIFIED_SHA" ]] || exit 0
           fi
+          echo "deploy=true" >> "$GITHUB_OUTPUT"
 
   deploy:
     needs: revision
@@ -73,27 +57,17 @@ jobs:
       actions: read
       id-token: write
     if: needs.revision.outputs.deploy == 'true'
-    name: Deploy (${{ github.event_name == 'workflow_run' && 'production / service-only' || format('{0} / {1}', inputs.stage, inputs.tier) }})
+    name: Deploy (${{ github.event_name == 'workflow_run' && 'production' || inputs.stage }})
     runs-on: ubuntu-latest
     timeout-minutes: 45
     environment: ${{ github.event_name == 'workflow_run' && 'production' || inputs.stage }}
     env:
       STAGE: ${{ github.event_name == 'workflow_run' && 'production' || inputs.stage }}
-      SERVICE_ONLY: ${{ github.event_name == 'workflow_run' && 'true' || (inputs.tier == 'service-only' && 'true' || 'false') }}
-      TIER: ${{ github.event_name == 'workflow_run' && 'hosted' || (inputs.tier == 'service-only' && 'hosted' || inputs.tier) }}
-      VERIFY_MODE: ${{ github.event_name == 'workflow_run' && 'service' || inputs.verify_mode }}
-      STOP_AFTER_VERIFY: ${{ github.event_name == 'workflow_run' && 'false' || inputs.stop_after_verify }}
       AWS_RUNTIME_PERMISSIONS_BOUNDARY: ${{ vars.AWS_RUNTIME_PERMISSIONS_BOUNDARY }}
       AWS_DEPLOY_ROLE: ${{ secrets.AWS_ROLE_ARN || vars.AWS_ROLE_ARN }}
       HAS_AWS_KEYS: ${{ secrets.AWS_ACCESS_KEY_ID != '' }}
-      AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_DEFAULT_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_DEFAULT_ACCOUNT_ID || vars.CLOUDFLARE_DEFAULT_ACCOUNT_ID }}
-      ADMIN_EMAILS: ${{ secrets.ADMIN_EMAILS || vars.ADMIN_EMAILS }}
-      AUTH_RESEND_KEY: ${{ secrets.AUTH_RESEND_KEY }}
-      AUTH_EMAIL_FROM: ${{ vars.AUTH_EMAIL_FROM }}
-      ADMIN_API_TOKEN: ${{ secrets.ADMIN_API_TOKEN }}
-      DEMO_API_KEY: ${{ secrets.DEMO_API_KEY }}
       MPP_RECIPIENT: ${{ vars.MPP_RECIPIENT }}
       NANOFETCH_DOMAIN: ${{ vars.NANOFETCH_DOMAIN }}
     steps:
@@ -101,18 +75,20 @@ jobs:
         with:
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
 
+      - name: Resolve the AWS region
+        env:
+          EXPECTED_AWS_REGION: ${{ vars.AWS_REGION }}
+        run: bash scripts/nf/ci-region.sh
+
       - uses: actions/setup-node@v4
         with:
-          node-version: "24"
+          node-version-file: .node-version
 
       - uses: pnpm/action-setup@v4
 
-      - uses: actions/setup-go@v5
+      - uses: oven-sh/setup-bun@v2
         with:
-          go-version-file: packages/tee/go.mod
-          cache-dependency-path: |
-            packages/tee/go.sum
-            packages/circuits/go.sum
+          bun-version: "1.5.0"
 
       - name: Configure AWS credentials (OIDC)
         if: env.AWS_DEPLOY_ROLE != ''
@@ -134,74 +110,50 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm sst:install
 
-      - name: Authenticate production parameters
-        shell: bash
-        run: |
-          MANIFEST_PIN=$(jq -r '.trust.proofRelease.manifestSha256 // ""' nanofetch.config.json)
-          VK_PIN=$(jq -r '.trust.proofRelease.vkSha256 // ""' nanofetch.config.json)
-          if [ "$SERVICE_ONLY" != "true" ] || { [ -n "$MANIFEST_PIN" ] && [ -n "$VK_PIN" ]; }; then
-            pnpm nf proof fetch
-          else
-            echo "Skipping proof fetch in service-only mode (production release pins not configured yet)."
-          fi
-
       - name: Load the web build from the successful main CI run
-        if: env.TIER == 'hosted' && github.event_name == 'workflow_run'
+        if: github.event_name == 'workflow_run'
         uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
           run-id: ${{ github.event.workflow_run.id }}
           name: web-${{ github.event.workflow_run.head_sha }}
-          path: packages/service/web/dist
+          path: packages/service/dist/public
+
+      - name: Load the server module from the same CI run
+        if: github.event_name == 'workflow_run'
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ github.event.workflow_run.id }}
+          name: server-${{ github.event.workflow_run.head_sha }}
+          path: packages/service/dist/server
 
       - name: Build hosted assets for a manual deployment
-        if: env.TIER == 'hosted' && github.event_name == 'workflow_dispatch'
-        run: pnpm --dir packages/service build:web
+        if: github.event_name == 'workflow_dispatch'
+        run: pnpm --dir packages/service run build
 
-      - name: Preflight doctor check (AWS + Cloudflare auth, config & pins)
+      - name: Fetch the signed release bundle
+        env:
+          RELEASE_BUNDLE_URI: ${{ secrets.RELEASE_BUNDLE_URI || vars.RELEASE_BUNDLE_URI }}
+          RELEASE_BUNDLE_SHA256: ${{ vars.RELEASE_BUNDLE_SHA256 || secrets.RELEASE_BUNDLE_SHA256 }}
+        run: node scripts/nf/fetch-release.ts
+
+      - name: Check provider access and release pins
+        run: pnpm nf doctor --tier hosted --stage "$STAGE" --json
+
+      - name: Deploy NanoFetch
+        run: pnpm nf deploy --stage "$STAGE" --stop-after-verify --json | tee deploy-result.json
         shell: bash
-        run: |
-          EXTRA_ARGS=()
-          if [ "$SERVICE_ONLY" = "true" ]; then
-            EXTRA_ARGS+=(--service-only)
-          fi
-          pnpm nf doctor --tier "$TIER" --stage "$STAGE" "${EXTRA_ARGS[@]}"
 
-      - name: Deploy NanoFetch stage
-        id: deploy
-        shell: bash
-        run: |
-          DEPLOY_ARGS=(
-            --stage "$STAGE"
-            --tier "$TIER"
-            --skip-build-web
-            --verify-mode "$VERIFY_MODE"
-            --json
-          )
-          if [ "$SERVICE_ONLY" = "true" ]; then
-            DEPLOY_ARGS+=(--service-only)
-          elif [ "$STOP_AFTER_VERIFY" = "true" ]; then
-            DEPLOY_ARGS+=(--stop-after-verify)
-          else
-            DEPLOY_ARGS+=(--no-stop-after-verify)
-          fi
-          pnpm nf deploy "${DEPLOY_ARGS[@]}" | tee deploy-result.json
-
-      - name: Write redacted deployment summary
+      - name: Write deployment summary
         if: always() && hashFiles('deploy-result.json') != ''
         run: |
           {
-            echo "### NanoFetch Deployment (\`$STAGE\` / \`$TIER\`$( [ "$SERVICE_ONLY" = "true" ] && echo ' / service-only' ))"
-            echo ""
+            echo "### NanoFetch deployment ($STAGE)"
             echo "| Field | Value |"
             echo "| --- | --- |"
-            echo "| Status | $(jq -r 'if .ok then "✅ Passed" else "❌ Failed" end' deploy-result.json) |"
-            echo "| Web App | $(jq -r '.manifest.appUrl // "n/a"' deploy-result.json) |"
-            echo "| Admin Panel | $(jq -r 'if .manifest.appUrl then (.manifest.appUrl + "/admin") else "n/a" end' deploy-result.json) |"
-            echo "| Prover Proxy URL | $(jq -r '.manifest.proverProxyUrl // "n/a"' deploy-result.json) |"
-            echo "| Verifier URL | $(jq -r '.manifest.verifierUrl // "n/a"' deploy-result.json) |"
-            echo "| EC2 Instance | \`$(jq -r '.manifest.instanceId // "n/a"' deploy-result.json)\` (stopped after verify: \`$(jq -r '.ec2StoppedAfterVerify // false' deploy-result.json)\`) |"
-            echo "| CA Bundle | \`$(jq -r '.manifest.trust.caDate // "n/a"' deploy-result.json)\` (\`$(jq -r '.manifest.trust.caSha256 // "n/a"' deploy-result.json)\`) |"
-            echo "| Observation VK | \`$(jq -r '.manifest.trust.vkSha256 // "n/a"' deploy-result.json)\` |"
-            echo "| Release manifest | \`$(jq -r '.manifest.trust.manifestSha256 // "n/a"' deploy-result.json)\` |"
+            echo "| Success | $(jq -r '.ok' deploy-result.json) |"
+            echo "| Worker | $(jq -r '.workerUrl // "n/a"' deploy-result.json) |"
+            echo "| Collector | $(jq -r '.collectorUrl // "n/a"' deploy-result.json) |"
+            echo "| Release | $(jq -r '.manifestDigest // "n/a"' deploy-result.json) |"
           } >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 220" class="w-full h-auto block" preserveAspectRatio="none" role="img" aria-label="Panoramic pixel-art layered alpine ridges with tiny amber rising sun">
+  <defs>
+    <pattern id="mtn-dither-far" width="6" height="6" patternUnits="userSpaceOnUse">
+      <rect x="0" y="0" width="1" height="1" fill="#5A5852" opacity="0.32"></rect>
+      <rect x="3" y="3" width="1" height="1" fill="#5A5852" opacity="0.32"></rect>
+    </pattern>
+    <pattern id="mtn-dither-mid" width="4" height="4" patternUnits="userSpaceOnUse">
+      <rect x="0" y="0" width="2" height="2" fill="#111214" opacity="0.38"></rect>
+      <rect x="2" y="2" width="1" height="1" fill="#111214" opacity="0.25"></rect>
+    </pattern>
+    <pattern id="mtn-dither-near" width="4" height="4" patternUnits="userSpaceOnUse">
+      <rect x="0" y="0" width="2" height="2" fill="#111214" opacity="0.82"></rect>
+      <rect x="2" y="2" width="2" height="2" fill="#111214" opacity="0.45"></rect>
+    </pattern>
+  </defs>
+
+  <!-- Tiny Amber Rising Sun -->
+  <rect x="852" y="34" width="16" height="16" fill="#E59A38"></rect>
+  <rect x="856" y="30" width="8" height="24" fill="#E59A38"></rect>
+  <rect x="848" y="38" width="24" height="8" fill="#E59A38"></rect>
+
+  <!-- Far Ridge -->
+  <path d="M 0 176 L 140 114 L 240 146 L 380 90 L 520 138 L 680 82 L 820 126 L 960 86 L 1080 132 L 1200 98 L 1200 220 L 0 220 Z" fill="url(#mtn-dither-far)"></path>
+
+  <!-- Mid Ridge -->
+  <path d="M 0 194 L 110 150 L 260 170 L 420 112 L 560 162 L 740 118 L 900 158 L 1040 122 L 1200 156 L 1200 220 L 0 220 Z" fill="url(#mtn-dither-mid)"></path>
+
+  <!-- Near Ridge -->
+  <path d="M 0 210 L 180 168 L 320 192 L 480 146 L 660 188 L 840 152 L 1000 186 L 1140 160 L 1200 176 L 1200 220 L 0 220 Z" fill="url(#mtn-dither-near)"></path>
+</svg>

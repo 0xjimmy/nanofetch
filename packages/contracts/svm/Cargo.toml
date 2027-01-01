@@ -1,0 +1,43 @@
+[package]
+name = "nanofetch-svm"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+doctest = false
+crate-type = ["cdylib", "lib"]
+
+[features]
+no-entrypoint = []
+test-pins = []
+
+[dependencies]
+solana-program = { version = "2.3", default-features = false }
+solana-system-interface = { version = "1", features = ["bincode"] }
+hex-literal = "1"
+ark-bls12-381 = "0.6"
+ark-ff = { version = "0.6", default-features = false }
+ark-ec = { version = "0.6", default-features = false }
+solana-big-mod-exp = "4"
+sha2 = { version = "0.9", default-features = false }
+bls12_381 = { version = "0.8", default-features = false, features = ["groups", "experimental"] }
+
+[target.'cfg(target_os = "solana")'.dependencies]
+solana-define-syscall = "5.4"
+
+[target.'cfg(not(target_os = "solana"))'.dependencies]
+solana-bls12-381-syscall = "0.1.1"
+
+[dev-dependencies]
+hex = "0.4"
+serde_json = "1"
+blst = "0.3"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+overflow-checks = true
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(nanofetch_release_pins)', 'cfg(target_os, values("solana"))', 'cfg(feature, values("custom-heap", "custom-panic"))'] }

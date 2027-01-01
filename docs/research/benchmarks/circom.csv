@@ -1,0 +1,6 @@
+host,toolchain,workload,options,constraints,nonlinear,linear,wires,r1cs_bytes,compile_seconds,peak_compile_rss_kib,outcome
+archrog,Circom 2.2.3,Crema 1a6c09b ECDSAVerifyNoPubkeyCheck(48 8),--prime bls12381 --O1 --r1cs,4429227,3986573,442654,4402912,803190888,109.213,3278632,compiled only
+archrog,Circom 2.2.3,SHA-384 compression block dl-solarity 5258258,--prime bls12381 --O1 --r1cs --c --no_asm,179816,,,,,,,all 57 witness checks passed with external padding and chaining
+archrog,Circom 2.2.3,SHA-384 compression block dl-solarity 5258258,--prime bls12381 --O2 --r1cs --c --no_asm,82304,,,,,,,all 57 witness checks passed with external padding and chaining
+archrog,Circom 2.2.3,separate SHA-256 binding,,,,,,,,833664,SIGABRT at 846000 KiB virtual address cap
+local,Circom 2.2.3,Self fc48738 P-384 only unused power tables excluded,--prime bls12381 --O0 --r1cs,4968112,3646956,1321156,5112801,726750988,39.08,1484472,compiled and checked R1CS header only

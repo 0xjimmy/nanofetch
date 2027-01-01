@@ -1,23 +1,68 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { Ajv2020 } from "ajv/dist/2020.js";
+import schema from "../../nanofetch.config.schema.json" with { type: "json" };
+import { getAddress, isAddress, zeroAddress, type Address, type Hash } from "viem";
+import { parseAccess, parseStrictJson, type AccessMethods, type PublicAccess } from "@nanofetch/sdk";
+import {
+  validStellarRails, type GatewayConfig, type GatewayLimits, type GatewayPaymentConfig, type PaymentPresetId,
+} from "../../packages/service/src/cloudflare/config.ts";
 import { findRepoRoot } from "./exec.ts";
 
-export type DeploymentTier = "sandbox" | "prover-only" | "hosted";
-export type PaymentPresetId = "base-sepolia-usdc" | "base-mainnet-usdc" | "custom";
+export type { GatewayConfig, GatewayLimits, GatewayPaymentConfig, PaymentPresetId };
+export type DeploymentTier = "sandbox" | "hosted";
 
 export interface CustomPaymentAssetConfig {
   chainId: number;
   name: string;
   symbol: string;
-  address: string;
+  address: Address;
   decimals: number;
   eip712Name: string;
   eip712Version: string;
 }
 
+type PaymentNetwork = Omit<GatewayPaymentConfig, "extraRails" | "recipient" | "realm" | "facilitatorUrl" | "rpcUrl">;
+
+export const PAYMENT_NETWORK_PRESETS = {
+  "base-sepolia-usdc": {
+    preset: "base-sepolia-usdc", chainId: 84532, network: "eip155:84532", name: "Base Sepolia",
+    asset: "USDC", tokenAddress: "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+    decimals: 6, eip712Name: "USDC", eip712Version: "2",
+  },
+  "base-mainnet-usdc": {
+    preset: "base-mainnet-usdc", chainId: 8453, network: "eip155:8453", name: "Base",
+    asset: "USDC", tokenAddress: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+    decimals: 6, eip712Name: "USD Coin", eip712Version: "2",
+  },
+} as const satisfies Record<Exclude<PaymentPresetId, "custom">, PaymentNetwork>;
+
+type ConfigPrices = Record<"observation" | "historyPage", { amount: string; expiresInSeconds: number }>;
+
 export interface NanoFetchConfig {
   $schema?: string;
   schemaVersion: 1;
+  deployment?: {
+    name: string;
+    collector: {
+      provider: "nitro";
+      image: Hash;
+      sessionTtlSeconds: number;
+      architecture: "arm64" | "x86_64";
+      parent: Hash;
+    };
+    verifier: { manifest: Hash; directory: string; releaseAuthority: Hash };
+    prover: {
+      runner: "gnark-cpu" | "gnark-icicle";
+      instanceType: string;
+      market: "spot" | "on-demand";
+      onDemandFallback?: boolean;
+    };
+    autoRegister?: string[];
+    publisher?: string;
+    renewBeforeSeconds?: number;
+  };
+  tracked: GatewayConfig["tracked"];
   variant: {
     id: string;
     name: string;
@@ -27,23 +72,12 @@ export interface NanoFetchConfig {
     themeColor?: string;
   };
   tier: DeploymentTier;
-  feeds: {
-    dir: string;
-    defaultFeed?: string;
-  };
   trust: {
     ca: {
       date: string;
       sha256: string;
       additionalTrustedHashes?: string[];
-      windows: Record<string,{activeFromMs:number;retireAtMs:number;distrustFromMs:number}>;
-    };
-    measurementsPath: string;
-    proofRelease: {
-      url?: string;
-      localDir?: string;
-      vkSha256: string;
-      manifestSha256: string;
+      windows: Record<string, { activeFromMs: number; retireAtMs: number; distrustFromMs: number }>;
     };
   };
   aws: {
@@ -51,17 +85,7 @@ export interface NanoFetchConfig {
     instanceType: string;
     enclaveCpus: number;
     enclaveMemoryMib: number;
-    parentPort: number;
-    proofMaxAgeMs: number;
-    fleet: {
-      enabled: boolean;
-      idleSeconds: number;
-      market?: "spot" | "on-demand";
-    };
-    verifier: {
-      mode: "aws-lambda" | "external";
-      externalUrl?: string;
-    };
+    market: "spot" | "on-demand";
   };
   cloudflare: {
     productionDomain?: string;
@@ -70,418 +94,168 @@ export interface NanoFetchConfig {
   gateway: {
     corsOrigins: string[];
     allowInlinePolicies: boolean;
-    demoKey: {
-      enabled: boolean;
-      quotaLimit: number;
-    };
-    auth: {
-      apiKey: { enabled: boolean };
-      x402: { enabled: boolean; priceUsd: string };
-      mpp: { enabled: boolean; priceUsd: string };
+    collectorUrl?: string;
+    previewCacheTtlSeconds: number;
+    policyCacheTtlSeconds: number;
+    maxLiveAgeSeconds: number;
+    maxFutureSkewMs: number;
+    deadlineSeconds: number;
+    limits: GatewayLimits;
+    approvedSources: Hash[];
+    access: {
+      api?: AccessMethods["api"];
+      x402?: ConfigPrices;
+      mpp?: ConfigPrices;
     };
     payments: {
       preset: PaymentPresetId;
       custom?: CustomPaymentAssetConfig;
-      recipient?: string;
+      extraRails?: GatewayPaymentConfig["extraRails"];
+      recipient?: Address | "";
       realm?: string;
       facilitatorUrl: string;
       rpcUrl?: string;
     };
-    admin: {
-      emails: string[];
-      emailFrom: string;
-      emailDelivery?: "cloudflare" | "resend";
-    };
-    contracts?: {
-      chainId?: number;
-      consumerAddress?: string;
-    };
   };
 }
 
-export interface ConfigValidationResult {
-  valid: boolean;
-  errors: string[];
-  config?: NanoFetchConfig;
-}
+export type ConfigValidationResult =
+  | { valid: true; errors: []; config: NanoFetchConfig }
+  | { valid: false; errors: string[] };
 
-const HEX64_RE = /^[0-9a-f]{64}$/;
-const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-const VARIANT_ID_RE = /^[a-z][a-z0-9-]{1,28}$/;
-const COLOR_RE = /^#[0-9a-fA-F]{6}$/;
-const AWS_REGION_RE = /^[a-z]{2}(-[a-z]+)+-\d+$/;
-const USD_PRICE_RE = /^\d+(?:\.\d{1,6})?$/;
-const EVM_ADDR_RE = /^0x[0-9a-fA-F]{40}$/;
+const validateShape = new Ajv2020({ ownProperties: true, formats: { uri: URL.canParse.bind(URL) } })
+  .compile<NanoFetchConfig>(schema);
+
+function validRecipient(value: unknown): value is Address | "" {
+  return value === "" || (typeof value === "string" && isAddress(value, { strict: false }) && value !== zeroAddress);
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function checkAllowedKeys(
-  obj: Record<string, unknown>,
-  allowed: readonly string[],
-  path: string,
-  errors: string[],
-): void {
-  const allowedSet = new Set(allowed);
-  for (const key of Object.keys(obj)) {
-    if (!allowedSet.has(key)) {
-      errors.push(`${path}: unexpected property '${key}'`);
+export function resolvePaymentNetwork(payments: NanoFetchConfig["gateway"]["payments"]): PaymentNetwork {
+  const { preset, custom } = payments;
+  if (preset !== "custom") return { ...PAYMENT_NETWORK_PRESETS[preset] };
+  if (!custom) throw new Error("Set gateway.payments.custom for a custom network.");
+  const { chainId, name, symbol, address, decimals, eip712Name, eip712Version } = custom;
+  return {
+    preset, chainId, network: `eip155:${chainId}`, name, asset: symbol,
+    tokenAddress: getAddress(address), decimals, eip712Name, eip712Version,
+  };
+}
+
+function accessTerms(access: unknown, { asset, network }: PaymentNetwork, recipient?: Address | ""): PublicAccess {
+  if (!isRecord(access)) throw new Error("Set gateway.access to an object.");
+  const methods = { ...access };
+  for (const method of ["x402", "mpp"] as const) {
+    if (!Object.hasOwn(access, method)) continue;
+    const prices = access[method];
+    if (!isRecord(prices)) throw new Error("Set both payment prices.");
+    const terms = { ...prices };
+    for (const product of ["observation", "historyPage"] as const) {
+      const price = prices[product];
+      if (!isRecord(price) || Object.keys(price).some(key => key !== "amount" && key !== "expiresInSeconds")) {
+        throw new Error("Set only amount and expiresInSeconds for each price.");
+      }
+      terms[product] = { ...price, asset, network, ...(recipient ? { recipient } : {}) };
     }
+    methods[method] = terms;
   }
+  return parseAccess({ version: 1, methods });
 }
 
-function requireString(
-  obj: Record<string, unknown>,
-  key: string,
-  path: string,
-  errors: string[],
-  opts: { pattern?: RegExp; minLength?: number; maxLength?: number; allowEmpty?: boolean } = {},
-): string {
-  const val = obj[key];
-  if (typeof val !== "string") {
-    errors.push(`${path}.${key}: must be a string`);
-    return "";
-  }
-  if (!opts.allowEmpty && val.length === 0) {
-    errors.push(`${path}.${key}: must not be empty`);
-  }
-  if (opts.minLength !== undefined && val.length < opts.minLength) {
-    errors.push(`${path}.${key}: must have length >= ${opts.minLength}`);
-  }
-  if (opts.maxLength !== undefined && val.length > opts.maxLength) {
-    errors.push(`${path}.${key}: must have length <= ${opts.maxLength}`);
-  }
-  if (opts.pattern && !opts.pattern.test(val)) {
-    errors.push(`${path}.${key}: value '${val}' does not match ${opts.pattern}`);
-  }
-  return val;
+export function publicAccess(config: NanoFetchConfig): PublicAccess {
+  const { access, payments } = config.gateway;
+  const recipient = payments.recipient ? getAddress(payments.recipient) : "";
+  return accessTerms(access, resolvePaymentNetwork(payments), recipient);
 }
 
-function optionalString(
-  obj: Record<string, unknown>,
-  key: string,
-  path: string,
-  errors: string[],
-  opts: { pattern?: RegExp; maxLength?: number } = {},
-): string | undefined {
-  const val = obj[key];
-  if (val === undefined) return undefined;
-  if (typeof val !== "string") {
-    errors.push(`${path}.${key}: must be a string`);
-    return undefined;
-  }
-  if (opts.maxLength !== undefined && val.length > opts.maxLength) {
-    errors.push(`${path}.${key}: must have length <= ${opts.maxLength}`);
-  }
-  if (opts.pattern && !opts.pattern.test(val)) {
-    errors.push(`${path}.${key}: value '${val}' does not match ${opts.pattern}`);
-  }
-  return val;
+function validCollectorUrl(value: string): boolean {
+  if (!value) return true;
+  if (!/^https?:\/\/[^/?#@\\\s]+(?:[/?#][^\\\s]*)?$/i.test(value) || !URL.canParse(value)) return false;
+  const url = new URL(value);
+  return !url.username && !url.password;
 }
 
-function requireInt(
-  obj: Record<string, unknown>,
-  key: string,
-  path: string,
-  errors: string[],
-  opts: { min?: number; max?: number } = {},
-): number {
-  const val = obj[key];
-  if (typeof val !== "number" || !Number.isInteger(val)) {
-    errors.push(`${path}.${key}: must be an integer`);
-    return 0;
-  }
-  if (opts.min !== undefined && val < opts.min) {
-    errors.push(`${path}.${key}: must be >= ${opts.min}`);
-  }
-  if (opts.max !== undefined && val > opts.max) {
-    errors.push(`${path}.${key}: must be <= ${opts.max}`);
-  }
-  return val;
-}
-
-function requireBool(obj: Record<string, unknown>, key: string, path: string, errors: string[]): boolean {
-  const val = obj[key];
-  if (typeof val !== "boolean") {
-    errors.push(`${path}.${key}: must be a boolean`);
-    return false;
-  }
-  return val;
+export function gatewayConfig(config: NanoFetchConfig, overrides: {
+  collectorUrl?: string;
+  recipient?: string;
+  facilitatorUrl?: string;
+  rpcUrl?: string;
+  realm?: string;
+  corsOrigins?: string[];
+} = {}): GatewayConfig {
+  const { gateway, tracked } = config;
+  const { payments } = gateway;
+  const network = resolvePaymentNetwork(payments);
+  const rawRecipient = overrides.recipient ?? payments.recipient ?? "";
+  const collectorUrl = overrides.collectorUrl ?? gateway.collectorUrl ?? "";
+  if (!validRecipient(rawRecipient)) throw new Error("Invalid payment recipient.");
+  if (!validCollectorUrl(collectorUrl)) throw new Error("Invalid collector URL.");
+  const recipient: Address | "" = rawRecipient ? getAddress(rawRecipient) : "";
+  return {
+    deployment: config.deployment?.name ?? config.variant.id,
+    corsOrigins: overrides.corsOrigins ?? gateway.corsOrigins,
+    allowInlinePolicies: gateway.allowInlinePolicies,
+    policyCacheTtlSeconds: gateway.policyCacheTtlSeconds,
+    previewCacheTtlSeconds: gateway.previewCacheTtlSeconds,
+    maxLiveAgeSeconds: gateway.maxLiveAgeSeconds,
+    maxFutureSkewMs: gateway.maxFutureSkewMs,
+    deadlineSeconds: gateway.deadlineSeconds,
+    limits: config.deployment ? {
+      ...gateway.limits,
+      timeoutMs: Math.min(24000, gateway.limits.timeoutMs ?? 30000),
+      maxRequestDurationMs: Math.min(24000, gateway.limits.maxRequestDurationMs ?? 30000),
+    } : gateway.limits,
+    approvedSources: gateway.approvedSources,
+    tracked,
+    access: accessTerms(gateway.access, network, recipient),
+    payments: {
+      ...network, recipient,
+      ...(payments.extraRails && { extraRails: payments.extraRails }),
+      realm: overrides.realm ?? payments.realm ?? config.variant.id,
+      facilitatorUrl: overrides.facilitatorUrl ?? payments.facilitatorUrl,
+      rpcUrl: overrides.rpcUrl ?? payments.rpcUrl ?? "",
+    },
+    collectorUrl,
+  };
 }
 
 export function validateConfig(raw: unknown): ConfigValidationResult {
+  if (!validateShape(raw)) {
+    const errors = validateShape.errors?.map(e => (e.instancePath || "root") + " " + e.message);
+    return { valid: false, errors: errors ?? ["Invalid configuration."] };
+  }
   const errors: string[] = [];
-  if (!isRecord(raw)) {
-    return { valid: false, errors: ["root: configuration must be a JSON object"] };
+  const { gateway, trust: { ca }, tracked, deployment } = raw;
+  for (const hash of [ca.sha256, ...(ca.additionalTrustedHashes ?? [])]) {
+    if (!Object.hasOwn(ca.windows, hash)) errors.push("Missing CA acceptance interval.");
   }
-
-  checkAllowedKeys(
-    raw,
-    ["$schema", "schemaVersion", "variant", "tier", "feeds", "trust", "aws", "cloudflare", "gateway"],
-    "root",
-    errors,
-  );
-
-  if (raw.schemaVersion !== 1) {
-    errors.push("root.schemaVersion: must be 1");
+  if (gateway.payments.extraRails && !validStellarRails(gateway.payments.extraRails, gateway.payments.preset)) {
+    errors.push("Invalid gateway.payments.extraRails. Use one rail per Stellar network with a Base USDC preset.");
   }
-  if (raw.$schema !== undefined && typeof raw.$schema !== "string") {
-    errors.push("root.$schema: must be a string");
+  const approved = new Set(gateway.approvedSources);
+  for (const entry of tracked) {
+    if (!approved.delete(entry.policyHash)) errors.push("Unapproved or duplicate tracked policy.");
   }
-
-  // variant
-  if (!isRecord(raw.variant)) {
-    errors.push("root.variant: must be an object");
-  } else {
-    checkAllowedKeys(raw.variant, ["id", "name", "shortMark", "tagline", "description", "themeColor"], "variant", errors);
-    requireString(raw.variant, "id", "variant", errors, { pattern: VARIANT_ID_RE });
-    requireString(raw.variant, "name", "variant", errors, { minLength: 1, maxLength: 64 });
-    requireString(raw.variant, "shortMark", "variant", errors, { minLength: 1, maxLength: 4 });
-    requireString(raw.variant, "tagline", "variant", errors, { minLength: 1, maxLength: 120 });
-    optionalString(raw.variant, "description", "variant", errors, { maxLength: 240 });
-    optionalString(raw.variant, "themeColor", "variant", errors, { pattern: COLOR_RE });
+  const { timeoutMs, maxRequestDurationMs } = gateway.limits;
+  if (timeoutMs && maxRequestDurationMs && timeoutMs > maxRequestDurationMs) {
+    errors.push("gateway.limits.timeoutMs exceeds maxRequestDurationMs");
   }
-
-  // tier
-  if (raw.tier !== "sandbox" && raw.tier !== "prover-only" && raw.tier !== "hosted") {
-    errors.push("root.tier: must be one of 'sandbox', 'prover-only', 'hosted'");
+  try {
+    publicAccess(raw);
+  } catch {
+    errors.push("gateway.access: invalid quota, method or price");
   }
-
-  // feeds
-  if (!isRecord(raw.feeds)) {
-    errors.push("root.feeds: must be an object");
-  } else {
-    checkAllowedKeys(raw.feeds, ["dir", "defaultFeed"], "feeds", errors);
-    requireString(raw.feeds, "dir", "feeds", errors, { minLength: 1 });
-    optionalString(raw.feeds, "defaultFeed", "feeds", errors);
+  if (deployment) {
+    validatePlacement(raw, deployment, errors);
+    if (deployment.autoRegister?.some(target => !validRegistry(target))) errors.push("Invalid registry target.");
   }
-
-  // trust
-  if (!isRecord(raw.trust)) {
-    errors.push("root.trust: must be an object");
-  } else {
-    checkAllowedKeys(raw.trust, ["ca", "measurementsPath", "proofRelease"], "trust", errors);
-    requireString(raw.trust, "measurementsPath", "trust", errors, { minLength: 1 });
-
-    if (!isRecord(raw.trust.ca)) {
-      errors.push("trust.ca: must be an object");
-    } else {
-      checkAllowedKeys(raw.trust.ca, ["date", "sha256", "additionalTrustedHashes", "windows"], "trust.ca", errors);
-      requireString(raw.trust.ca, "date", "trust.ca", errors, { pattern: DATE_RE });
-      requireString(raw.trust.ca, "sha256", "trust.ca", errors, { pattern: HEX64_RE });
-      const windows = raw.trust.ca.windows;
-      if (!isRecord(windows)) errors.push("Set trust.ca.windows for every accepted CA.");
-      else {
-        const hashes = [raw.trust.ca.sha256, ...(Array.isArray(raw.trust.ca.additionalTrustedHashes) ? raw.trust.ca.additionalTrustedHashes : [])];
-        for (const hash of hashes) {
-          if (typeof hash !== "string" || !Object.hasOwn(windows, hash)) errors.push("Missing CA acceptance interval.");
-        }
-        for (const [hash,w] of Object.entries(windows)) {
-          if (!HEX64_RE.test(hash) || !isRecord(w) || !["activeFromMs","retireAtMs","distrustFromMs"].every(k =>
-            typeof w[k] === "number" && Number.isSafeInteger(w[k]) && w[k]>=0)) errors.push("Invalid CA acceptance interval.");
-        }
-      }
-      if (raw.trust.ca.additionalTrustedHashes !== undefined) {
-        if (!Array.isArray(raw.trust.ca.additionalTrustedHashes)) {
-          errors.push("trust.ca.additionalTrustedHashes: must be an array");
-        } else {
-          for (const [idx, hash] of raw.trust.ca.additionalTrustedHashes.entries()) {
-            if (typeof hash !== "string" || !HEX64_RE.test(hash)) {
-              errors.push(`trust.ca.additionalTrustedHashes[${idx}]: must be 64 lowercase hex chars`);
-            }
-          }
-        }
-      }
-    }
-
-    if (!isRecord(raw.trust.proofRelease)) {
-      errors.push("trust.proofRelease: must be an object");
-    } else {
-      const pr = raw.trust.proofRelease;
-      checkAllowedKeys(
-        pr,
-        ["url", "localDir", "vkSha256", "manifestSha256"],
-        "trust.proofRelease",
-        errors,
-      );
-      optionalString(pr, "url", "trust.proofRelease", errors);
-
-      optionalString(pr, "localDir", "trust.proofRelease", errors);
-      requireString(pr, "vkSha256", "trust.proofRelease", errors, { allowEmpty: true, pattern: /^(|[0-9a-f]{64})$/ });
-      requireString(pr, "manifestSha256", "trust.proofRelease", errors, { allowEmpty: true, pattern: /^(|[0-9a-f]{64})$/ });
-    }
-  }
-
-  // aws
-  if (!isRecord(raw.aws)) {
-    errors.push("root.aws: must be an object");
-  } else {
-    checkAllowedKeys(
-      raw.aws,
-      ["region", "instanceType", "enclaveCpus", "enclaveMemoryMib", "parentPort", "proofMaxAgeMs", "fleet", "verifier"],
-      "aws",
-      errors,
-    );
-    requireString(raw.aws, "region", "aws", errors, { pattern: AWS_REGION_RE });
-    requireString(raw.aws, "instanceType", "aws", errors, { minLength: 3 });
-    requireInt(raw.aws, "enclaveCpus", "aws", errors, { min: 2 });
-    requireInt(raw.aws, "enclaveMemoryMib", "aws", errors, { min: 256 });
-    requireInt(raw.aws, "parentPort", "aws", errors, { min: 1, max: 65535 });
-    requireInt(raw.aws, "proofMaxAgeMs", "aws", errors, { min: 10000 });
-
-    if (!isRecord(raw.aws.fleet)) {
-      errors.push("aws.fleet: must be an object");
-    } else {
-      checkAllowedKeys(raw.aws.fleet, ["enabled", "idleSeconds", "market"], "aws.fleet", errors);
-      if (raw.aws.fleet["market"] !== undefined && raw.aws.fleet["market"] !== "spot" && raw.aws.fleet["market"] !== "on-demand") {
-        errors.push("aws.fleet.market: must be \"spot\" or \"on-demand\"");
-      }
-      requireBool(raw.aws.fleet, "enabled", "aws.fleet", errors);
-      requireInt(raw.aws.fleet, "idleSeconds", "aws.fleet", errors, { min: 30 });
-    }
-
-    if (!isRecord(raw.aws.verifier)) {
-      errors.push("aws.verifier: must be an object");
-    } else {
-      checkAllowedKeys(raw.aws.verifier, ["mode", "externalUrl"], "aws.verifier", errors);
-      if (raw.aws.verifier.mode !== "aws-lambda" && raw.aws.verifier.mode !== "external") {
-        errors.push("aws.verifier.mode: must be 'aws-lambda' or 'external'");
-      }
-      optionalString(raw.aws.verifier, "externalUrl", "aws.verifier", errors);
-      if (raw.aws.verifier.mode === "external" && (!raw.aws.verifier.externalUrl || typeof raw.aws.verifier.externalUrl !== "string")) {
-        errors.push("aws.verifier.externalUrl: required when aws.verifier.mode is 'external'");
-      }
-    }
-  }
-
-  // cloudflare
-  if (!isRecord(raw.cloudflare)) {
-    errors.push("root.cloudflare: must be an object");
-  } else {
-    checkAllowedKeys(raw.cloudflare, ["productionDomain", "compatibilityDate"], "cloudflare", errors);
-    optionalString(raw.cloudflare, "productionDomain", "cloudflare", errors);
-    requireString(raw.cloudflare, "compatibilityDate", "cloudflare", errors, { pattern: DATE_RE });
-  }
-
-  // gateway
-  if (!isRecord(raw.gateway)) {
-    errors.push("root.gateway: must be an object");
-  } else {
-    const gw = raw.gateway;
-    checkAllowedKeys(
-      gw,
-      ["corsOrigins", "allowInlinePolicies", "demoKey", "auth", "payments", "admin", "contracts"],
-      "gateway",
-      errors,
-    );
-    if (!Array.isArray(gw.corsOrigins) || !gw.corsOrigins.every((x) => typeof x === "string")) {
-      errors.push("gateway.corsOrigins: must be an array of strings");
-    }
-    requireBool(gw, "allowInlinePolicies", "gateway", errors);
-
-    if (!isRecord(gw.demoKey)) {
-      errors.push("gateway.demoKey: must be an object");
-    } else {
-      checkAllowedKeys(gw.demoKey, ["enabled", "quotaLimit"], "gateway.demoKey", errors);
-      requireBool(gw.demoKey, "enabled", "gateway.demoKey", errors);
-      requireInt(gw.demoKey, "quotaLimit", "gateway.demoKey", errors, { min: 1 });
-    }
-
-    if (!isRecord(gw.auth)) {
-      errors.push("gateway.auth: must be an object");
-    } else {
-      checkAllowedKeys(gw.auth, ["apiKey", "x402", "mpp"], "gateway.auth", errors);
-      if (!isRecord(gw.auth.apiKey)) {
-        errors.push("gateway.auth.apiKey: must be an object");
-      } else {
-        checkAllowedKeys(gw.auth.apiKey, ["enabled"], "gateway.auth.apiKey", errors);
-        requireBool(gw.auth.apiKey, "enabled", "gateway.auth.apiKey", errors);
-      }
-      for (const proto of ["x402", "mpp"] as const) {
-        const sub = gw.auth[proto];
-        if (!isRecord(sub)) {
-          errors.push(`gateway.auth.${proto}: must be an object`);
-        } else {
-          checkAllowedKeys(sub, ["enabled", "priceUsd"], `gateway.auth.${proto}`, errors);
-          requireBool(sub, "enabled", `gateway.auth.${proto}`, errors);
-          requireString(sub, "priceUsd", `gateway.auth.${proto}`, errors, { pattern: USD_PRICE_RE });
-        }
-      }
-    }
-
-    if (!isRecord(gw.payments)) {
-      errors.push("gateway.payments: must be an object");
-    } else {
-      const pay = gw.payments;
-      checkAllowedKeys(pay, ["preset", "custom", "recipient", "realm", "facilitatorUrl", "rpcUrl"], "gateway.payments", errors);
-      if (pay.preset !== "base-sepolia-usdc" && pay.preset !== "base-mainnet-usdc" && pay.preset !== "custom") {
-        errors.push("gateway.payments.preset: must be 'base-sepolia-usdc', 'base-mainnet-usdc', or 'custom'");
-      }
-      if (pay.preset === "custom" && !isRecord(pay.custom)) {
-        errors.push("gateway.payments.custom: required when preset is 'custom'");
-      }
-      if (pay.custom !== undefined) {
-        if (!isRecord(pay.custom)) {
-          errors.push("gateway.payments.custom: must be an object");
-        } else {
-          checkAllowedKeys(
-            pay.custom,
-            ["chainId", "name", "symbol", "address", "decimals", "eip712Name", "eip712Version"],
-            "gateway.payments.custom",
-            errors,
-          );
-          requireInt(pay.custom, "chainId", "gateway.payments.custom", errors, { min: 1 });
-          requireString(pay.custom, "name", "gateway.payments.custom", errors, { minLength: 1 });
-          requireString(pay.custom, "symbol", "gateway.payments.custom", errors, { minLength: 1 });
-          requireString(pay.custom, "address", "gateway.payments.custom", errors, { pattern: EVM_ADDR_RE });
-          requireInt(pay.custom, "decimals", "gateway.payments.custom", errors, { min: 0, max: 18 });
-          requireString(pay.custom, "eip712Name", "gateway.payments.custom", errors, { minLength: 1 });
-          requireString(pay.custom, "eip712Version", "gateway.payments.custom", errors, { minLength: 1 });
-        }
-      }
-      const recipient = optionalString(pay, "recipient", "gateway.payments", errors);
-      if (recipient && !EVM_ADDR_RE.test(recipient)) {
-        errors.push("gateway.payments.recipient: must be empty or a 0x-prefixed 40-hex EVM address");
-      }
-      optionalString(pay, "realm", "gateway.payments", errors);
-      requireString(pay, "facilitatorUrl", "gateway.payments", errors, { allowEmpty: true });
-      optionalString(pay, "rpcUrl", "gateway.payments", errors);
-    }
-
-    if (!isRecord(gw.admin)) {
-      errors.push("gateway.admin: must be an object");
-    } else {
-      checkAllowedKeys(gw.admin, ["emails", "emailFrom", "emailDelivery"], "gateway.admin", errors);
-      if (!Array.isArray(gw.admin.emails) || !gw.admin.emails.every((x) => typeof x === "string")) {
-        errors.push("gateway.admin.emails: must be an array of strings");
-      }
-      if (gw.admin.emailDelivery !== undefined && !["resend", "cloudflare"].includes(String(gw.admin.emailDelivery))) {
-        errors.push("gateway.admin.emailDelivery must be cloudflare or resend");
-      }
-      requireString(gw.admin, "emailFrom", "gateway.admin", errors, { allowEmpty: true });
-    }
-
-    if (gw.contracts !== undefined) {
-      if (!isRecord(gw.contracts)) {
-        errors.push("gateway.contracts: must be an object");
-      } else {
-        checkAllowedKeys(gw.contracts, ["chainId", "consumerAddress"], "gateway.contracts", errors);
-        if (gw.contracts.chainId !== undefined) {
-          requireInt(gw.contracts, "chainId", "gateway.contracts", errors, { min: 1 });
-        }
-        const addr = optionalString(gw.contracts, "consumerAddress", "gateway.contracts", errors);
-        if (addr && !EVM_ADDR_RE.test(addr)) {
-          errors.push("gateway.contracts.consumerAddress: must be empty or a 0x-prefixed 40-hex EVM address");
-        }
-
-      }
-    }
-  }
-
-  return errors.length === 0
-    ? { valid: true, errors: [], config: raw as unknown as NanoFetchConfig }
-    : { valid: false, errors };
+  if (errors.length) return { valid: false, errors };
+  const config = structuredClone(raw);
+  config.aws.market ??= "spot";
+  return { valid: true, errors: [], config };
 }
 
 export function resolveConfigPath(explicitPath?: string): string {
@@ -492,9 +266,9 @@ export function resolveConfigPath(explicitPath?: string): string {
 
 export function loadConfig(explicitPath?: string): { path: string; config: NanoFetchConfig } {
   const configPath = resolveConfigPath(explicitPath);
-  const parsed = JSON.parse(readFileSync(configPath, "utf8")) as unknown;
+  const parsed = parseStrictJson(readFileSync(configPath));
   const result = validateConfig(parsed);
-  if (!result.valid || !result.config) {
+  if (!result.valid) {
     throw new Error(`Invalid ${configPath}:\n- ${result.errors.join("\n- ")}`);
   }
   return { path: configPath, config: result.config };
@@ -502,4 +276,68 @@ export function loadConfig(explicitPath?: string): { path: string; config: NanoF
 
 export function isValidStageName(stage: string): boolean {
   return /^[a-z][a-z0-9-]{0,31}$/.test(stage);
+}
+
+const COLLECTOR_TYPE = /^(c6g|c7g|c8g|c8a|c6i|c7i|m6i)\.(large|xlarge|2xlarge|4xlarge|8xlarge)$/;
+
+export function instanceVcpus(type: string): number {
+  const size = type.split(".")[1];
+  return size === "large" ? 2 : 4 * (parseInt(size ?? "", 10) || 1);
+}
+
+function validRegistry(target: string): boolean {
+  if (/^evm:[1-9][0-9]*:0x[0-9a-f]{40}$/.test(target)) return !target.endsWith(zeroAddress);
+  const match = /^solana:[a-z0-9][a-z0-9-]*:([1-9A-HJ-NP-Za-km-z]{32,44})$/.exec(target);
+  if (!match) return false;
+  // Each leading '1' encodes one zero byte. The full program ID must occupy 32 bytes.
+  const program = match[1]!;
+  let value = 0n;
+  for (const char of program) {
+    value = value * 58n + BigInt("123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz".indexOf(char));
+  }
+  const leading = program.match(/^1*/)![0].length;
+  return leading + (value ? Math.ceil(value.toString(16).length / 2) : 0) === 32;
+}
+
+function validatePlacement(cfg: NanoFetchConfig, deployment: NonNullable<NanoFetchConfig["deployment"]>, errors: string[]) {
+  const { collector, renewBeforeSeconds = 900 } = deployment;
+  const { instanceType, enclaveCpus, enclaveMemoryMib } = cfg.aws;
+  const family = COLLECTOR_TYPE.exec(instanceType)?.[1];
+  const threads = family?.endsWith("i") ? 2 : 1;
+  const cpus = instanceVcpus(instanceType);
+  const memory = cpus * (family === "m6i" ? 4096 : 2048);
+  if (!family || collector.architecture !== (family.endsWith("g") ? "arm64" : "x86_64") ||
+      enclaveCpus % threads !== 0 || enclaveCpus > cpus - threads) {
+    errors.push("Choose a compatible Nitro instance and reserve at least one complete core for the parent.");
+  }
+  if (enclaveMemoryMib > memory - 1024) errors.push("Leave 1 GiB for the parent.");
+  const margin = cfg.gateway.deadlineSeconds + Math.ceil(cfg.gateway.maxFutureSkewMs / 1000);
+  if (renewBeforeSeconds <= margin || collector.sessionTtlSeconds - renewBeforeSeconds <= margin) {
+    errors.push("Leave time for a complete request and clock skew before and after the renewal threshold.");
+  }
+}
+
+export function requireDeployment(cfg: NanoFetchConfig) {
+  const parsed = validateConfig(cfg);
+  if (!parsed.valid) throw new Error(parsed.errors.join(" "));
+  const deployment = parsed.config.deployment;
+  if (!deployment) throw new Error("Configure a Nitro deployment.");
+  const { prover } = deployment;
+  return {
+    ...deployment,
+    prover: { ...prover, onDemandFallback: prover.onDemandFallback ?? (prover.market === "spot") },
+    autoRegister: deployment.autoRegister ?? [],
+    renewBeforeSeconds: deployment.renewBeforeSeconds ?? 900,
+  };
+}
+
+export function validateDeploymentStage(cfg: NanoFetchConfig, stage: string, tier = cfg.tier, env = process.env) {
+  if (!isValidStageName(stage)) throw new Error("Invalid stage name.");
+  if (tier !== "hosted" && tier !== "sandbox") throw new Error("Invalid deployment tier.");
+  if (env.NANOFETCH_ALLOWED_CIDR || env.NANOFETCH_HOST_MARKET || env.NANOFETCH_COLLECTOR_URL) {
+    throw new Error("Remove ingress, market and collector overrides.");
+  }
+  if (cfg.deployment && (tier !== "hosted" || env.NANOFETCH_DOMAIN)) {
+    throw new Error("Use the hosted tier without a domain override for Nitro.");
+  }
 }
