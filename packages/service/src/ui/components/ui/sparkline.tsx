@@ -1,26 +1,27 @@
 import type { JSX } from "preact";
-import { lineSegments } from "../../lib/line-segments";
+import { lineSegments, monotonePath } from "../../lib/line-segments";
 import { read, type Reactive } from "../../lib/reactive";
 import { cn } from "../../lib/utils";
 
 export type SparklineProps = Omit<JSX.IntrinsicElements["svg"], "values" | "class" | "className"> & {
   values: Reactive<readonly (number | null)[]>;
   variant?: "line" | "area" | "bar" | "signed" | "status" | "range";
+  curve?: "linear" | "smooth";
   "aria-label": string;
   class?: string;
   className?: string;
 };
 
-export function Sparkline({ values, variant = "line", class: classes, className, ...props }: SparklineProps) {
+export function Sparkline({ values, variant = "line", curve = "linear", class: classes, className, ...props }: SparklineProps) {
   const samples = read(values);
   return (
     <svg data-slot="sparkline" role="img" viewBox="0 0 100 24" preserveAspectRatio="none" class={cn("h-6 w-24 max-w-full rtl:-scale-x-100", classes, className)} {...props}>
-      <Marks samples={samples} variant={variant} />
+      <Marks samples={samples} variant={variant} curve={curve} />
     </svg>
   );
 }
 
-function Marks({ samples, variant }: { samples: readonly (number | null)[]; variant: NonNullable<SparklineProps["variant"]> }) {
+function Marks({ samples, variant, curve }: { samples: readonly (number | null)[]; variant: NonNullable<SparklineProps["variant"]>; curve: NonNullable<SparklineProps["curve"]> }) {
   let min = 0,
     max = 0;
   if (variant === "line" || variant === "range") {
@@ -84,6 +85,25 @@ function Marks({ samples, variant }: { samples: readonly (number | null)[]; vari
       {runs.map((run, i) => {
         const start = run[0]!;
         if (run.length === 1) return <circle key={i} cx={start.x} cy={start.y} r="1.75" fill="currentColor" />;
+        if (curve === "smooth") {
+          const d = monotonePath(run);
+          return (
+            <g key={i}>
+              {variant === "area" && (
+                <path data-area="" d={`${d}V${y(0)}H${start.x}Z`} fill="currentColor" fill-opacity="var(--plot-fill, .18)" />
+              )}
+              <path
+                d={d}
+                fill="none"
+                stroke="currentColor"
+                stroke-width="var(--plot-stroke, 2)"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                vector-effect="non-scaling-stroke"
+              />
+            </g>
+          );
+        }
         const points = run.map((p) => p.x + "," + p.y).join(" ");
         return (
           <g key={i}>

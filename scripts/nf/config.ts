@@ -116,11 +116,6 @@ export interface NanoFetchConfig {
       facilitatorUrl: string;
       rpcUrl?: string;
     };
-    admin: {
-      emails: string[];
-      emailFrom: string;
-      emailDelivery?: "cloudflare" | "resend";
-    };
   };
 }
 

@@ -8,7 +8,7 @@ import { usePlotMotion } from "./motion";
 import { nearest, scaledDomain, useChartViewport, type ChartViewport } from "./viewport";
 import { useId, useLayoutEffect, useMemo, useRef } from "preact/hooks";
 import { read, type Reactive } from "../../../lib/reactive";
-import { lineSegments } from "../../../lib/line-segments";
+import { lineSegments, monotonePath } from "../../../lib/line-segments";
 
 export type PlotPoint = readonly [x: number, y: number | null];
 export type PlotCandle = readonly [x: number, open: number, high: number, low: number, close: number];
@@ -20,7 +20,7 @@ type LayerStyle = { id: string; color?: string; format?: Format };
 export type PlotLayer = LayerStyle &
   (
     | { mark: "candles" | "ohlc"; data: Reactive<readonly PlotCandle[]>; downColor?: string }
-    | { mark: "line" | "area" | "bars"; data: Reactive<readonly PlotPoint[]>; step?: "before" | "after" }
+    | { mark: "line" | "area" | "bars"; data: Reactive<readonly PlotPoint[]>; step?: "before" | "after"; curve?: "linear" | "smooth"; markers?: boolean }
     | { mark: "rule"; value: Reactive<number>; editable?: false }
     | { mark: "rule"; value: Signal<number>; editable: true; step?: number }
   );
@@ -76,7 +76,10 @@ function prepare(pane: PlotPane, domain: Domain | undefined, zoom: boolean, hidd
     const display = key ? computed(() => (key.value.includes(layer.id) ? ("none" as const) : ("inline" as const))) : undefined;
     return { layer, display, key, rows: zoom && (layer.mark === "line" || layer.mark === "area") ? data : rows, readings, format, color: layer.color ?? seriesColor(i) };
   });
-  const limits: Domain = min === Infinity ? [0, 1] : min === max ? [min - 1, max + 1] : [min, max];
+  const pad = min === max ? (min === 0 ? 1 : Math.max(Math.abs(min) * 0.01, 1e-6)) : (max - min) * 0.06;
+  const zeroPinned = pane.layers.some((layer) => layer.mark === "bars" || (layer.mark === "area" && layer.step));
+  const low = zeroPinned && min === 0 ? 0 : min - pad;
+  const limits: Domain = min === Infinity ? [0, 1] : [low, max + pad];
   return { ...pane, layers, limits: pane.domain ?? limits };
 }
 
@@ -130,22 +133,32 @@ function draw({ layer, rows, color }: Prepared["layers"][number], x: (v: number)
       const first = points[0]!;
       if (points.length === 1) return <circle key={first.x} cx={first.x} cy={first.y} r="3" fill={color} />;
       const path =
-        `M${first.x} ${first.y}` +
-        points
-          .slice(1)
-          .map((p) => (layer.step === "after" ? `H${p.x}V${p.y}` : layer.step === "before" ? `V${p.y}H${p.x}` : `L${p.x} ${p.y}`))
-          .join("");
+        layer.curve === "smooth" && !layer.step
+          ? monotonePath(points)
+          : `M${first.x} ${first.y}` +
+            points
+              .slice(1)
+              .map((p) => (layer.step === "after" ? `H${p.x}V${p.y}` : layer.step === "before" ? `V${p.y}H${p.x}` : `L${p.x} ${p.y}`))
+              .join("");
       return (
         <g key={first.x}>
           {layer.mark === "area" && <path d={`${path}V${bottom}H${first.x}Z`} fill={`url(#${gradient})`} />}
-          <path d={path} fill="none" stroke={color} stroke-width="var(--plot-stroke, 2)" stroke-linejoin="round" vector-effect="non-scaling-stroke" />
+          <path d={path} fill="none" stroke={color} stroke-width="var(--plot-stroke, 2)" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke" />
+          {layer.markers && points.length <= 48 && points.map((p) => (
+            <circle key={p.x} cx={p.x} cy={p.y} r="2.2" fill={color} stroke="var(--background)" stroke-width="1" vector-effect="non-scaling-stroke" />
+          ))}
         </g>
       );
     });
   }
-  let spacing = 16;
-  for (let i = 1; i < rows.length; i++) spacing = Math.min(spacing, x(rows[i]![0]) - x(rows[i - 1]![0]));
-  const half = Math.max(0.35, spacing * 0.34);
+  const gaps: number[] = [];
+  for (let i = 1; i < rows.length; i++) {
+    const gap = x(rows[i]![0]) - x(rows[i - 1]![0]);
+    if (gap > 0) gaps.push(gap);
+  }
+  gaps.sort((a, b) => a - b);
+  const median = gaps.length ? gaps[Math.floor(gaps.length / 2)]! : 16;
+  const half = Math.min(10, Math.max(1.25, median * 0.34));
   return rows.map((row) => {
     if (!row.every(Number.isFinite)) return null;
     const mid = x(row[0]);
@@ -156,19 +169,22 @@ function draw({ layer, rows, color }: Prepared["layers"][number], x: (v: number)
     const up = close >= open;
     const ink = up ? color : (layer.downColor ?? "var(--chart-3)");
     const stem = `M${mid} ${y(high)}V${y(low)}`;
+    const bodyHeight = Math.abs(y(open) - y(close));
     return (
-      <g key={row[0]} stroke={ink} stroke-width="1.4">
+      <g key={row[0]} stroke={ink} stroke-width="1.25">
         {layer.mark === "ohlc" ? (
-          <path d={`${stem}M${mid - half} ${y(open)}h${half}M${mid} ${y(close)}h${half}`} stroke-width="var(--plot-stroke, 2)" />
+          <path d={`${stem}M${mid - half} ${y(open)}h${half}M${mid} ${y(close)}h${half}`} stroke-width="var(--plot-stroke, 2)" vector-effect="non-scaling-stroke" />
         ) : (
           <>
-            <path d={stem} />
+            <path d={stem} vector-effect="non-scaling-stroke" />
             <rect
               x={mid - half}
               width={half * 2}
-              y={y(Math.max(open, close))}
-              height={Math.max(0.65, Math.abs(y(open) - y(close)))}
-              fill={up ? "var(--background)" : ink}
+              y={bodyHeight < 1.4 ? y(close) - 0.7 : y(Math.max(open, close))}
+              height={Math.max(1.4, bodyHeight)}
+              fill={ink}
+              fill-opacity={up ? "0.9" : "0.9"}
+              stroke="none"
               rx=".7"
             />
           </>
@@ -315,8 +331,8 @@ export function LayerPlot({ panes, hidden, domain, viewport, revealTo, onSeek, f
   const active = cursor ?? local;
   const omitted = useSignal<readonly string[]>([]);
   const keys = hidden ?? (panes.some((p) => p.layers.filter((l) => l.mark !== "rule").length > 1) ? omitted : null);
-  // A line meets the viewport edge. Bars and candles need space for half of the mark.
-  const padding = live && panes.every((p) => p.layers.every((l) => l.mark === "line" || l.mark === "area" || l.mark === "rule")) ? 0 : 8;
+  // A line meets the viewport edge. Bars, candles, and point markers need horizontal space.
+  const padding = live && panes.every((p) => p.layers.every((l) => (l.mark === "line" || l.mark === "area" ? !l.markers : l.mark === "rule"))) ? 0 : 8;
   const inner = width - 2 * padding;
   const all = useMemo(() => computed(() => coordinates(panes)), [panes]);
   const { range, bind, reset, zoomed, axis, xAxis, yAxis, yScale } = useChartViewport<HTMLDivElement>(domain ? [] : all.value, {

@@ -10,17 +10,12 @@ export function feedNumber(row: PublicFeedValue, feed?: TrackedFeed) {
 export type Sample = { time: number; value: number | null };
 
 // History arrives newest first. Keep the first value for each timestamp and
-// insert one break per gap, regardless of how long collection stopped.
-export function feedSamples(rows: readonly PublicFeedValue[], intervalSeconds: number, feed?: TrackedFeed) {
+// return samples in chronological order without breaking sparse lines.
+export function feedSamples(rows: readonly PublicFeedValue[], _intervalSeconds: number, feed?: TrackedFeed) {
   const samples: Sample[] = [];
-  const interval = intervalSeconds * 1000;
   for (const row of rows) {
     const time = row.observedAtMs;
-    const newer = samples.at(-1);
-    if (newer?.time === time) continue;
-    if (newer && newer.time - time >= 2 * interval) {
-      samples.push({ time: time + interval, value: null });
-    }
+    if (samples.at(-1)?.time === time) continue;
     samples.push({ time, value: feedNumber(row, feed) });
   }
   return samples.reverse();

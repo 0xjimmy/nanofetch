@@ -1,10 +1,10 @@
 # NanoFetch on Stellar Protocol 30
 
-Run the Stellar Hacks Full Orbit demo to buy a signed price for **0.01 Testnet USDC**.
+Verify NanoFetch Nitro sessions and post-quantum observations on Soroban using Protocol 30 primitives (CAP-0059 Groth16 on BLS12-381 and CAP-0087 native ML-DSA-65).
 The Soroban contract verifies one Groth16 proof per session. Each price update requires an ML-DSA-65 signature.
 
-**Use Testnet accounts only.** The demo generates a synthetic price and a disposable gnark setup.
-The circuit checks the two session ID limbs. It does not validate Nitro evidence.
+**Use Testnet accounts only for the local demos.** The standalone demo generates a synthetic price and a disposable gnark setup.
+The test circuit checks the two session ID limbs. It does not validate Nitro evidence.
 Never use a demo verifier, test key, or demo price in production.
 
 ```mermaid

@@ -196,7 +196,7 @@ Use Node.js 24 and pnpm for the workspace, CLI, and SST.
 Use Bun 1.5 for tests, the web build, and the [dev server](../packages/service/tooling/dev.ts).
 The [UI installer](../packages/service/tooling/ui.ts) copies [0xjimmy/preact](https://github.com/0xjimmy/preact) files into `src/ui/`.
 Keep React, `preact/compat`, and platform built-ins out of browser and Fetch bundles.
-Use the CLI for operations. Preserve the admin authentication and same-origin checks.
+Use the CLI for operations (`pnpm nf keys`, `pnpm nf feeds`, `pnpm nf secrets`, `pnpm nf fleet`).
 
 ## Operator configuration
 

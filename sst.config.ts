@@ -12,7 +12,7 @@ export default $config({
       home: "aws",
       providers: {
         aws: { version: "7.20.0", ...(region ? { region: region as aws.Region } : {}) },
-        cloudflare: "6.15.0", command: "1.0.1",
+        cloudflare: "6.15.0",
       },
       removal: input?.stage === "production" ? "retain" : "remove",
     };
@@ -33,17 +33,7 @@ export default $config({
     const db = new sst.cloudflare.D1("ServiceDb");
     const evidenceBucket = new sst.cloudflare.Bucket("EvidenceBucket");
     const previewCache = new sst.cloudflare.Kv("PreviewCache");
-    const { binding, origin, sender } = gatewayDomain(stage, cfg, process.env);
-    const adminEmails = process.env.ADMIN_EMAILS?.trim() || cfg.gateway.admin.emails.join(",");
-    const sendEmail = cfg.gateway.admin.emailDelivery === "cloudflare" && sender;
-    if (sendEmail && !/^[^\s<>@]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(sender)) {
-      throw new Error("Cloudflare Email Sending requires a plain sender address.");
-    }
-    const domain = sender.split("@")[1];
-    const emailSetup = sendEmail && !pool ? new command.local.Command("AdminEmailDomain", {
-      create: "bash scripts/nf/ensure-email-domain.sh", dir: $cli.paths.root,
-      environment: { SENDER_DOMAIN: domain! }, triggers: [domain],
-    }) : undefined;
+    const { binding, origin } = gatewayDomain(stage, cfg, process.env);
     const corsEnv = process.env.CORS_ORIGINS?.trim();
     const gateway = collectorUrl.apply(url => gatewayConfig(cfg, {
       collectorUrl: url,
@@ -71,7 +61,6 @@ export default $config({
       compatibility: { date: cfg.cloudflare.compatibilityDate, flags: ["nodejs_compat", "fetch_redirect_error"] },
       build: { esbuild: { mainFields: ["browser", "module", "main"], external: ["@modelcontextprotocol/sdk/types.js"] } },
       assets: { directory: "packages/service/dist/public", notFoundHandling: "none", runWorkerFirst: ["/api/*"] },
-      link: [new sst.Secret("AuthSecret"), new sst.Secret("AuthResendKey", "unset")],
       migrations: [{ tag: "pool-coordinator", newSqliteClasses: ["PoolCoordinator"] }],
       transform: {
         worker: (args: WorkersScriptArgs) => {
@@ -87,10 +76,6 @@ export default $config({
             { name: "SERVICE_DB", type: "d1", databaseId: db.databaseId },
             { name: "EVIDENCE_BUCKET", type: "r2_bucket", bucketName: evidenceBucket.name },
             { name: "PREVIEW_CACHE", type: "kv_namespace", namespaceId: previewCache.namespaceId },
-            ...(sendEmail ? [{
-              name: "ADMIN_EMAIL", type: "send_email", allowedSenderAddresses: [sender],
-              ...(adminEmails.trim() ? { allowedDestinationAddresses: adminEmails.split(",").map(s => s.trim().toLowerCase()).filter(Boolean) } : {}),
-            }] : []),
             ...configBindings,
             { name: "POOL_COORDINATOR", type: "durable_object_namespace", className: "PoolCoordinator" },
           ]);
@@ -99,9 +84,8 @@ export default $config({
       environment: {
         MPP_SECRET_KEY: new sst.Secret("MppSecretKey").value,
         ...pool?.bindings,
-        ADMIN_EMAILS: adminEmails, AUTH_EMAIL_FROM: sender, AUTH_URL: origin,
       },
-    }, { dependsOn: emailSetup ? [emailSetup] : [] });
+    });
     new cloudflare.WorkersCronTrigger("GatewayCronTrigger", {
       accountId: appWorker.nodes.worker.accountId, scriptName: appWorker.nodes.worker.scriptName,
       schedules: [{ cron: "* * * * *" }],

@@ -81,8 +81,14 @@
   --chart-1: var(--foreground);
   --chart-2: var(--muted-foreground);
   --chart-3: var(--muted-foreground);
+  --chart-up: #16a34a;
+  --chart-down: #dc2626;
   --plot-fill: .14;
   --plot-stroke: 1.6;
+}
+:root.dark {
+  --chart-up: #22c55e;
+  --chart-down: #ef4444;
 }
 
 @layer base {
@@ -132,7 +138,7 @@
   }
   .dark .section-rail::before { opacity: .12; }
   .section-rail a:is(:hover, :focus-visible) { @apply border-foreground text-foreground; }
-  #collections [data-slot="sparkline"] polygon {
+  #collections [data-slot="sparkline"] :is(polygon, [data-area]) {
     fill: url(#feed-trend-fill);
     fill-opacity: 1;
   }

@@ -54,7 +54,7 @@ function CollectionItem({ item, grid }: { item: Preview; grid: boolean }) {
         focused.value = true;
       }} onFocusOut={() => { focused.value = false; }}
       onPointerEnter={() => { hovered.value = true; }} onPointerLeave={() => { hovered.value = false; }}>
-      <InspectableSparkline variant="area" values={areaHeights(trend)} index={index}
+      <InspectableSparkline variant="area" curve="smooth" values={areaHeights(trend)} index={index}
         aria-label={feed.label + " recent observations, oldest to newest"} format={(_, i) => {
           const point = trend[i]!;
           return price(point.value) + " · " + new Date(point.time).toISOString();

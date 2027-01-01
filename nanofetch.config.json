@@ -108,22 +108,7 @@
       "recipient": "0x36528944B7c98a7e4EF7e90C24468cC8131f2D80",
       "realm": "nanofetch",
       "facilitatorUrl": "https://facilitator.payai.network",
-      "rpcUrl": "https://mainnet.base.org",
-      "extraRails": [
-        {
-          "network": "stellar:testnet",
-          "asset": "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA",
-          "recipient": "GBUSACWBG4UJJJO74HT4GNDDZGEIVMQCVKJNLFSBHFKSQLENINT3MZXZ",
-          "facilitatorUrl": "https://www.x402.org/facilitator",
-          "amount": "100000",
-          "areFeesSponsored": true
-        }
-      ]
-    },
-    "admin": {
-      "emails": [],
-      "emailDelivery": "cloudflare",
-      "emailFrom": ""
+      "rpcUrl": "https://mainnet.base.org"
     }
   },
   "tracked": [
