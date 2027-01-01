@@ -6,7 +6,7 @@ import {
 } from "@nanofetch/sdk";
 import { error, InvalidRequest, PayloadTooLarge, readJson, record, timestamp } from "../routes/api/validation.ts";
 import { archiveScope, createArchive, workKey } from "./archive.ts";
-import { readGatewayConfig, type GatewayConfig, type WorkerEnv } from "./config.ts";
+import { readGatewayConfigEnv, type GatewayConfig, type WorkerEnv } from "./config.ts";
 import { LostAdmission, poolApi, sameBoot, type Work } from "./pool-api.ts";
 import { Renewal } from "./renewal.ts";
 import { verifierReady, verifyCollectedObservation } from "./verifier.ts";
@@ -84,7 +84,7 @@ export class PoolCoordinator {
   constructor(private readonly state: Pick<DurableObjectState, "waitUntil" | "storage">, private readonly env: WorkerEnv) {}
 
   private config() {
-    return readGatewayConfig(this.env.NANOFETCH_GATEWAY_CONFIG, this.env.NANOFETCH_POOL_CONFIG);
+    return readGatewayConfigEnv(this.env);
   }
 
   private scheduler(config: GatewayConfig) {
@@ -249,7 +249,7 @@ export async function collect(env: WorkerEnv, config: GatewayConfig, work: Work,
 }
 
 export async function refreshTrackedFeeds(env: WorkerEnv) {
-  const config = readGatewayConfig(env.NANOFETCH_GATEWAY_CONFIG, env.NANOFETCH_POOL_CONFIG);
+  const config = readGatewayConfigEnv(env);
   const pool = config.pool;
   if (!config.collectorUrl || !pool) return;
   await coordinator(env, config).fetch("https://pool/tick", { method: "POST" });

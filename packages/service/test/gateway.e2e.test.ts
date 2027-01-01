@@ -85,6 +85,7 @@ test("discovery reports public terms and empty feeds, and rejects ambiguous requ
 
 test("configuration errors keep access and observation responses out of caches", async () => {
   await using service = await bindings();
+  const raw = Buffer.from(JSON.stringify(service.settings), "utf8").toString("base64");
   service.env.NANOFETCH_GATEWAY_CONFIG = undefined;
   const access = await service.request("access");
   await failure(access, 503, "UNAVAILABLE");
@@ -92,6 +93,12 @@ test("configuration errors keep access and observation responses out of caches",
   const observe = await service.request("observe", { method: "POST" });
   await failure(observe, 503, "UNAVAILABLE");
   assert.equal(observe.headers.get("Cache-Control"), "private, no-store");
+  const mid = Math.ceil(raw.length / 2);
+  service.env.NANOFETCH_GATEWAY_CONFIG_PARTS = "2";
+  service.env.NANOFETCH_GATEWAY_CONFIG_PART_0 = raw.slice(0, mid);
+  service.env.NANOFETCH_GATEWAY_CONFIG_PART_1 = raw.slice(mid);
+  const chunked = await service.request("access");
+  assert.equal(chunked.status, 200);
 });
 
 test("a failed collection releases quota, a retry spends once and revocation blocks replay", async () => {

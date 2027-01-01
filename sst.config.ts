@@ -53,6 +53,18 @@ export default $config({
       rpcUrl: process.env.PAYMENT_RPC_URL?.trim() || cfg.gateway.payments.rpcUrl || "",
       corsOrigins: corsEnv ? corsEnv.split(",").map(value => value.trim()).filter(Boolean) : cfg.gateway.corsOrigins,
     }));
+    const gatewayBindings = gateway.apply(value => {
+      const raw = JSON.stringify(value);
+      if (Buffer.byteLength(raw) <= 4096) {
+        return [{ name: "NANOFETCH_GATEWAY_CONFIG", type: "json" as const, json: raw }];
+      }
+      const parts = Buffer.from(raw, "utf8").toString("base64").match(/.{1,4096}/g)!;
+      if (parts.length > 24) throw new Error("Gateway settings exceed the Worker binding budget.");
+      return [
+        { name: "NANOFETCH_GATEWAY_CONFIG_PARTS", type: "plain_text" as const, text: String(parts.length) },
+        ...parts.map((text, i) => ({ name: "NANOFETCH_GATEWAY_CONFIG_PART_" + i, type: "plain_text" as const, text })),
+      ];
+    });
     const appWorker = new sst.cloudflare.Worker("GatewayApp", {
       handler: "packages/service/src/cloudflare/worker.ts", url: true,
       ...(binding ? { domain: binding } : {}),
@@ -63,7 +75,7 @@ export default $config({
       migrations: [{ tag: "pool-coordinator", newSqliteClasses: ["PoolCoordinator"] }],
       transform: {
         worker: (args: WorkersScriptArgs) => {
-          args.bindings = $resolve(args.bindings ?? []).apply((bindings) => [
+          args.bindings = $util.all([$resolve(args.bindings ?? []), gatewayBindings]).apply(([bindings, configBindings]) => [
             // SST makes environment values plain text unless we mark the secret bindings here.
             ...bindings.map(binding =>
               binding.name === "NANOFETCH_COLLECTOR_TOKEN" || binding.name === "NANOFETCH_FLEET_TOKEN" || binding.name === "MPP_SECRET_KEY"
@@ -79,7 +91,7 @@ export default $config({
               name: "ADMIN_EMAIL", type: "send_email", allowedSenderAddresses: [sender],
               ...(adminEmails.trim() ? { allowedDestinationAddresses: adminEmails.split(",").map(s => s.trim().toLowerCase()).filter(Boolean) } : {}),
             }] : []),
-            { name: "NANOFETCH_GATEWAY_CONFIG", type: "json", json: $jsonStringify(gateway) },
+            ...configBindings,
             { name: "POOL_COORDINATOR", type: "durable_object_namespace", className: "PoolCoordinator" },
           ]);
         },

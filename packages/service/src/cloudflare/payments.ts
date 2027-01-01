@@ -76,7 +76,7 @@ async function stellarPayment({ rail, accepted }: ReturnType<typeof stellarOffer
   const body = JSON.stringify({ x402Version: 2, paymentPayload, paymentRequirements: accepted });
   async function submit(action: "verify" | "settle") {
     const response = await fetch(rail.facilitatorUrl.replace(/\/+$/, "") + "/" + action, {
-      method: "POST", redirect: "error", signal: AbortSignal.timeout(10_000), body,
+      method: "POST", redirect: "error", signal: AbortSignal.timeout(25_000), body,
       headers: { "Content-Type": "application/json", ...(token && { Authorization: "Bearer " + token }) },
     });
     if (!response.ok) throw new Error("Stellar facilitator unavailable.");

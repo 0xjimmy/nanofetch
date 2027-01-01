@@ -6,7 +6,7 @@ import {
 } from "@nanofetch/sdk";
 import { createArchive, type PageRequest } from "../../cloudflare/archive.ts";
 import { admission, collect, coordinator, isLive, type Collected } from "../../cloudflare/collector.ts";
-import { readGatewayConfig, type GatewayConfig, type WorkerEnv } from "../../cloudflare/config.ts";
+import { readGatewayConfigEnv, type GatewayConfig, type WorkerEnv } from "../../cloudflare/config.ts";
 import { verifierReady, verifyCollectedObservation } from "../../cloudflare/verifier.ts";
 import { purchase } from "../../cloudflare/purchases.ts";
 import { preview } from "./preview.ts";
@@ -82,7 +82,7 @@ export function createApiApp() {
   });
 
   app.use("/api/*", async (c, next) => {
-    c.set("config", readGatewayConfig(c.env.NANOFETCH_GATEWAY_CONFIG, c.env.NANOFETCH_POOL_CONFIG));
+    c.set("config", readGatewayConfigEnv(c.env));
     await next();
     applyHeaders(c.req.path, c.res);
   });

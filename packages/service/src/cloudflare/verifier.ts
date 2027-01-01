@@ -2,7 +2,7 @@ import {
   GNARK, HYBRID, createPolicyVerifier, createVerifierTrust,
   type Hash, type Hex, type ObservationResult, type Policy, type SessionRecord, type VerifierTrust,
 } from "@nanofetch/sdk";
-import { readGatewayConfig, readPoolConfig, type WorkerEnv } from "./config.ts";
+import { readGatewayConfigEnv, readPoolConfig, type WorkerEnv } from "./config.ts";
 
 declare module "./config.ts" {
   interface WorkerEnv {
@@ -74,7 +74,7 @@ export async function verifyCollectedObservation({ env, policy, policyHash, resu
 }): Promise<Verification> {
   try {
     const trust = resolveTrust(env);
-    const config = readGatewayConfig(env.NANOFETCH_GATEWAY_CONFIG);
+    const config = readGatewayConfigEnv(env);
     const verifier = await createPolicyVerifier(policy, trust);
     if (verifier.policyHash !== policyHash) {
       return { ok: false, code: "INVALID_POLICY", message: "The policy hash does not match." };
