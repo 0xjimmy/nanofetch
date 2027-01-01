@@ -47,7 +47,7 @@ try {
   const asset = home.match(/"(\/assets\/[^"]+\.js)"/)?.[1];
   assert.ok(asset, "Missing client script");
   assert.equal(await (await get(asset)).text(), await readFile(`${service}/dist/public${asset}`, "utf8"));
-  for (const path of ["/feeds", "/status"]) {
+  for (const path of ["/feeds", "/playground", "/docs", "/status"]) {
     const response = await get(path);
     assert.match(response.headers.get("content-type") ?? "", /^text\/html/);
     assert.match(await response.text(), /<h1\b/i);

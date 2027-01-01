@@ -137,6 +137,13 @@ test("CI checks pull requests and pushes to main and v1. Only main pushes upload
     }
   }
   assert.equal(uploads, 2);
+  const nitroRun = ci.jobs.nitro.steps.map((step: { run?: string }) => step.run ?? "").join("\n");
+  assert.match(nitroRun, /blst \|ml-dsa \|rustls \|aws-nitro-enclaves-nsm-api /);
+  const contractRun = ci.jobs.contracts.steps.map((step: { run?: string }) => step.run ?? "").join("\n");
+  assert.match(contractRun, /packages\/contracts\/evm test/);
+  assert.match(contractRun, /packages\/contracts\/svm\/Cargo\.toml --locked/);
+  assert.match(contractRun, /packages\/contracts\/stellar\/Cargo\.toml --locked/);
+  assert.match(contractRun, /packages\/contracts\/stellar\/demo && bun install --frozen-lockfile && bun test/);
   assert.deepEqual(deploy.on.workflow_run.branches, ["main"]);
   const commands = deploy.jobs.deploy.steps.map((step: { run?: string }) => step.run).join("\n");
   assert.match(commands, /nf doctor --tier hosted .*--json[\s\S]*nf deploy .*--stop-after-verify/);

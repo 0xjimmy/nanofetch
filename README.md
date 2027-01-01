@@ -2,77 +2,88 @@
 
 [![ETHGlobal Finalist](https://img.shields.io/badge/ETHGlobal-Finalist-7C3AED?style=flat-square)](https://ethglobal.com/showcase/nanofetch-oex9o)
 
-NanoFetch turns a public HTTPS response into a signed Solidity ABI value. A policy defines the request, the data to extract and the checks to run. Applications can verify the same observation in a browser, on the EVM or on Solana.
+NanoFetch turns a public HTTPS response into a signed Solidity ABI value attested by AWS Nitro Enclaves.
+One session proof certifies a 24-hour dual-key bundle (`BLS12-381` + post-quantum `ML-DSA-65`), reusable across policies on Base (EVM), Solana, Stellar Protocol 30, Node, and browsers.
 
-[Specification](docs/README.md) · [HTTP API](docs/api.md) · [Example policy](docs/examples/policy.json) · [Implementation tracker](https://github.com/0xjimmy/nanofetch/issues/27) · [Website](https://nanofetch.dev)
+[Specification](docs/README.md) · [Protocol](docs/protocol.md) · [HTTP API](docs/api.md) · [Nitro Operations](docs/nitro-operations.md) · [Website](https://nanofetch.dev)
 
-The default [configuration](nanofetch.config.json) runs the Worker without a Nitro fleet.
-Live collection requires a [signed release](docs/nitro-operations.md). Keep production on `main` until both chains pass the [release tests](docs/implementation.md#release-tests).
+---
+
+## Architecture
+
+```text
+  Public HTTPS Origin
+          │ TLS 1.3
+          ▼
+  ┌───────────────────────────────────────────────────────────┐
+  │  AWS Nitro Enclave  (measured PCR0–PCR2 + pinned CA root) │
+  │  • Generates 2 volatile keys on boot (24h TTL):           │
+  │      bls12381-g1-min-sig-v1  +  ml-dsa-65-v1 (FIPS 204)   │
+  │  • Commits both into 32 B keyHash (keyset-v1)             │
+  │  • Runs bounded policy DSL + freshness guards → ABI bytes │
+  │  • Signs every observation with BOTH keys (~1.2 ms)       │
+  └──────────────┬──────────────────────────┬─────────────────┘
+                 │ boot evidence (1× / 24h) │ signed receipt
+                 ▼                          ▼
+  ┌──────────────────────────┐   ┌────────────────────────────┐
+  │ Ephemeral Prover (EC2 L4)│   │ Cloudflare Worker Gateway  │
+  │ • 2^22 gnark Groth16     │   │ • Hono API, D1, R2, KV, DO │
+  │ • 576 B proof (~4.7 s)   │   │ • x402 / MPP / API keys    │
+  │ • Per-proof-type modular │   │ • Verifies hybrid receipts │
+  └──────────────┬───────────┘   └──────────────┬─────────────┘
+                 └──────────────┬───────────────┘
+                                ▼
+    Verify once per session, then check receipts anywhere:
+    • Base (EVM)       — EIP-2537 BLS12-381 + immutable per-proof-type SessionRegistry
+    • Solana (SVM)     — SIMD-0388 BLS12-381 (<1,232 B tx with keyset-v1)
+    • Stellar (P30)    — CAP-0059 Groth16 + CAP-0087 native PQ ML-DSA-65
+    • SDK / Browser    — Explicit sigSuite & proofScheme selection (no silent defaults)
+```
+
+1. **Boot once per 24h:** The Nitro enclave generates a volatile `BLS12-381` + `ML-DSA-65` key pair, binds both into a 32-byte `keyHash` (`keyset-v1`), and requests a Nitro attestation.
+2. **Prove once per session:** An ephemeral GPU prover generates one 576-byte Groth16 registration proof over the Nitro certificate chain, PCRs, and session lifetime. New policies reuse the same session with zero new ZK proofs.
+3. **Sign every observation:** The enclave fetches the HTTPS response, evaluates the policy DSL and timestamp guards, ABI-encodes the output, and signs the 32-byte receipt digest with both keys.
+4. **Verify explicitly:** Consumers pin the deployment manifest and policy, register the session once per chain (or verify locally in the SDK/browser), and explicitly choose which signature suite (`bls12381-g1-min-sig-v1`, `ml-dsa-65-v1`, or hybrid) and proof scheme to verify.
+
+---
 
 ## Run locally
 
-Use Node.js 24, Bun 1.5 and the pinned pnpm version. In the repository root, run:
+Requires Node.js from [`.node-version`](.node-version), pnpm from [`package.json`](package.json), and Bun 1.5.
 
 ```sh
 pnpm install --frozen-lockfile
 pnpm dev
 ```
 
-Open [the app](http://127.0.0.1:5173) or [Builder](http://127.0.0.1:5173/playground).
-Bun forwards `/api/*` to the local Wrangler Worker running the production Hono API, D1, R2, KV preview cache, and `PoolCoordinator` Durable Object from [`nanofetch.config.json`](nanofetch.config.json). Point `gateway.payments` to a testnet (e.g. Base Sepolia) or mainnet without changing code.
+Open [the app](http://127.0.0.1:5173) or [Builder / Playground](http://127.0.0.1:5173/playground).
+The default [`nanofetch.config.json`](nanofetch.config.json) runs the local Cloudflare Worker (`Hono` API, D1, R2, KV, `PoolCoordinator` DO) without requiring AWS credentials or a live Nitro fleet.
 
-See the [service guide](packages/service/README.md#run-locally) and [SDK examples](packages/sdk/README.md).
-The following sections describe the target production protocol.
+### Verify with `@nanofetch/sdk`
 
-## One proof per session
+```ts
+import {
+  BLS, GNARK, ML_DSA,
+  createNanoFetchClient, createPolicyVerifier, createVerifierTrust,
+} from "@nanofetch/sdk";
 
-1. A Nitro enclave creates a BLS12-381 key in memory. Nitro attests to the key commitment and issuance time.
-2. A separate prover produces one Groth16 proof for the session. The gateway verifies and stores it. The default session lasts 24 hours.
-3. The enclave fetches each new observation over TLS, encodes the result and checks the policy guards. It signs the payload digest and times under the session and feed IDs.
-4. The consumer verifies registration once and checks the signature and freshness of every observation. A new policy can reuse the same session.
+const trust = createVerifierTrust(manifestBody, manifestPins, { proofScheme: GNARK });
+const verifier = await createPolicyVerifier(policy, trust);
+const result = await client.observe({ policyHash: verifier.policyHash, observedAfterMs });
+const session = await client.getSession(result.keyHash);
 
-Anyone can submit the same registration proof to each supported chain. Each registry stores the issuance and expiry times under the public key hash. The enclave keeps the private key until retirement or expiry.
-
-## Read a price
-
-The [example policy](docs/examples/policy.json) extracts a trade price and timestamp. It converts the exact price `"4.00000100"` to `uint128(400000100)` at eight decimal places.
-
-Send the full policy or its stored hash to `POST /api/observe`. Set `observedAfterMs` to an exclusive cutoff in Unix milliseconds.
-
-```json
-{
-  "policyHash": "0x6e2f214bc019d2d1bb1685631dba3beccefa12254b96323c6bc7ff048e1d5c44",
-  "observedAfterMs": 1800000000250
-}
+// Explicitly select the signature suite (BLS, ML_DSA, or [BLS, ML_DSA]) and proof scheme:
+const live = verifier.verifyLive(result, session, { observedAfterMs }, {
+  sigSuite: ML_DSA,
+  proofScheme: GNARK,
+});
 ```
 
-The [sample observation](docs/examples/observation.json) ends at `1800000000400`, so it passes the cutoff. The trade itself is 400 ms old. The policy checks the trade time with [DSL guards](docs/policy.md#source-freshness). A recent fetch alone cannot establish that a price is current.
+See [packages/sdk/README.md](packages/sdk/README.md) and [docs/examples/policy.json](docs/examples/policy.json) for full examples.
 
-The response contains `payload`, `keyHash`, `startedAtMs`, `observedAtMs` and `signature`. Resolve the key and proof with `GET /api/sessions/{keyHash}`. The SDK verifies registration locally by default. A caller can opt in to a trusted registry.
-
-The [sample session](docs/examples/registration.json) deliberately omits a registration proof. Use the example to check encoding and the signature. A verifier must reject the incomplete session.
-
-## Verification and trust
-
-- Use `verifyLive` for current values and `verifyHistory` for archived observations. A historical result cannot update live state.
-- Pin the expected deployment and policy independently. The proof binds a key to measured enclave code. The origin can still supply inaccurate data.
-- Paid requests return signed observations. Public feeds expose tracked values and observation times only.
-
-## Build NanoFetch
-
-| Task | Reference |
-| --- | --- |
-| Trace a request from the gateway to the origin | [Architecture](docs/architecture.md) |
-| Define an HTTPS request and encode its outputs | [Policy and DSL](docs/policy.md) |
-| Check the registration proof and BLS receipt | [Protocol](docs/protocol.md) |
-| Plan billing, caching, renewal and recovery | [Gateway and fleet](docs/gateway.md) |
-| Find package boundaries and acceptance tests | [Implementation plan](docs/implementation.md) |
-| Review measured proving times, chain costs and open experiments | [Research](docs/research/README.md) |
+---
 
 ## Check the workspace
-
-Use Node.js from [`.node-version`](.node-version), pnpm from [`package.json`](package.json), Bun 1.5.0, and Go from [the circuit module](packages/circuits/go.mod).
-Run these commands at the repository root. The install steps download dependencies and SST providers. The checks need no cloud credentials.
 
 ```sh
 pnpm install --frozen-lockfile
@@ -80,31 +91,24 @@ pnpm hooks:install
 pnpm check:local
 ```
 
-The pre-commit hook checks the staged tree. CI runs the same checks on pull requests and pushes to `main` and `v1`.
-Only a push to `main` saves deployment artifacts. Production deployment requires `main`, including manual runs.
-
 | Command | Scope |
 | --- | --- |
-| `pnpm check:app` | Check the SDK, service, scripts types and a local Worker. Skip Go and SST. |
-| `pnpm check:pins` | Check exact direct versions, workspace links, overrides, and workflow tool versions. Use `workspace:*` for local packages. |
-| `pnpm check` | Check pins, run package checks, build the service, and check and test the scripts. |
-| `pnpm sst:install` then `pnpm check:infra` | Install providers and check the SST configuration types. |
-| `pnpm nf sandbox --smoke-test` | Build the service and test static files, server rendering, health, public feeds, and errors in local workerd. |
+| `pnpm check:local` | Pins, Go circuits, SDK, service, scripts, SST infra types, and local Worker smoke test (`scripts/smoke.ts`). |
+| `pnpm check:app` | Fast SDK, service, scripts type-check, and local Worker smoke test (skips Go and SST). |
+| `pnpm nf sandbox --smoke-test` | Build the service and verify assets, SSR pages, health, feeds, D1, and error handling in local `workerd`. |
 
-`pnpm check:local` runs `pnpm check`, installs providers, checks infrastructure types, and tests the existing build.
-The smoke test uses a temporary port and an isolated local database. It does not contact feed providers.
+GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs `verify` (`pnpm check:local`), `nitro` (`enclave` + `parent` feature isolation), and `contracts` (EVM, Solana, and Stellar Protocol 30 tests) on every PR and push to `v1` and `main`. Merging to `main` triggers [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml) after CI succeeds.
 
-## Package ownership
+---
+
+## Repository map
 
 | Path | Responsibility |
 | --- | --- |
-| [Collector](packages/tee) | The Rust enclave signs observations. The EC2 parent relays requests. |
-| [Circuit](packages/circuits) | Go and gnark prove Nitro session registration. |
-| [Contracts](packages/contracts) | The EVM and Solana registries check registration and receipts. |
-| [SDK](packages/sdk) | Clients check sessions, policies, and receipts. |
-| [Service](packages/service) | The Worker serves the API, web app, and [feed catalog](packages/service/src/catalog.ts). |
-| [Operations CLI](scripts/nf.ts) | Operators check settings, deploy stages, and control the fleet. |
-
-The [SST stack](sst.config.ts) creates the Worker, D1, R2, KV, the coordinator, and a cron trigger.
-SST stores stage state in AWS. Add a complete `deployment` section to include the Nitro collector, temporary prover, and Lambdas.
-Follow the [Nitro operations guide](docs/nitro-operations.md) to check the release and remove the test stage.
+| [`packages/tee`](packages/tee) | Rust Nitro enclave (`BLS12-381` + `ML-DSA-65` signing, TLS, DSL, ABI), parent relay, VPC proxy, and prover fleet controller. |
+| [`packages/circuits`](packages/circuits) | Go gnark `2^22` Nitro registration circuit, ceremony tools, and ICICLE CUDA prover. |
+| [`packages/contracts`](packages/contracts) | On-chain registries & verifiers for [EVM](packages/contracts/evm), [Solana](packages/contracts/svm), and [Stellar Protocol 30](packages/contracts/stellar). |
+| [`packages/sdk`](packages/sdk) | Pure ESM client, policy evaluator, ABI decoder, and explicit multi-suite / multi-proof verifier. |
+| [`packages/service`](packages/service) | Cloudflare Worker API, D1/R2/KV archive, x402/MPP payments, and Preact web app. |
+| [`scripts/nf.ts`](scripts/nf.ts) | Operations CLI (`doctor`, `secrets`, `deploy`, `fleet`, `destroy`, `sandbox`). |
+| [`docs/`](docs/README.md) | Protocol, policy DSL, architecture, gateway, Nitro operations, and benchmark records. |
