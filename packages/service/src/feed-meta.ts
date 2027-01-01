@@ -4,6 +4,21 @@ import { decodeAbi, decodePayload, type Hex, type TrackedFeed } from "@nanofetch
 export { volumeURL } from "./catalog";
 
 const byLabel = new Map(catalog.map(entry => [entry.label, entry]));
+const MARKET_SUFFIX = /\s+(perpetual\s+(?:mark|last\s+trade|index|oracle|bid|ask)|spot\s+(?:last\s+trade|bid|ask))$/i;
+const VENUE_PREFIX = /^(?:Binance|Hyperliquid|Lighter)\s+/i;
+
+export function feedTitle(label: string): string {
+  const match = MARKET_SUFFIX.exec(label);
+  if (!match) return label;
+  return label.slice(0, match.index).replace(VENUE_PREFIX, "");
+}
+
+export function feedType(label: string): string | undefined {
+  const match = MARKET_SUFFIX.exec(label);
+  if (!match?.[1]) return;
+  const text = match[1].replace(/\s+/g, " ").toLowerCase();
+  return text[0]!.toUpperCase() + text.slice(1);
+}
 
 export function sourceName(feed: Pick<TrackedFeed, "label" | "source">): string {
   return byLabel.get(feed.label)?.provider ?? feed.source;

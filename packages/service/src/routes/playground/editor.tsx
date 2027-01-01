@@ -536,7 +536,6 @@ function PreviewPanel({ draft, error, fields, responseData, evaluation, preview,
           : <FieldDescription class="text-xs">
             {fields.length && !outputs.length ? "Select a value in JSON." : "Fetch a response or paste a sample in JSON."}
           </FieldDescription>)}
-        <p class="text-[11px] text-muted-foreground">Unsigned preview</p>
       </TabsContent>
       <TabsContent value="json" class="space-y-3 p-3">
         {tab.value === "json" && <>

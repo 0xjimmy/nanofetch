@@ -7,6 +7,7 @@ import { ThemeScript } from "@/components/theme";
 import { Button } from "@/components/ui/button";
 import { Layout, ThemeSwitch } from "@/layout";
 import { catalogFeeds } from "./catalog";
+import { feedTitle } from "./feed-meta";
 import { NavigationScript } from "./navigation";
 import { chapters, Docs } from "./routes/docs/page";
 import FeedDetail from "./routes/feeds/detail";
@@ -128,7 +129,7 @@ export default function createApp(assets: AssetMap<typeof entries>) {
     return html(c, <Layout active="Feeds" sections={["feed", "receipt", "observations"]}
       builderHref={"/playground?policyHash=" + feed.policyHash + "#builder"} {...layout()}>
       <Detail props={{ ...detail, initialCandles: c.req.query("chart") === "candlestick" }} />
-    </Layout>, options("Feed details", publicPageCache(c)));
+    </Layout>, options(feedTitle(feed.label), publicPageCache(c)));
   });
   app.get("/playground", async c => {
     const api = client(c);

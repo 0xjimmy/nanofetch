@@ -13,7 +13,7 @@ import { Empty, EmptyTitle } from "@/components/ui/empty";
 import { TableCell, TableRow } from "@/components/ui/table";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { DataTable, usePublicData } from "@/layout";
-import { feedUnit, formatValue, matchesFeed, sourceName } from "../../feed-meta";
+import { feedTitle, feedType, feedUnit, formatValue, matchesFeed, sourceName } from "../../feed-meta";
 import { feedNumber, loadFeeds, type Preview } from "./data";
 import { areaHeights } from "./series";
 import { ObservedTime, UseFeed } from "./shared";
@@ -30,12 +30,13 @@ function CollectionItem({ item, grid }: { item: Preview; grid: boolean }) {
   const inspecting = hovered.value || focused.value;
   const sample = inspecting ? trend[Math.min(index.value, trend.length - 1)] : undefined;
   const unit = feedUnit(feed.label);
+  const type = feedType(feed.label);
   const source = <Badge variant="secondary">{sourceName(feed)}</Badge>;
   function price(value: number | null) {
     return value === null ? "Missing" : formatValue(feed.label, value);
   }
   const name = <a class="inline-flex min-w-0 items-center gap-3" href={"/feeds/" + feed.policyHash}>
-    <FeedGlyph feed={feed} /><span class="link">{feed.label}</span>
+    <FeedGlyph feed={feed} /><span class="link">{feedTitle(feed.label)}</span>
   </a>;
   const reading = <div class="space-y-1 font-mono tabular-nums">
     <strong key={latest?.observedAtMs} class={"feed-value block " + (grid ? "break-all text-lg" : "text-sm")}>
@@ -63,7 +64,7 @@ function CollectionItem({ item, grid }: { item: Preview; grid: boolean }) {
   if (grid) return <Card class="min-w-0">
     <CardContent class="space-y-4">
       {name}
-      <div class="actions">{source}{unit && <Badge variant="secondary">{unit}</Badge>}</div>
+      <div class="actions">{source}{type && <Badge variant="secondary">{type}</Badge>}{unit && <Badge variant="secondary">{unit}</Badge>}</div>
       {reading}
       {chart}
       <UseFeed feed={feed} />
@@ -120,8 +121,8 @@ export default function Feeds({ initial, query, initialGrid = false, initialCate
       <AreaGradient id="feed-trend-fill" color="currentColor" />
     </svg>
     <header class="actions justify-between">
-      <div><h1>Curated Feeds</h1><p class="muted">Public values are unsigned.</p></div>
-      <div class="actions">
+      <h1>Curated Feeds</h1>
+      <div class="actions ml-auto justify-end">
         <ToggleGroup aria-label="Feed layout" variant="outline" value={grid.value ? "grid" : "list"}
           onValueChange={view => { if (view === "list" || view === "grid") grid.value = view === "grid"; }}>
           <ToggleGroupItem value="list"><List aria-hidden="true" />List</ToggleGroupItem>

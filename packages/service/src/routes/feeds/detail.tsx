@@ -10,7 +10,7 @@ import { CopyButton } from "@/components/ui/copy-button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { browserClient, Panel, schemaText } from "@/layout";
-import { formatValue, sourceName } from "../../feed-meta";
+import { feedTitle, feedType, formatValue, sourceName } from "../../feed-meta";
 import { feedNumber, isStale, loadReadings, type FeedHistory, type loadFeedDetail } from "./data";
 import History from "./history";
 import { Observations } from "./observations";
@@ -28,7 +28,7 @@ function PolicyDialog({ feed, policy }: FeedPolicy) {
     <DialogTrigger variant="outline">View policy</DialogTrigger>
     <DialogContent dialogClassName="max-w-2xl h-[min(36rem,85dvh)] overflow-hidden" class="flex h-full min-h-0 flex-col gap-5 overflow-hidden sm:p-6">
       <DialogHeader class="shrink-0 pr-7">
-        <DialogTitle>{feed.label} policy</DialogTitle>
+        <DialogTitle>{feedTitle(feed.label)} policy</DialogTitle>
         <DialogDescription class="break-all font-mono text-xs">{feed.policyHash}</DialogDescription>
       </DialogHeader>
       <Tabs defaultValue="call" class="min-h-0 min-w-0 flex-1 gap-4">
@@ -52,17 +52,18 @@ function PolicyDialog({ feed, policy }: FeedPolicy) {
 }
 
 function Receipt({ feed, policy, reading }: FeedPolicy & { reading: DetailProps["latest"] }) {
+  const type = feedType(feed.label);
   return <aside id="receipt" class="min-w-0 lg:col-span-4">
     <Panel title="Feed policy">
       <dl class="grid grid-cols-[auto_1fr] gap-3 text-sm">
         <dt class="text-muted-foreground">Source</dt><dd><Badge variant="secondary" title={feed.source}>{sourceName(feed)}</Badge></dd>
+        {type && <><dt class="text-muted-foreground">Type</dt><dd><Badge variant="secondary">{type}</Badge></dd></>}
         <dt class="text-muted-foreground">Policy hash</dt><dd class="min-w-0"><code class="break-all text-xs" title={feed.policyHash}>{shortHash(feed.policyHash)}</code></dd>
         {reading && <><dt class="text-muted-foreground">Observed</dt><dd><ObservedTime ms={reading.observedAtMs} /></dd></>}
         <dt class="text-muted-foreground">Output</dt><dd class="min-w-0"><code class="break-all">{schemaText(feed.schema)}</code></dd>
         <dt class="text-muted-foreground">Interval</dt><dd>{feed.intervalSeconds} s</dd>
         <dt class="text-muted-foreground">Timeout</dt><dd>{policy.time.maxRequestDurationMs} ms</dd>
       </dl>
-      <p class="muted border-t pt-4">Public values are unsigned.</p>
     </Panel>
   </aside>;
 }
@@ -130,14 +131,14 @@ export default function FeedDetail({ feed, policy, latest, history, initialCandl
       <div class="flex min-w-0 items-center gap-4">
         <FeedGlyph feed={feed} class="size-18 sm:size-24" />
         <div class="flex min-w-0 flex-wrap items-center gap-x-5 gap-y-1">
-          <h1 class="wrap-anywhere">{feed.label}</h1>
+          <h1 class="wrap-anywhere">{feedTitle(feed.label)}</h1>
           {reading ? <>
             <strong key={reading.observedAtMs} class="feed-value font-mono text-lg break-all sm:text-2xl">{formatValue(feed.label, feedNumber(reading, feed))}</strong>
             {isStale(feed, reading, current.value.query.to - 1) && <Badge variant="outline">Stale</Badge>}
           </> : <span class="muted">No observations yet</span>}
         </div>
       </div>
-      <div class="actions">
+      <div class="actions ml-auto shrink-0 justify-end">
         <CopyButton value={feed.policyHash} label="Copy policy hash" size="default" variant="outline" />
         <PolicyDialog feed={feed} policy={policy} />
         <UseFeed feed={feed} primary />

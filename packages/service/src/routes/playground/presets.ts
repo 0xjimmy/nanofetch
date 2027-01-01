@@ -22,7 +22,7 @@ const LIGHTER_PERP_MARKET_IDS: Readonly<Record<string, number>> = {
   ETH: 0, BTC: 1, SOL: 2, DOGE: 3, WIF: 5, XRP: 7, LINK: 8, AVAX: 9, NEAR: 10, SUI: 16,
   HYPE: 24, BNB: 25, AAVE: 27, UNI: 30, LTC: 35, ADA: 39, ARB: 50, ZEC: 90, XAU: 92,
   XAG: 93, EUR: 96, GBP: 97, JPY: 98, AUD: 106, NVDA: 110, TSLA: 112, AAPL: 113,
-  AMZN: 114, MSFT: 115, GOOGL: 116, SPY: 128, QQQ: 129, WTI: 145, BRENTOIL: 159,
+  AMZN: 114, MSFT: 115, GOOGL: 116, XLM: 119, SPY: 128, QQQ: 129, WTI: 145, BRENTOIL: 159,
 };
 const lighterSymbols = new Map(Object.entries(LIGHTER_PERP_MARKET_IDS).map(([symbol, id]) => [id, symbol]));
 
