@@ -24,6 +24,9 @@ test("production pages report an empty archive, an unconfigured collector and ga
     const body = await response.text();
     assert.doesNotMatch(body, simulation, path);
     assert.ok(body.includes(assets.client) && body.includes(assets.style), path);
+    const docs = path === "/docs" || path.startsWith("/docs/");
+    assert.equal(body.includes("@view-transition"), docs, path);
+    assert.equal(body.includes("data-navigation"), docs, path);
     if (path === "/playground") assert.ok(assets.verifier && body.includes(assets.verifier));
     return body;
   }
@@ -34,6 +37,7 @@ test("production pages report an empty archive, an unconfigured collector and ga
     ["/feeds/" + hash]: "No observations yet",
     "/playground": "Choose a feed",
     "/docs": "Quickstart",
+    "/docs/payments": "Pay for a request",
     "/status": "Collector unconfigured",
   })) {
     assert.ok((await page(path)).includes(message), path);
@@ -56,7 +60,9 @@ test("production assets exist and contain no payment simulation", async () => {
   for (const path of paths) {
     const file = Bun.file(join(dist, "public", path));
     assert.ok(file.size > 0, path);
-    assert.doesNotMatch(await file.text(), simulation, path);
+    const text = await file.text();
+    assert.doesNotMatch(text, simulation, path);
+    if (path === manifest.assets.style) assert.doesNotMatch(text, /@view-transition/);
   }
 });
 
