@@ -19,4 +19,9 @@ export const cryptoArt = {
     <path fill="url(#nf-dense)" d="M14 22 32 4l18 18-7 7-11-11-11 11ZM14 42l7-7 11 11 11-11 7 7-18 18Z" />
     <path fill="url(#nf-light)" d="M4 32l7-7 7 7-7 7ZM25 32l7-7 7 7-7 7ZM46 32l7-7 7 7-7 7Z" />
   </>,
+  XLM: () => <>
+    <circle cx="32" cy="32" r="18" fill="url(#nf-light)" />
+    <path fill="url(#nf-dense)" d="M8 38 52 16l4 7L12 45ZM12 48 56 26l-4-7L8 41Z" stroke="none" />
+    <path d="M8 38 54 15M10 49 56 26M14 33a18 18 0 0 1 29-14M50 31a18 18 0 0 1-29 14" />
+  </>,
 };

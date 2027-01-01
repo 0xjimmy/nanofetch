@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { FieldError, FieldSet } from "@/components/ui/field";
 import { Stepper } from "@/components/ui/stepper";
 import { browserClient } from "@/layout";
-import { sourceName } from "../../feed-meta";
+import { feedTitle, feedType, sourceName } from "../../feed-meta";
 import { Access, type Selection } from "./access";
 import { Editor } from "./editor";
 import {
@@ -60,8 +60,10 @@ export default function Playground({ feeds, initial, verifierUrl }: Props) {
   });
   const current = draft.value;
   const source = template.value;
-  const title = source.kind === "feed" ? source.feed.label : source.kind === "preset" ? source.label
+  const rawLabel = source.kind === "feed" ? source.feed.label : source.kind === "preset" ? source.label
     : approvedRequest(current.transport)?.label ?? "Custom API";
+  const title = source.kind === "feed" ? feedTitle(rawLabel) : rawLabel;
+  const kindTag = source.kind === "feed" ? feedType(rawLabel) : undefined;
   const provider = source.kind === "feed" ? sourceName(source.feed) : source.kind === "preset" ? source.provider : undefined;
   const issue = error.value || (!ageMs.value && "Enter a valid maximum age.") || response.value.error ||
     (evaluation.value?.kind === "error" && evaluation.value.message);
@@ -162,6 +164,7 @@ export default function Playground({ feeds, initial, verifierUrl }: Props) {
         <div class="mr-auto flex min-w-0 flex-wrap items-center gap-2 max-sm:basis-full">
           <h1 class="wrap-anywhere text-xl">{title}</h1>
           {source.kind === "preset" && <Badge variant="outline">Custom preset</Badge>}
+          {kindTag && <Badge variant="secondary">{kindTag}</Badge>}
           {provider && <Badge variant="secondary">{provider}</Badge>}
         </div>
         <Button variant={view.value === "json" ? "default" : "outline"} size="sm"

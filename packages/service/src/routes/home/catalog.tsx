@@ -3,7 +3,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { TableCell, TableRow } from "@/components/ui/table";
 import { DataTable, usePublicData } from "@/layout";
-import { featuredFeeds, formatValue, reading, sourceName } from "../../feed-meta";
+import { featuredFeeds, feedTitle, formatValue, reading, sourceName } from "../../feed-meta";
 import { UseFeed } from "../feeds/shared";
 import { loadFeeds } from "../feeds/data";
 import type { TrackedFeed } from "@nanofetch/sdk";
@@ -21,13 +21,13 @@ export default function Catalog({ feeds }: { feeds: TrackedFeed[] }) {
     </div>
     {failed.value && <p role="status" class="muted">Feed updates are unavailable. Retrying in 10 seconds.</p>}
     <div class="catalog-table [&_tr>:nth-child(3)]:table-cell!">
-      <DataTable headings={["Feed", "Source", "Unsigned value", ""]}>
+      <DataTable headings={["Feed", "Source", "Value", ""]}>
         {(items.length ? featuredFeeds(items.map(item => item.feed)) : feeds).map(feed => {
           const item = latest.get(feed.policyHash);
           const row = item?.latest;
           return <TableRow key={feed.policyHash} class="feed-row">
             <TableCell><a class="inline-flex items-center gap-2 font-semibold hover:underline" href={"/feeds/" + feed.policyHash}>
-              <FeedGlyph feed={feed} />{feed.label}
+              <FeedGlyph feed={feed} />{feedTitle(feed.label)}
             </a></TableCell>
             <TableCell><Badge variant="secondary">{sourceName(feed)}</Badge></TableCell>
             <TableCell class="font-semibold text-foreground">{row ? <span class="feed-value inline-block" key={row.observedAtMs}>

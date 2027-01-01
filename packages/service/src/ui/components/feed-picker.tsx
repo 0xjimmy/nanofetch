@@ -3,7 +3,7 @@ import { useEffect, useRef } from "preact/hooks";
 import { Check, ChevronDown, Search } from "@/lib/icons";
 import type { TrackedFeed } from "@nanofetch/sdk";
 import { catalog } from "../../catalog";
-import { matchesFeed, sourceName } from "../../feed-meta";
+import { feedTitle, feedType, matchesFeed, sourceName } from "../../feed-meta";
 import {
   buildMarketPreset, findCuratedFeed, MARKET_VENUES, marketSpecForFeed, matchMarketPresets, venuesForTicker,
   type MarketPreset, type MarketSpec,
@@ -146,9 +146,10 @@ export function FeedPicker({ feeds, query, category = "All", home, onChoose, onC
           const menu = openMenu.value?.key === key ? openMenu.value.kind : null;
           const tagCls = "inline-flex items-center gap-1 rounded-xs border border-border bg-secondary px-1.5 py-0.5 font-mono text-[11px] text-secondary-foreground hover:border-foreground";
 
+          const type = !isPreset ? feedType(item.label) : undefined;
           return <div class="flex w-full flex-wrap items-center gap-x-2 gap-y-1">
             {!isPreset && <FeedGlyph feed={item} />}
-            <strong class="wrap-anywhere">{item.label}</strong>
+            <strong class="wrap-anywhere">{isPreset ? item.label : feedTitle(item.label)}</strong>
             <span class="relative ml-auto flex items-center gap-1"
               onMouseDown={e => { e.preventDefault(); e.stopPropagation(); }}
               onClick={e => e.stopPropagation()}
@@ -195,7 +196,7 @@ export function FeedPicker({ feeds, query, category = "All", home, onChoose, onC
                     })}
                   </div>}
                 </span>
-              </> : <Badge variant="secondary">{isPreset ? item.provider : sourceName(item)}</Badge>}
+              </> : <>{type && <Badge variant="secondary">{type}</Badge>}<Badge variant="secondary">{isPreset ? item.provider : sourceName(item)}</Badge></>}
             </span>
           </div>;
         }} />

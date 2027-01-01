@@ -53,8 +53,8 @@ function Observation({ feed, policy, row }: RowProps) {
                 <CodeBlock label="Raw payload" code={row.payload} size="sm" wrap />
               </div>
               <div class="min-w-0 space-y-2">
-                <h3 class="eyebrow">Verification</h3>
-                <p>This public value is unsigned.</p>
+                <h3 class="eyebrow">Signed receipt</h3>
+                <p class="muted">Request a hardware-signed Nitro receipt for this policy in Builder or via the SDK.</p>
                 <a href={"/playground?policyHash=" + feed.policyHash} class="link">Open this policy in Builder</a>
               </div>
             </div>}
