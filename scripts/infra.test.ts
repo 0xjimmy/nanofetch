@@ -60,7 +60,8 @@ test("the gateway and public API publish the same prices on each network", () =>
     ["base-mainnet-usdc", "eip155:8453", "USDC"],
     ["custom", "eip155:123", "USD"],
   ]) {
-    const payments = { ...gateway.payments, preset, ...(preset === "custom" && { custom }) };
+    const { extraRails: _extra, ...basePayments } = gateway.payments;
+    const payments = { ...basePayments, preset, ...(preset === "custom" ? { custom } : { extraRails: _extra }) };
     const result = validateConfig({ ...config, gateway: { ...gateway, payments } });
     assert.ok(result.valid, result.errors.join(", "));
     const access = publicAccess(result.config);
@@ -68,9 +69,10 @@ test("the gateway and public API publish the same prices on each network", () =>
     assert.deepEqual(worker.access, access);
     assert.partialDeepStrictEqual(worker.payments, { preset, network, asset });
     const { api, x402, mpp } = gateway.access;
+    const recipient = payments.recipient ? { recipient: getAddress(payments.recipient) } : {};
     const prices = (method: typeof x402) => ({
-      observation: { ...method?.observation, network, asset },
-      historyPage: { ...method?.historyPage, network, asset },
+      observation: { ...method?.observation, network, asset, ...recipient },
+      historyPage: { ...method?.historyPage, network, asset, ...recipient },
     });
     assert.deepEqual(access, { version: 1, methods: { api, x402: prices(x402), mpp: prices(mpp) } });
   }
@@ -329,7 +331,10 @@ test("requires enabled outbound sending and never provisions the apex domain", (
 });
 
 test("hosted secrets and the example environment match the schema", () => {
-  assert.deepEqual(stageSecrets(config).map(secret => secret.sstSecretName), ["MppSecretKey", "AuthSecret", "AuthResendKey"]);
+  const expected = config.deployment
+    ? ["MppSecretKey", "AuthSecret", "AuthResendKey", "ProverToken", "FleetControlToken", "VerifierToken"]
+    : ["MppSecretKey", "AuthSecret", "AuthResendKey"];
+  assert.deepEqual(stageSecrets(config).map(secret => secret.sstSecretName), expected);
   assert.equal(readFileSync(".env.selfhost.example", "utf8"), renderEnvExample());
 });
 
@@ -361,11 +366,15 @@ function cli(...args: string[]) {
   return execFileSync(process.execPath, ["scripts/nf.ts", ...args], { encoding: "utf8" });
 }
 
-test("CLI help, stage names and sandbox diagnostics", () => {
+test("CLI help, stage names and sandbox diagnostics", async t => {
   for (const stage of ["production", "dev-alice-1"]) assert.ok(isValidStageName(stage));
   for (const stage of ["BadStage", "1starts-digit", "a".repeat(33)]) assert.ok(!isValidStageName(stage));
   assert.match(cli("--help"), /sandbox --smoke-test/);
-  const doctor = JSON.parse(cli("doctor", "--tier", "sandbox", "--json"));
+  const dir = await temporaryDirectory(t);
+  const { deployment: _deployment, ...sandboxCfg } = config;
+  const sandboxPath = join(dir, "sandbox.json");
+  await writeFile(sandboxPath, JSON.stringify(sandboxCfg));
+  const doctor = JSON.parse(cli("doctor", "--tier", "sandbox", "--config", sandboxPath, "--json"));
   assert.partialDeepStrictEqual(doctor, { ok: true, exitCode: 0, tier: "sandbox", checks: [{ id: "config", status: "pass" }] });
 });
 

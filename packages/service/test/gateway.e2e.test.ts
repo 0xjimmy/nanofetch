@@ -426,6 +426,7 @@ test("PoolCoordinator rejects the legacy HTTP collector without charging either 
     },
   });
   const settings = gatewayConfig(config, { collectorUrl: collector.url.href });
+  settings.approvedSources = [];
   settings.tracked = [{ policyHash, intervalSeconds: 3600 }];
   settings.pool = readPoolConfig(JSON.stringify({
     manifestDigest: "0x" + "aa".repeat(32), deploymentId: session.deploymentId,
