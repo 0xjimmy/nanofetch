@@ -73,18 +73,17 @@
   html { scroll-behavior: smooth; }
   .section-rail a { transition: color 160ms, background-color 160ms, border-color 160ms; }
   .page-content::before, .page-content::after { transition: opacity 150ms; }
-  @view-transition { navigation: auto; }
 
   .site-header { view-transition-name: site-header; }
   /* Separate snapshots keep the old scroll offset when the next page starts at the top. */
   .section-rail { view-transition-name: previous-rail; }
   :root[data-slide] .section-rail { view-transition-name: section-rail; }
-  :root[data-chapter] .docs-article { view-transition-name: previous-article; }
-  :root[data-chapter][data-slide] .docs-article { view-transition-name: docs-article; }
+  .docs-article { view-transition-name: previous-article; }
+  :root[data-slide] .docs-article { view-transition-name: docs-article; }
   ::view-transition { background-color: var(--background); }
   ::view-transition-group(site-header) { z-index: 3; animation: none; }
-  ::view-transition-old(site-header), :root[data-chapter]::view-transition-old(root) { display: none; }
-  ::view-transition-new(site-header), :root[data-chapter]::view-transition-new(root) {
+  ::view-transition-old(site-header), ::view-transition-old(root) { display: none; }
+  ::view-transition-new(site-header), ::view-transition-new(root) {
     animation: none;
     mix-blend-mode: normal;
   }
@@ -100,15 +99,12 @@
     --depart: 120ms cubic-bezier(.34,0,.66,.6) both;
     --arrive: 220ms cubic-bezier(.12,.72,.22,1) 80ms both;
   }
-  :root[data-slide]:not([data-chapter])::view-transition-old(root),
   ::view-transition-old(previous-article), ::view-transition-old(previous-rail) {
     animation: leave-page var(--depart);
     mix-blend-mode: normal;
   }
-  :root[data-slide]:not([data-chapter])::view-transition-new(root),
   ::view-transition-new(docs-article), ::view-transition-new(section-rail),
-  :root[data-enter]:not([data-chapter]) .page-content,
-  :root[data-enter][data-chapter] .docs-article,
+  :root[data-enter] .docs-article,
   :root[data-enter] .section-rail {
     animation: enter-page var(--arrive);
     mix-blend-mode: normal;

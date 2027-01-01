@@ -2,7 +2,7 @@ import { chapters } from "./routes/docs/page";
 
 // pagereveal can fire before the deferred client runs. Install this in the head
 // using only the static route list, never a request URL or user-supplied text.
-const order = ["/", "/feeds", "/playground", ...chapters.map(chapter => chapter.path), "/status"];
+const order = chapters.map(chapter => chapter.path);
 const script = `(() => {
   const order = ${JSON.stringify(order)};
   const root = document.documentElement;
@@ -18,35 +18,22 @@ const script = `(() => {
     if (!href) return -1;
     const url = new URL(href);
     if (url.origin !== location.origin) return -1;
-    const path = url.pathname.replace(/\\/$/, "") || "/";
-    return order.indexOf(path.startsWith("/feeds/") ? "/feeds" : path);
-  }
-  function chapterChange(from, to) {
-    const first = order.indexOf("/docs"), last = order.indexOf("/status");
-    return from >= first && from < last && to >= first && to < last && from !== to;
-  }
-  // Name the article on both sides of a chapter transition, before each snapshot.
-  function markChapter(transition) {
-    root.dataset.chapter = "";
-    transition?.finished.then(() => delete root.dataset.chapter);
+    return order.indexOf(url.pathname.replace(/\\/$/, ""));
   }
   addEventListener("pageswap", event => {
     const transition = event.viewTransition;
     if (!transition) return;
     const from = rank(location.href), to = rank(event.activation?.entry.url);
-    if (from === to) return transition.skipTransition();
+    if (from < 0 || to < 0 || from === to) return transition.skipTransition();
     delete root.dataset.slide;
-    if (chapterChange(from, to)) markChapter(transition);
   });
   function enter(previous, transition) {
     const from = rank(previous), to = rank(location.href);
-    delete root.dataset.chapter;
     if (from < 0 || to < 0 || from === to || matchMedia("(prefers-reduced-motion: reduce)").matches) {
       transition?.skipTransition();
       return;
     }
     const direction = from < to ? "forward" : "backward";
-    if (chapterChange(from, to)) markChapter(transition);
     if (transition) {
       root.dataset.slide = direction;
       transition.finished.then(() => delete root.dataset.slide);
@@ -55,7 +42,6 @@ const script = `(() => {
       addEventListener("animationend", function done(event) {
         if (event.animationName !== "enter-page") return;
         delete root.dataset.enter;
-        delete root.dataset.chapter;
         removeEventListener("animationend", done);
       });
     }
@@ -68,6 +54,10 @@ const script = `(() => {
   } else enter(document.referrer);
 })();`;
 
-export function NavigationScript() {
-  return <script data-navigation dangerouslySetInnerHTML={{ __html: script }} />;
+// Both documents must opt in. Only docs pages include this rule and the fallback.
+export function DocsNavigation() {
+  return <>
+    <style media="(prefers-reduced-motion: no-preference)">{'@view-transition { navigation: auto; }'}</style>
+    <script data-navigation dangerouslySetInnerHTML={{ __html: script }} />
+  </>;
 }

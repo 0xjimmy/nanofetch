@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Layout, ThemeSwitch } from "@/layout";
 import { catalogFeeds } from "./catalog";
 import { feedTitle } from "./feed-meta";
-import { NavigationScript } from "./navigation";
+import { DocsNavigation } from "./navigation";
 import { chapters, Docs } from "./routes/docs/page";
 import FeedDetail from "./routes/feeds/detail";
 import { loadFeedDetail, loadFeeds } from "./routes/feeds/data";
@@ -68,7 +68,7 @@ export default function createApp(assets: AssetMap<typeof entries>) {
     title: title + " · NanoFetch", styles: [assets.style],
     cache,
     head: <>
-      <Icons /><ThemeScript /><NavigationScript /><IslandClicks />
+      <Icons /><ThemeScript /><IslandClicks />
       <script type="speculationrules" data-hover dangerouslySetInnerHTML={{ __html: speculation }} />
       <link rel="preload" href="/fonts/inter-tight-latin.woff2" as="font" type="font/woff2" crossOrigin="anonymous" />
       <link rel="preload" href="/fonts/jetbrains-mono-latin.woff2" as="font" type="font/woff2" crossOrigin="anonymous" />
@@ -106,7 +106,9 @@ export default function createApp(assets: AssetMap<typeof entries>) {
       <Home feeds={await catalogFeeds()} />
     </Layout>));
   for (const [index, chapter] of chapters.entries()) {
-    app.get(chapter.path, page<string, Env>({ ...options(chapter.title), prerender: true }, c =>
+    const doc = options(chapter.title);
+    const head = <>{doc.head}<DocsNavigation /></>;
+    app.get(chapter.path, page<string, Env>({ ...doc, head, prerender: true }, c =>
       <Layout active="Docs" sections={chapter.sections.map(section => section.id)} sectionPrefix={`${index + 1}.`} {...layout()}>
         <Docs chapter={chapter} />
       </Layout>));
