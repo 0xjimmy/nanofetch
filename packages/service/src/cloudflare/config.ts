@@ -124,10 +124,37 @@ export interface WorkerEnv {
   PREVIEW_CACHE: KVNamespace;
   POOL_COORDINATOR: DurableObjectNamespace;
   NANOFETCH_GATEWAY_CONFIG?: unknown;
+  NANOFETCH_GATEWAY_CONFIG_PARTS?: string;
+  [key: `NANOFETCH_GATEWAY_CONFIG_PART_${number}`]: string | undefined;
   MPP_SECRET_KEY?: string;
   NANOFETCH_COLLECTOR_TOKEN?: string;
   NANOFETCH_FLEET_TOKEN?: string;
   NANOFETCH_POOL_CONFIG?: string;
+}
+
+export function readGatewayConfigEnv(
+  env: Pick<
+    WorkerEnv,
+    "NANOFETCH_GATEWAY_CONFIG" | "NANOFETCH_GATEWAY_CONFIG_PARTS" | `NANOFETCH_GATEWAY_CONFIG_PART_${number}` | "NANOFETCH_POOL_CONFIG"
+  >,
+): GatewayConfig {
+  if (env.NANOFETCH_GATEWAY_CONFIG !== undefined) {
+    return readGatewayConfig(env.NANOFETCH_GATEWAY_CONFIG, env.NANOFETCH_POOL_CONFIG);
+  }
+  const count = Number(env.NANOFETCH_GATEWAY_CONFIG_PARTS);
+  if (!Number.isSafeInteger(count) || count < 1 || count > 24) {
+    throw new Error("Missing NANOFETCH_GATEWAY_CONFIG binding.");
+  }
+  let encoded = "";
+  for (let i = 0; i < count; i++) {
+    const part = env[`NANOFETCH_GATEWAY_CONFIG_PART_${i}`];
+    if (typeof part !== "string" || !part) {
+      throw new Error("Missing NANOFETCH_GATEWAY_CONFIG binding.");
+    }
+    encoded += part;
+  }
+  const raw = new TextDecoder().decode(Uint8Array.from(atob(encoded), c => c.charCodeAt(0)));
+  return readGatewayConfig(raw, env.NANOFETCH_POOL_CONFIG);
 }
 
 export function readGatewayConfig(raw: unknown, pool?: string): GatewayConfig {
