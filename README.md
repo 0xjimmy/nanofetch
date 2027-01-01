@@ -85,6 +85,9 @@ See [packages/sdk/README.md](packages/sdk/README.md) and [docs/examples/policy.j
 
 ## Check the workspace
 
+Install Go, Rust with Cargo and rustfmt, and npm for the full suite.
+The pre-commit hook runs `pnpm check:local` on the staged files.
+
 ```sh
 pnpm install --frozen-lockfile
 pnpm hooks:install
@@ -93,11 +96,14 @@ pnpm check:local
 
 | Command | Scope |
 | --- | --- |
-| `pnpm check:local` | Pins, Go circuits, SDK, service, scripts, SST infra types, and local Worker smoke test (`scripts/smoke.ts`). |
+| `pnpm check:local` | Pins, Go circuits, SDK, service, scripts, SST types, local Worker smoke test, `check:nitro`, and `check:contracts`. |
+| `pnpm check:nitro` | Host scripts, Rust formatting, parent and enclave tests, and parent dependency isolation. |
+| `pnpm check:contracts` | EVM, Solana, and Stellar Protocol 30 tests, including the x402 demo. |
 | `pnpm check:app` | Fast SDK, service, scripts type-check, and local Worker smoke test (skips Go and SST). |
 | `pnpm nf sandbox --smoke-test` | Build the service and verify assets, SSR pages, health, feeds, D1, and error handling in local `workerd`. |
 
-GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs `verify` (`pnpm check:local`), `nitro` (`enclave` + `parent` feature isolation), and `contracts` (EVM, Solana, and Stellar Protocol 30 tests) on every PR and push to `v1` and `main`. Merging to `main` triggers [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml) after CI succeeds.
+[GitHub Actions](.github/workflows/ci.yml) runs `pnpm build` for pull requests, pushes to `main`, and manual runs.
+Only pushes to `main` upload the web and server artifacts for the [deployment workflow](.github/workflows/deploy.yml).
 
 ---
 

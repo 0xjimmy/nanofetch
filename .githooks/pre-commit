@@ -4,6 +4,8 @@ root=$(git rev-parse --show-toplevel)
 cd "$root"
 # Keep the constraint evaluator within a developer machine's memory budget.
 export GOMEMLIMIT=${GOMEMLIMIT:-3GiB}
+# Reuse compiled dependencies across staged snapshots.
+export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-"$root/.tmp/pre-commit-cargo"}
 if git diff --quiet && [[ -z $(git ls-files --others --exclude-standard) ]]; then
   pnpm install --frozen-lockfile --prefer-offline
   exec pnpm check:local
