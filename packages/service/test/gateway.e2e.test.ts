@@ -60,14 +60,15 @@ test("discovery reports public terms and empty feeds, and rejects ambiguous requ
   await using service = await bindings();
   const { request } = service;
   const client = createNanoFetchClient(transport(service));
-  assert.deepEqual(await client.getHealth(), { ok: true, ready: false, collector: "unconfigured", feeds: 27 });
+  assert.deepEqual(await client.getHealth(), { ok: true, ready: false, collector: "unconfigured", feeds: catalog.length });
   const access = await request("access", { headers: { Origin: allowedOrigin } });
   assert.equal(access.status, 200);
   assert.equal(access.headers.get("Cache-Control"), "no-store");
   assert.equal(access.headers.get("Access-Control-Allow-Origin"), allowedOrigin);
   assert.deepEqual(await access.json(), publicAccess(config));
   const feeds = await client.getFeeds();
-  assert.equal(feeds.length, 27);
+  assert.equal(feeds.length, catalog.length);
+  assert.ok(feeds.some(feed => feed.label === "Binance XLM/USDT spot last trade" && feed.intervalSeconds === 3600));
   assert.deepEqual(await client.getFeedSummaries(), feeds.map(feed => ({ feed, items: [] })));
   assert.deepEqual(await client.getPolicy(policyHash), policy);
   await failure(await request("sessions/" + registration.session.keyHash), 404, "SESSION_NOT_FOUND");
@@ -117,6 +118,90 @@ test("a failed collection releases quota, a retry spends once and revocation blo
   await failure(await request(history, { headers: key }), 429, "QUOTA_EXCEEDED");
   await db.prepare("UPDATE api_keys SET revoked = 1").run();
   await failure(await request(history, { headers }), 401, "INVALID_API_KEY");
+});
+
+test("x402 offers Base and Stellar, verifies exact terms and releases only confirmed purchases", async () => {
+  const network = "stellar:testnet";
+  const asset = "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA";
+  const payTo = "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF";
+  const transaction = "ab".repeat(32);
+  const calls: string[] = [];
+  let valid = true;
+  let unavailable = "";
+  const paid = { success: true, network, transaction };
+  let settlement = paid;
+  using server = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    async fetch(request) {
+      const path = new URL(request.url).pathname;
+      calls.push(path);
+      assert.equal(request.method, "POST");
+      assert.equal(request.headers.get("Authorization"), "Bearer test");
+      const body = await request.json();
+      assert.deepEqual(body, { x402Version: 2, paymentPayload: signed(body.paymentPayload.payload.transaction), paymentRequirements: accepted });
+      if (path === unavailable) return new Response(null, { status: 503 });
+      if (path === "/verify") return Response.json({ isValid: valid });
+      assert.equal(path, "/settle");
+      return Response.json(settlement);
+    },
+  });
+  const variant = structuredClone(config);
+  variant.gateway.payments.preset = "base-mainnet-usdc";
+  variant.gateway.payments.extraRails = [{
+    network, asset, recipient: payTo, facilitatorUrl: server.url.href, areFeesSponsored: true, bearerTokenEnv: "X402_TOKEN",
+  }];
+  variant.gateway.access.x402!.historyPage = { amount: "10000", expiresInSeconds: 120 };
+  const settings = gatewayConfig(variant, { recipient: privateKeyToAccount(generatePrivateKey()).address, rpcUrl: server.url.href });
+  await using service = await bindings({ settings });
+  Object.assign(service.env, { X402_TOKEN: "test" });
+  const response = await service.request(history);
+  await failure(response, 402, "PAYMENT_REQUIRED");
+  const { accepts, resource, x402Version } = parseX402Challenge(response.headers.get("Payment-Required")!);
+  assert.equal(x402Version, 2);
+  assert.equal(accepts.length, 2);
+  assert.equal(accepts[0]!.network, "eip155:8453");
+  assert.equal(accepts[0]!.amount, "10000");
+  const accepted = accepts[1]!;
+  assert.deepEqual(accepted, {
+    scheme: "exact", network, asset, payTo, amount: "100000", maxTimeoutSeconds: 120, extra: { areFeesSponsored: true },
+  });
+  function signed(transaction: string) {
+    return { x402Version, resource, accepted, payload: { transaction } };
+  }
+  const submit = (payment: unknown) => service.request(history, {
+    headers: { "Payment-Signature": btoa(JSON.stringify(payment)) },
+  });
+  const payment = signed("AAAA");
+  for (const patch of [
+    { network: "stellar:pubnet" }, { amount: "1" }, { payTo: asset }, { asset: payTo }, { scheme: "other" },
+    { extra: {} }, { maxTimeoutSeconds: 121 },
+  ]) await failure(await submit({ ...payment, accepted: { ...accepted, ...patch } }), 402, "INVALID_PAYMENT");
+  for (const patch of [{ resource: { url: origin } }, { x402Version: 1 }, { payload: { transaction: 1 } }]) {
+    await failure(await submit({ ...payment, ...patch }), 402, "INVALID_PAYMENT");
+  }
+  assert.deepEqual(calls, []);
+  valid = false;
+  await failure(await submit(payment), 402, "INVALID_PAYMENT");
+  assert.deepEqual(calls, ["/verify"]);
+  valid = true;
+  for (let i = 0; i < 2; i++) {
+    const result = await submit(payment);
+    assert.equal(result.status, 200);
+    assert.deepEqual(parsePaymentReceipt("x402", result.headers.get("Payment-Response")!), paid);
+  }
+  assert.deepEqual(calls, ["/verify", "/verify", "/settle", "/verify"]);
+  settlement = { ...paid, success: false };
+  await failure(await submit(signed("BBBB")), 402, "PAYMENT_REJECTED");
+  settlement = { ...paid, network: "stellar:pubnet" };
+  await failure(await submit(signed("CCCC")), 503, "SETTLEMENT_PENDING");
+  settlement = { ...paid, transaction: "0x" + transaction };
+  await failure(await submit(signed("DDDD")), 503, "SETTLEMENT_PENDING");
+  await failure(await submit(signed("DDDD")), 503, "SETTLEMENT_PENDING");
+  assert.deepEqual(calls.slice(-3), ["/verify", "/settle", "/verify"]);
+  unavailable = "/verify";
+  await failure(await submit(signed("EEEE")), 402, "INVALID_PAYMENT");
+  unavailable = "/settle";
+  await failure(await submit(signed("FFFF")), 503, "SETTLEMENT_PENDING");
 });
 
 test("x402 and MPP settle signed authorizations once and recover interrupted transfers from token events", async () => {
@@ -341,6 +426,7 @@ test("PoolCoordinator rejects the legacy HTTP collector without charging either 
     },
   });
   const settings = gatewayConfig(config, { collectorUrl: collector.url.href });
+  settings.approvedSources = [];
   settings.tracked = [{ policyHash, intervalSeconds: 3600 }];
   settings.pool = readPoolConfig(JSON.stringify({
     manifestDigest: "0x" + "aa".repeat(32), deploymentId: session.deploymentId,

@@ -20,7 +20,11 @@ function archive(c: Context<Api>) {
 
 function payment(c: Context<Api>) {
   const { SERVICE_DB: db, MPP_SECRET_KEY: mppSecretKey } = c.env;
-  return { db, config: c.var.config, request: c.req.raw, ...(mppSecretKey && { mppSecretKey }) };
+  const tokenFor = (name: string) => {
+    const value: unknown = Reflect.get(c.env, name);
+    return typeof value === "string" ? value : undefined;
+  };
+  return { db, config: c.var.config, request: c.req.raw, tokenFor, ...(mppSecretKey && { mppSecretKey }) };
 }
 
 const missing = () => error(404, "POLICY_NOT_FOUND", "Unknown policy hash.");

@@ -9,6 +9,7 @@ export interface PurchaseParams {
   db: D1Database;
   config: GatewayConfig;
   mppSecretKey?: string;
+  tokenFor?: (name: string) => string | undefined;
   request: Request;
   product: Product;
   terms: string;
@@ -64,7 +65,7 @@ async function authenticate(params: PurchaseParams): Promise<Identity | Response
   const count = [key, signature, auth].filter(value => value !== null).length;
   if (count > 1) return error(400, "INVALID_ACCESS", "Use one access method.");
   const offer = (method: Payment["method"]) => methods[method] && paymentOffer(
-    config.payments, method, methods[method][product], request.url, bind(params, method), mppSecretKey,
+    config.payments, method, methods[method][product], request.url, bind(params, method), mppSecretKey, params.tokenFor,
   );
   if (!count) {
     const headers = new Headers();
@@ -104,7 +105,7 @@ async function reserve(params: PurchaseParams, identity: Identity, retry: string
   const retryKey = retry && "retry:" + sha256(stringToBytes(JSON.stringify([buyer, retry])));
   const payment = identity.method === "api" ? null : identity.paymentId;
   // EIP-3009 consumes one nonce per payer, even if the payer signs different validity times.
-  const nonce = identity.method === "api" ? null : JSON.stringify([
+  const nonce = identity.method === "api" || !identity.authorization ? null : JSON.stringify([
     config.payments.network, config.payments.tokenAddress.toLowerCase(),
     identity.authorization.from, identity.authorization.nonce,
   ]);
@@ -184,6 +185,7 @@ async function reconcile(params: PurchaseParams, payment: Payment, row: Extract<
   const { db, config, stage } = params;
   const claim = { buyer: row.buyer, id: row.request_id };
   const { authorization, outcome }: Frozen = JSON.parse(row.settlement_json);
+  if (!authorization) return pending();
   const receipt = await checkSettled(config.payments, payment.method, authorization);
   if (!receipt) return pending();
   const records = await stage?.(outcome.body, claim) ?? [];

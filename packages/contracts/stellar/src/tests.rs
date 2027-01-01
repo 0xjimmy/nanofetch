@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 use sha3::Keccak256;
 use soroban_sdk::{
     testutils::{Address as _, Ledger},
-    Address,
+    Address, Bytes,
 };
 
 const DEPLOYMENT: [u8; 32] =
@@ -190,11 +190,15 @@ impl Signer {
         let mut raw = [0; 64];
         raw[16..32].copy_from_slice(&400000100u128.to_be_bytes());
         raw[56..].copy_from_slice(&(end - 400).to_be_bytes());
+        self.observation_payload(end, &raw)
+    }
+
+    fn observation_payload(&self, end: u64, payload: &[u8]) -> Observation {
         Observation {
             key_hash: self.key.clone(),
             started_at_ms: end - 300,
             observed_at_ms: end,
-            payload: BytesN::from_array(self.pk.env(), &raw),
+            payload: Bytes::from_slice(self.pk.env(), payload),
         }
     }
 
@@ -212,13 +216,15 @@ impl Signer {
             .chain_update(ISSUED.to_be_bytes())
             .chain_update(SESSION.expires_at_ms.to_be_bytes())
             .finalize();
+        let mut payload = std::vec![0; obs.payload.len() as usize];
+        obs.payload.copy_into_slice(&mut payload);
         let digest = Sha256::new()
             .chain_update(DOMAIN)
             .chain_update(id)
             .chain_update(feed)
             .chain_update(obs.started_at_ms.to_be_bytes())
             .chain_update(obs.observed_at_ms.to_be_bytes())
-            .chain_update(Keccak256::digest(obs.payload.to_array()))
+            .chain_update(Keccak256::digest(&payload))
             .finalize();
         let sk = self.sk.expanded_key();
         let signature = if random {
@@ -429,9 +435,10 @@ fn compare_read_only_verifiers() {
     let mut sig = BytesN::from_array(&env, raw[256..384].try_into().unwrap());
     let leaf = BytesN::from_array(&env, raw[384..].try_into().unwrap());
     let mut obs = signer.observation(NOW);
-    let mut payload = obs.payload.to_array();
+    let mut payload = [0u8; 64];
+    obs.payload.copy_into_slice(&mut payload);
     payload[56..].copy_from_slice(&obs.started_at_ms.to_be_bytes());
-    obs.payload = BytesN::from_array(&env, &payload);
+    obs.payload = Bytes::from_array(&env, &payload);
     let ml = signer.sign(&obs, FEED, DOMAIN, false);
     env.cost_estimate().budget().reset_tracker();
     let expected = client.verify_observation_mldsa65(&obs, &signer.pk, &ml, &signer.sibling);
@@ -461,7 +468,7 @@ fn shared_dual_key_vector_parity() {
         let hex = rest.split('"').next().expect("unterminated hex");
         assert_eq!(hex.len(), N * 2);
         let mut out = [0u8; N];
-        for (slot, pair) in out.iter_mut().zip(hex.as_bytes().chunks_exact(2)) {
+        for (slot, pair) in out.iter_mut().zip(hex.as_bytes().as_chunks::<2>().0) {
             let hi = (pair[0] as char).to_digit(16).unwrap() as u8;
             let lo = (pair[1] as char).to_digit(16).unwrap() as u8;
             *slot = (hi << 4) | lo;
@@ -485,7 +492,7 @@ fn shared_dual_key_vector_parity() {
     let sig_mldsa = BytesN::from_array(&env, &parse_hex::<3309>(result_part, "ml-dsa-65-v1"));
     let pk_bls = BytesN::from_array(&env, &parse_hex::<256>(session_part, "bls12381-g1-min-sig-v1"));
     let pk_mldsa = BytesN::from_array(&env, &parse_hex::<1952>(session_part, "ml-dsa-65-v1"));
-    let payload = BytesN::from_array(&env, &parse_hex::<64>(result_part, "payload"));
+    let payload = Bytes::from_array(&env, &parse_hex::<64>(result_part, "payload"));
 
     client.register(&key_hash, &SESSION, &BytesN::from_array(&env, proof));
     let obs = Observation {
@@ -507,4 +514,67 @@ fn shared_dual_key_vector_parity() {
         client.consume_price(&obs, &pk_mldsa, &sig_mldsa, &Some(leaf_bls)),
         expected
     );
+}
+
+fn curated_payload(price: u128) -> [u8; 32] {
+    let mut raw = [0; 32];
+    raw[16..].copy_from_slice(&price.to_be_bytes());
+    raw
+}
+
+#[test]
+fn consume_curated_uint128_payload() {
+    let env = Env::default();
+    let (client, signer) = registered(&env, 0);
+    let obs = signer.observation_payload(NOW, &curated_payload(400000100));
+    let sig = signer.sign(&obs, FEED, DOMAIN, false);
+    let expected = Price {
+        price: 400000100,
+        trade_time_ms: 0,
+        observed_at_ms: NOW,
+    };
+    assert_eq!(
+        client.verify_observation_mldsa65(&obs, &signer.pk, &sig, &signer.sibling),
+        expected
+    );
+    assert_eq!(
+        client.consume_price(&obs, &signer.pk, &sig, &signer.sibling),
+        expected
+    );
+    assert_eq!(client.latest(), Some(expected));
+}
+
+#[test]
+fn rejects_curated_payload_padding_and_lengths() {
+    let env = Env::default();
+    let (client, signer) = registered(&env, 0);
+    let mut padded = curated_payload(400000100);
+    padded[0] = 1;
+    let obs = signer.observation_payload(NOW, &padded);
+    let sig = signer.sign(&obs, FEED, DOMAIN, false);
+    assert_eq!(
+        client.try_consume_price(&obs, &signer.pk, &sig, &signer.sibling),
+        Err(Ok(Error::Encoding))
+    );
+    padded[0] = 0;
+    padded[15] = 1;
+    let obs = signer.observation_payload(NOW, &padded);
+    let sig = signer.sign(&obs, FEED, DOMAIN, false);
+    assert_eq!(
+        client.try_consume_price(&obs, &signer.pk, &sig, &signer.sibling),
+        Err(Ok(Error::Encoding))
+    );
+    for length in [0usize, 31, 33, 63, 65] {
+        let mut raw = std::vec![0; length];
+        if length >= 32 {
+            raw[16..32].copy_from_slice(&400000100u128.to_be_bytes());
+        }
+        let obs = signer.observation_payload(NOW, &raw);
+        let sig = signer.sign(&obs, FEED, DOMAIN, false);
+        assert_eq!(
+            client.try_consume_price(&obs, &signer.pk, &sig, &signer.sibling),
+            Err(Ok(Error::Encoding))
+        );
+    }
+    assert_eq!(client.latest(), None);
 }

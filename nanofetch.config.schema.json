@@ -249,6 +249,22 @@
             },
             "realm": { "type": "string" },
             "facilitatorUrl": { "type": "string" },
+            "extraRails": {
+              "type": "array", "maxItems": 2,
+              "items": {
+                "type": "object", "additionalProperties": false,
+                "required": ["network", "asset", "recipient", "facilitatorUrl"],
+                "properties": {
+                  "network": { "enum": ["stellar:testnet", "stellar:pubnet"] },
+                  "asset": { "type": "string", "pattern": "^C[A-Z2-7]{55}$" },
+                  "recipient": { "type": "string", "pattern": "^[GC][A-Z2-7]{55}$" },
+                  "facilitatorUrl": { "type": "string", "pattern": "^(https://|http://127[.]0[.]0[.]1[:/])[^\\s?#]+$" },
+                  "amount": { "type": "string", "pattern": "^[1-9][0-9]*$" },
+                  "areFeesSponsored": { "type": "boolean" },
+                  "bearerTokenEnv": { "type": "string", "pattern": "^X402_[A-Z0-9_]+$" }
+                }
+              }
+            },
             "rpcUrl": { "type": "string" }
           }
         },

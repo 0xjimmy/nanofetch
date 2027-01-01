@@ -15,7 +15,8 @@ import { withLocalBinPath } from "./nf/exec.ts";
 import { collectorHealthy, stageHosts } from "./nf/ops.ts";
 import { verifyRelease } from "./nf/release.ts";
 
-const worker = loadConfig("nanofetch.config.json").config;
+const loaded = loadConfig("nanofetch.config.json").config;
+const { deployment: _configuredDeployment, ...worker } = loaded;
 const pin = (byte: string) => `0x${byte.repeat(32)}` as const;
 const deployment = {
   name: "nitro-review",

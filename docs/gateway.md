@@ -17,7 +17,7 @@ A session can serve several collections, including different policies.
 
 The [Worker](../packages/service/src/cloudflare/worker.ts) sends `/api/*` through Hono to the [API handlers](../packages/service/src/routes/api/index.ts), backed by D1, private R2, KV (`PREVIEW_CACHE`), and the `PoolCoordinator` Durable Object under Wrangler.
 The web app reads public feed data through [`@nanofetch/sdk`](../packages/sdk/src/index.ts).
-The [initial D1 migration](../packages/service/migrations/0001_init.sql) defines the archive, purchase, and job tables.
+The [initial D1 migration](../packages/service/migrations/0000_init.sql) defines the archive, purchase, and job tables.
 Without `gateway.collectorUrl` or cryptographic verifiers configured, collection and verification fail closed (`503`). The sections below specify the full hosted gateway.
 
 ## Admission

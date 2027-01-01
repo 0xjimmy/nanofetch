@@ -19,7 +19,7 @@ SCRIPT
 chmod 700 /usr/local/sbin/nanofetch-credential
 if [[ $role == Collector ]]; then
   dnf install -y aws-nitro-enclaves-cli
-  printf 'memory_mib: %s\ncpu_count: %s\n' "$memory" "$cpus" >/etc/nitro_enclaves/allocator.yaml
+  printf -- '---\nmemory_mib: %s\ncpu_count: %s\n' "$memory" "$cpus" >/etc/nitro_enclaves/allocator.yaml
   systemctl enable --now nitro-enclaves-allocator.service
   cat >/etc/systemd/system/nanofetch-enclave.service <<UNIT
 [Unit]

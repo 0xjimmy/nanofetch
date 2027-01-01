@@ -1,4 +1,4 @@
-import { canonicalJson, type PaymentPrice } from "@nanofetch/sdk";
+import { canonicalJson, parseStrictJson, type PaymentPrice } from "@nanofetch/sdk";
 import { Challenge, Credential, Receipt } from "mppx";
 import { AuthorizationPayloadSchema, authorizationTypes, challengeHash } from "mppx/evm";
 import { evm, Mppx } from "mppx/server";
@@ -7,7 +7,7 @@ import {
   createPublicClient, formatUnits, getAddress, http, isAddress, isHex, keccak256, pad,
   recoverTypedDataAddress, sha256, toBytes, zeroAddress, type Hash,
 } from "viem";
-import type { GatewayPaymentConfig } from "./config.ts";
+import type { GatewayPaymentConfig, StellarX402Rail } from "./config.ts";
 
 type Method = "x402" | "mpp";
 type Authorization = Types.ExactEip3009Payload["authorization"];
@@ -19,7 +19,7 @@ export interface Payment {
   method: Method;
   buyer: string;
   paymentId: Hash;
-  authorization: Authorization;
+  authorization: Authorization | null;
   expiresAt: number;
   settle(): Promise<Settlement>;
 }
@@ -59,6 +59,56 @@ async function transfer(config: GatewayPaymentConfig, accepted: Types.PaymentReq
   return result;
 }
 
+function stellarOffer(rail: StellarX402Rail, price: PaymentPrice) {
+  const accepted = {
+    scheme: "exact", network: rail.network, asset: rail.asset, payTo: rail.recipient,
+    amount: rail.amount ?? String(BigInt(price.amount) * 10n), maxTimeoutSeconds: price.expiresInSeconds,
+    extra: { areFeesSponsored: rail.areFeesSponsored ?? false },
+  };
+  return { rail, accepted };
+}
+
+async function stellarPayment({ rail, accepted }: ReturnType<typeof stellarOffer>, transaction: string,
+  url: string, token?: string): Promise<Payment | undefined> {
+  if (!transaction || (rail.bearerTokenEnv && !token?.trim())) return;
+  const { network } = rail;
+  const paymentPayload = { x402Version: 2, accepted, resource: { url }, payload: { transaction } };
+  const body = JSON.stringify({ x402Version: 2, paymentPayload, paymentRequirements: accepted });
+  async function submit(action: "verify" | "settle") {
+    const response = await fetch(rail.facilitatorUrl.replace(/\/+$/, "") + "/" + action, {
+      method: "POST", redirect: "error", signal: AbortSignal.timeout(10_000), body,
+      headers: { "Content-Type": "application/json", ...(token && { Authorization: "Bearer " + token }) },
+    });
+    if (!response.ok) throw new Error("Stellar facilitator unavailable.");
+    return response.json();
+  }
+  const expiresAt = Date.now() + accepted.maxTimeoutSeconds * 1000;
+  const verified: unknown = await submit("verify");
+  if (!verified || typeof verified !== "object" || ("network" in verified && verified.network !== network) ||
+      ("amount" in verified && verified.amount !== accepted.amount)) return;
+  const verification = Types.VerifyResponseSchema.parse(verified);
+  if (!verification.isValid) return;
+  return {
+    method: "x402", buyer: "x402:" + network + ":" + sha256(toBytes(transaction)).slice(0, 18),
+    paymentId: sha256(toBytes(canonicalJson({ network, transaction }))), authorization: null, expiresAt,
+    async settle() {
+      try {
+        const result = Types.SettleResponseSchema.parse(await submit("settle"));
+        if (result.network !== network) return { outcome: "unknown" };
+        if (!result.success) return { outcome: "rejected" };
+        if (!/^[a-f0-9]{64}$/i.test(result.transaction) ||
+            (result.amount !== undefined && result.amount !== accepted.amount) ||
+            (result.payer !== undefined && verification.payer !== undefined && result.payer !== verification.payer)) {
+          return { outcome: "unknown" };
+        }
+        return { outcome: "success", receipt: Header.encodePaymentResponse(result) };
+      } catch {
+        return { outcome: "unknown" };
+      }
+    },
+  };
+}
+
 function mppServer(config: GatewayPaymentConfig, secretKey: string, accepted: Types.PaymentRequirements) {
   return Mppx.create({
     realm: config.realm, secretKey,
@@ -75,13 +125,14 @@ function mppServer(config: GatewayPaymentConfig, secretKey: string, accepted: Ty
 }
 
 export function paymentOffer(config: GatewayPaymentConfig, method: Method, price: PaymentPrice,
-  url: string, terms: string, secretKey?: string) {
+  url: string, terms: string, secretKey?: string, tokenFor?: (name: string) => string | undefined) {
   if (!isAddress(config.recipient, { strict: false }) || config.recipient === zeroAddress ||
       !isAddress(config.tokenAddress, { strict: false }) || config.tokenAddress === zeroAddress || !URL.canParse(config.facilitatorUrl) ||
       config.network !== `eip155:${config.chainId}` || price.network !== config.network || price.asset !== config.asset ||
       (price.recipient && price.recipient.toLowerCase() !== config.recipient.toLowerCase())) return;
 
   const accepted = requirements(config, price);
+  const stellar = method === "x402" ? (config.extraRails ?? []).map(rail => stellarOffer(rail, price)) : [];
   let mpp: ReturnType<typeof mppServer> | undefined;
   if (method === "mpp") {
     if (!secretKey?.trim()) return;
@@ -98,6 +149,12 @@ export function paymentOffer(config: GatewayPaymentConfig, method: Method, price
   };
 
   async function challenge(): Promise<[string, string]> {
+    // mppx validates challenges and signatures against an EVM-only schema.
+    if (stellar.length) {
+      const accepts = [accepted, ...stellar.map(offer => offer.accepted)];
+      const bytes = new TextEncoder().encode(JSON.stringify({ x402Version: 2, resource: { url }, accepts }));
+      return ["Payment-Required", btoa(String.fromCharCode(...bytes))];
+    }
     if (!mpp) return ["Payment-Required", Header.encodePaymentRequired({
       x402Version: 2, resource: { url }, accepts: [accepted],
     })];
@@ -121,6 +178,18 @@ export function paymentOffer(config: GatewayPaymentConfig, method: Method, price
       if (!Number.isFinite(expiresAt)) return;
       signed = { authorization, signature };
     } else {
+      if (stellar.length) {
+        const raw = parseStrictJson(Uint8Array.from(atob(header.replaceAll("-", "+").replaceAll("_", "/")), c => c.charCodeAt(0)));
+        if (raw && typeof raw === "object" && "payload" in raw && raw.payload &&
+            typeof raw.payload === "object" && "transaction" in raw.payload) {
+          if (typeof raw.payload.transaction !== "string" || !("x402Version" in raw) || raw.x402Version !== 2 ||
+              !("resource" in raw) || Types.ResourceInfoSchema.parse(raw.resource).url !== url || !("accepted" in raw)) return;
+          const offer = stellar.find(item => canonicalJson(item.accepted) === canonicalJson(raw.accepted));
+          if (!offer) return;
+          const name = offer.rail.bearerTokenEnv;
+          return stellarPayment(offer, raw.payload.transaction, url, name ? tokenFor?.(name) : undefined);
+        }
+      }
       const payment = Header.decodePaymentSignature(header);
       if (!("authorization" in payment.payload)) return;
       matches = payment.resource?.url === url && canonicalJson(payment.accepted) === canonicalJson(accepted);

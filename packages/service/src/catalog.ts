@@ -147,6 +147,13 @@ export const catalog: CatalogEntry[] = [
     example: [{ price: "50050.00000000", time: 1_800_000_000_000 }],
   },
   {
+    symbol: "XLM", label: "Binance XLM/USDT spot last trade", category: "Crypto", intervalSeconds: 3600,
+    provider: "Binance", unit: "USDT", keywords: ["Stellar", "Lumens", "XLMUSDT", "spot"],
+    policy: policy("https://data-api.binance.vision/api/v3/trades?symbol=XLMUSDT&limit=1",
+      price("lastPrice", "$[0].price"), freshness("$[0].time")),
+    example: [{ price: "0.25000000", time: 1_800_000_000_000 }],
+  },
+  {
     symbol: "BTCMARK", label: "Binance BTC/USDT perpetual mark", category: "Crypto", intervalSeconds: 10,
     provider: "Binance", unit: "USDT", keywords: ["Bitcoin", "BTCUSDT", "futures"],
     policy: policy("https://fapi.binance.com/fapi/v1/premiumIndex?symbol=BTCUSDT",
