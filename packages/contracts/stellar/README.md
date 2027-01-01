@@ -143,7 +143,25 @@ Fresh proofs can change the scalar reduction cost.
 | `register`, fresh dual key | Wasm | 70,932,356 | 1,911,874 |
 | `consume_price`, first write | Wasm | 3,425,979 | 1,412,530 |
 
-## Live Protocol 30 Testnet run
+## Live Protocol 30 Testnet runs
+
+### Live NanoFetch V1 (`https://nanofetch.dev` AWS Nitro + L4 CUDA → Stellar Protocol 30 Testnet)
+
+Verified end-to-end on Stellar Testnet Protocol 30 (2 Jan 2027) using `bun demo/live-v1.ts` against live [`https://nanofetch.dev`](https://nanofetch.dev) (real `c6g.large` AWS Nitro Enclave collector + ephemeral `g6.xlarge` L4 CUDA `2^22` Groth16 session prover, deployment `0x3719ada0379b347c8cbb207774a0e181573dd6c5bdc0198775e154dcd6db2a8e`, session `0xcbea0bdad24a10d757523b81ecc36e7b6cbe54e9704d0bf523ed21841ee674f2`, feed `XLM/USD perpetual mark` `0xd5551508efd40f8773ac72960a0451953c2bcb79f75ab6fb562c6bbcfc63bcdf`):
+
+| Step | Ledger | Fee charged | Record |
+| --- | ---: | ---: | --- |
+| Contract ID | — | — | [`CANAVFZUHRSBFSRUTQGXL5DI6VOCI22RB5NGCSV2CGMU24DPL27BWPWA`](https://stellar.expert/explorer/testnet/contract/CANAVFZUHRSBFSRUTQGXL5DI6VOCI22RB5NGCSV2CGMU24DPL27BWPWA) |
+| Wasm upload (`eec0d3...2e1f`, 15,793 B) | `6556564` | `3.0445377 XLM` | [`5e90d58d2442b15bcbafff34d389ee0fadfa891d4c10c105456ae946d20ed1ce`](https://stellar.expert/explorer/testnet/tx/5e90d58d2442b15bcbafff34d389ee0fadfa891d4c10c105456ae946d20ed1ce) |
+| Deploy (pinned to live Nitro `deploymentId`) | `6556565` | `0.0494748 XLM` | [`52bfbe489767f7e7b928d592328b5764c4630ab0e65331df3627b17fe3e8284b`](https://stellar.expert/explorer/testnet/tx/52bfbe489767f7e7b928d592328b5764c4630ab0e65331df3627b17fe3e8284b) |
+| x402 v2 sponsored `0.01 USDC` settlement (`https://nanofetch.dev`) | `6556566` | `0.0011729 XLM` (sponsored) | [`6b1a5abfdbb93f93f211d320625df8ba642658d36803447366d0162d18847be8`](https://stellar.expert/explorer/testnet/tx/6b1a5abfdbb93f93f211d320625df8ba642658d36803447366d0162d18847be8) |
+| `register` (`CAP-0059` real `2^22` Nitro Groth16 proof) | `6556567` | `0.0076238 XLM` | [`2f2ff95b8a6178c1c10d6abbf80b944e2023de658a8657328f1987dbdd159f53`](https://stellar.expert/explorer/testnet/tx/2f2ff95b8a6178c1c10d6abbf80b944e2023de658a8657328f1987dbdd159f53) |
+| Fail-closed RPC simulations | — | — | Rejected tampered ML-DSA-65 signature & rejected stale receipt (>60 s, `Error(Contract, #9)`) |
+| `consume_price` (`CAP-0087` ML-DSA-65 → `$0.10744000` XLM/USD) | `6556568` | `0.0052485 XLM` | [`5ed3e759cc5ed12bfd0789974e494b50c7a822572f83ba9f401e432aac4d0129`](https://stellar.expert/explorer/testnet/tx/5ed3e759cc5ed12bfd0789974e494b50c7a822572f83ba9f401e432aac4d0129) |
+
+On-chain `latest()` verified after live settlement: `price = 10744000` (`$0.10744000` XLM/USD), `observed_at_ms = 1798806455879`, `trade_time_ms = 0`. Note: the initial `v1-2027-01-01` `2^22` Groth16 keys use a fast single-contributor bootstrap setup; upgrading to the formal multi-party Filecoin `challenge_19` Powers-of-Tau ceremony is tracked in [#63](https://github.com/0xjimmy/nanofetch/issues/63).
+
+### Standalone disposable Testnet demo (`bun demo/testnet.ts`)
 
 Verified end-to-end on Stellar Testnet Protocol 30 (1 Jan 2027) using `bun demo/testnet.ts`:
 

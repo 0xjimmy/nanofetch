@@ -100,6 +100,7 @@ export const catalog: CatalogEntry[] = [
     { symbol: "ETH", name: "Ethereum", id: 0, mark: "1593.19" },
     { symbol: "SOL", name: "Solana", id: 2, mark: "61.512" },
     { symbol: "BNB", name: "Binance Coin", id: 25, mark: "468.4751" },
+    { symbol: "XLM", name: "Stellar", id: 119, mark: "0.10731" },
   ]),
   ...perpetuals("FX", [
     { symbol: "EUR", name: "Euro", pair: "EUR/USD", id: 96, mark: "1.07193" },
@@ -145,13 +146,6 @@ export const catalog: CatalogEntry[] = [
     policy: policy("https://data-api.binance.vision/api/v3/trades?symbol=BTCUSDT&limit=1",
       price("lastPrice", "$[0].price"), freshness("$[0].time")),
     example: [{ price: "50050.00000000", time: 1_800_000_000_000 }],
-  },
-  {
-    symbol: "XLM", label: "Binance XLM/USDT spot last trade", category: "Crypto", intervalSeconds: 3600,
-    provider: "Binance", unit: "USDT", keywords: ["Stellar", "Lumens", "XLMUSDT", "spot"],
-    policy: policy("https://data-api.binance.vision/api/v3/trades?symbol=XLMUSDT&limit=1",
-      price("lastPrice", "$[0].price"), freshness("$[0].time")),
-    example: [{ price: "0.25000000", time: 1_800_000_000_000 }],
   },
   {
     symbol: "BTCMARK", label: "Binance BTC/USDT perpetual mark", category: "Crypto", intervalSeconds: 10,
