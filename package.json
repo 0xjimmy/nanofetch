@@ -18,7 +18,9 @@
     "check": "pnpm check:pins && pnpm -r check && tsc -p tsconfig.scripts.json --noEmit && node --test scripts/*.test.ts",
     "check:app": "pnpm --dir packages/sdk check && pnpm --dir packages/service check && tsc -p tsconfig.scripts.json --noEmit && node scripts/smoke.ts",
     "check:infra": "tsc -p tsconfig.infra.json --noEmit",
-    "check:local": "pnpm check && pnpm sst:install && pnpm check:infra && node scripts/smoke.ts",
+    "check:nitro": "bash scripts/check-nitro.sh",
+    "check:contracts": "bash scripts/check-contracts.sh",
+    "check:local": "pnpm check && pnpm sst:install && pnpm check:infra && node scripts/smoke.ts && pnpm check:nitro && pnpm check:contracts",
     "hooks:install": "bash scripts/install-hooks.sh",
     "sst:install": "sst install",
     "nf": "node scripts/nf.ts"

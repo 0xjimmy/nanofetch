@@ -3,7 +3,7 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main, v1]
+    branches: [main]
   workflow_dispatch:
 
 concurrency:
@@ -11,8 +11,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  verify:
-    name: Check workspace, infrastructure and local Worker
+  build:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -28,18 +27,13 @@ jobs:
         with:
           bun-version: "1.5.0"
 
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: packages/circuits/go.mod
-          cache-dependency-path: packages/circuits/go.sum
-
       - name: Install workspace dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Check workspace
-        run: pnpm check:local
+      - name: Build the service
+        run: pnpm build
 
-      - name: Save the checked web build for deployment
+      - name: Save the web build for deployment
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@v4
         with:
@@ -56,52 +50,3 @@ jobs:
           path: packages/service/dist/server
           if-no-files-found: error
           retention-days: 3
-
-  nitro:
-    name: Check both collector targets
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    defaults:
-      run:
-        working-directory: packages/tee
-    steps:
-      - uses: actions/checkout@v4
-      - name: Check host scripts and feature isolation
-        run: |
-          bash -n deploy/host.sh
-          bash -n deploy/build.sh
-          cargo fmt --check
-          cargo test --locked --no-default-features --features parent
-          cargo test --locked --no-default-features --features enclave
-          if cargo tree --locked --no-default-features --features parent -e normal | grep -E 'blst |ml-dsa |rustls |aws-nitro-enclaves-nsm-api '; then
-            echo "Parent includes measured dependencies"
-            exit 1
-          fi
-
-  contracts:
-    name: Check EVM, Solana and Stellar contracts
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version-file: .node-version
-
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: "1.5.0"
-
-      - name: Test EVM verifier and registry contracts
-        run: |
-          npm --prefix packages/contracts/evm ci
-          npm --prefix packages/contracts/evm test
-
-      - name: Test Solana verifier library
-        run: cargo test --manifest-path packages/contracts/svm/Cargo.toml --locked
-
-      - name: Test Stellar Protocol 30 contract and x402 demo
-        run: |
-          cargo test --manifest-path packages/contracts/stellar/Cargo.toml --locked
-          (cd packages/contracts/stellar/demo && bun install --frozen-lockfile && bun test)

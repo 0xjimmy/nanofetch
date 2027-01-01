@@ -78,7 +78,7 @@ The other two files contain public BLS data and sibling hashes.
 Each run uploads the Wasm file, deploys a new contract, and registers a fresh session.
 The buyer pays the XLM transaction fees and has revocation authority.
 The script checks the Testnet passphrase and Protocol 30 before deployment.
-It rejects a transaction fee above 1 XLM per contract operation.
+It caps fees at 5 XLM for the one-time Wasm upload and 1 XLM per contract operation.
 
 The buyer and seller exchange HTTP requests and responses in one Bun process.
 The [payment adapter](demo/payment.ts) uses x402 v2 and checks the asset, network, payee, and exact amount before signing.
@@ -131,3 +131,19 @@ Fresh proofs can change the scalar reduction cost.
 | `verify_observation_bls` | Native | 26,897,512 | 220,702 |
 | `register`, fresh dual key | Wasm | 70,932,356 | 1,911,874 |
 | `consume_price`, first write | Wasm | 3,425,979 | 1,412,530 |
+
+## Live Protocol 30 Testnet run
+
+Verified end-to-end on Stellar Testnet Protocol 30 (1 Jan 2027) using `bun demo/testnet.ts`:
+
+| Step | Ledger | Fee charged | Record |
+| --- | ---: | ---: | --- |
+| Contract ID | — | — | [`CBIKWTSUPR6HOBE64X3JMLPLL22VJDNPOBWTBQT5K22AS3JXX4D4FF5K`](https://stellar.expert/explorer/testnet/contract/CBIKWTSUPR6HOBE64X3JMLPLL22VJDNPOBWTBQT5K22AS3JXX4D4FF5K) |
+| Wasm upload (`c5b3e1...c566`, 15,432 B) | `6554622` | `2.9847327 XLM` | [`5d2c197d0f9407951cc2c60d50fb34ecba8697e911e0e0e4ebdc34735e4d5a6f`](https://stellar.expert/explorer/testnet/tx/5d2c197d0f9407951cc2c60d50fb34ecba8697e911e0e0e4ebdc34735e4d5a6f) |
+| Deploy | `6554623` | `0.0494748 XLM` | [`e0fd084992f4f6ffb1a27565ec4494a654e4cc8cc191736a6107358d8e3900c0`](https://stellar.expert/explorer/testnet/tx/e0fd084992f4f6ffb1a27565ec4494a654e4cc8cc191736a6107358d8e3900c0) |
+| `register` (`CAP-0059` Groth16 BLS12-381) | `6554624` | `0.0076238 XLM` | [`a3dd608fba719cf2404cc32fde8d88e91a1a22345f38ff910096d3eaa6454697`](https://stellar.expert/explorer/testnet/tx/a3dd608fba719cf2404cc32fde8d88e91a1a22345f38ff910096d3eaa6454697) |
+| Fail-closed RPC simulations | — | — | Rejected tampered ML-DSA-65 signature & rejected stale receipt (>30 s, `Error(Contract, #9)`) |
+| x402 v2 sponsored `0.01 USDC` settlement | `6554627` | `0.0011730 XLM` (sponsored) | [`9a74792631e5d237d9fe88e64ad096fd0d42d669bdb9a3d1634cd24ca45487ac`](https://stellar.expert/explorer/testnet/tx/9a74792631e5d237d9fe88e64ad096fd0d42d669bdb9a3d1634cd24ca45487ac) |
+| `consume_price` (`CAP-0087` ML-DSA-65 → `400000100`) | `6554628` | `0.0052585 XLM` | [`a4d5f35f0b2c5576a5a5ab2450e55eff17101f330ab95007afde28043bf874c7`](https://stellar.expert/explorer/testnet/tx/a4d5f35f0b2c5576a5a5ab2450e55eff17101f330ab95007afde28043bf874c7) |
+
+On-chain `latest()` verified after settlement: `price = 400000100`, `observed_at_ms = 1798796798000`, `trade_time_ms = 1798796797700`; seller received `0.0100000 USDC`.

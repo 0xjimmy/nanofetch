@@ -20,7 +20,10 @@ The Worker and consumers verify the registration proof and the signed receipts.
 
 Follow the [workspace instructions](README.md#check-the-workspace). Install the hook with `pnpm hooks:install`.
 The hook installs the frozen lockfile and runs `pnpm check:local` on the staged tree.
-This command runs `pnpm check`, `pnpm sst:install`, `pnpm check:infra`, and the local Worker smoke test.
+This command runs `pnpm check`, `pnpm sst:install`, `pnpm check:infra`, the local Worker smoke test,
+`pnpm check:nitro`, and `pnpm check:contracts`.
+GitHub CI builds the service for pull requests, pushes to `main`, and manual runs.
+Only pushes to `main` upload deployment artifacts.
 To build and test the Worker separately, run `pnpm nf sandbox --smoke-test`.
 
 Edit the variant in `nanofetch.config.json`. The CLI and SST use the [same loader](scripts/nf/config.ts).

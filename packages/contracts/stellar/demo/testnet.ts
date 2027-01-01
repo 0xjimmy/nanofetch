@@ -50,10 +50,12 @@ async function main() {
       .setTimeout(90)
       .build();
   }
-  async function submit(name: string, op: xdr.Operation) {
+  async function submit(name: string, op: xdr.Operation, maxFeeStroops = 10_000_000n) {
     step = name;
     const tx = await server.prepareTransaction(await build(op));
-    if (BigInt(tx.fee) > 10_000_000n) throw new Error("Fee exceeds 1 XLM");
+    if (BigInt(tx.fee) > maxFeeStroops) {
+      throw new Error(`Fee ${tx.fee} exceeds cap ${maxFeeStroops}`);
+    }
     tx.sign(payer);
     const sent = await server.sendTransaction(tx);
     if (sent.status !== "PENDING") throw new Error("Submission failed");
@@ -71,7 +73,8 @@ async function main() {
   ).bytes();
   const address = Address.fromString(payer.publicKey());
   const args = prepare(address, await clock());
-  const hash = await submit("upload", Operation.uploadContractWasm({ wasm }));
+  // Uploading a 15 KB Wasm pays one-time Soroban ledger rent (~3.5 XLM on Testnet).
+  const hash = await submit("upload", Operation.uploadContractWasm({ wasm }), 50_000_000n);
   const wasmHash: unknown = scValToNative(hash);
   if (!(wasmHash instanceof Uint8Array) || wasmHash.length !== 32) throw new Error("Invalid Wasm hash");
   const deployed = await submit(

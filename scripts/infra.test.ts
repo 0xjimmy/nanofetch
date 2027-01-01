@@ -126,29 +126,50 @@ test("dependencies require exact versions or known workspace links", () => {
 const ci = parse(readFileSync(".github/workflows/ci.yml", "utf8"));
 const deploy = parse(readFileSync(".github/workflows/deploy.yml", "utf8"));
 
-test("CI checks pull requests and pushes to main and v1. Only main pushes upload deployment artifacts", () => {
-  assert.deepEqual(ci.on.push.branches, ["main", "v1"]);
-  assert.equal(ci.on.pull_request, null);
-  let uploads = 0;
-  for (const step of ci.jobs.verify.steps) {
-    if (step.uses?.startsWith("actions/upload-artifact@")) {
-      assert.equal(step.if, "github.event_name == 'push' && github.ref == 'refs/heads/main'");
-      uploads++;
-    }
+test("CI builds the service and uploads both artifacts only on pushes to main", () => {
+  assert.equal(ci.name, "CI");
+  assert.deepEqual(ci.on, { pull_request: null, push: { branches: ["main"] }, workflow_dispatch: null });
+  assert.deepEqual(Object.keys(ci.jobs), ["build"]);
+  const steps = ci.jobs.build.steps;
+  assert.deepEqual(steps.map((step: { uses?: string; run?: string }) => step.uses?.split("@")[0] ?? step.run), [
+    "actions/checkout", "actions/setup-node", "pnpm/action-setup", "oven-sh/setup-bun",
+    "pnpm install --frozen-lockfile", "pnpm build",
+    "actions/upload-artifact", "actions/upload-artifact",
+  ]);
+  for (const [step, name, directory] of [[steps[6], "web", "public"], [steps[7], "server", "server"]]) {
+    assert.equal(step.if, "github.event_name == 'push' && github.ref == 'refs/heads/main'");
+    assert.deepEqual(step.with, {
+      name: name + "-${{ github.sha }}",
+      path: `packages/service/dist/${directory}`,
+      "if-no-files-found": "error",
+      "retention-days": 3,
+    });
   }
-  assert.equal(uploads, 2);
-  const nitroRun = ci.jobs.nitro.steps.map((step: { run?: string }) => step.run ?? "").join("\n");
-  assert.match(nitroRun, /blst \|ml-dsa \|rustls \|aws-nitro-enclaves-nsm-api /);
-  const contractRun = ci.jobs.contracts.steps.map((step: { run?: string }) => step.run ?? "").join("\n");
-  assert.match(contractRun, /packages\/contracts\/evm test/);
-  assert.match(contractRun, /packages\/contracts\/svm\/Cargo\.toml --locked/);
-  assert.match(contractRun, /packages\/contracts\/stellar\/Cargo\.toml --locked/);
-  assert.match(contractRun, /packages\/contracts\/stellar\/demo && bun install --frozen-lockfile && bun test/);
+  assert.deepEqual(deploy.on.workflow_run.workflows, [ci.name]);
   assert.deepEqual(deploy.on.workflow_run.branches, ["main"]);
   const commands = deploy.jobs.deploy.steps.map((step: { run?: string }) => step.run).join("\n");
   assert.match(commands, /nf doctor --tier hosted .*--json[\s\S]*nf deploy .*--stop-after-verify/);
   assert.equal(deploy.jobs.deploy.needs, "revision");
   assert.equal(deploy.jobs.deploy.if, "needs.revision.outputs.deploy == 'true'");
+});
+
+test("local checks test both Nitro targets, parent isolation, and all contracts", () => {
+  const { scripts } = JSON.parse(readFileSync("package.json", "utf8"));
+  assert.deepEqual(scripts["check:local"].split(" && "), [
+    "pnpm check", "pnpm sst:install", "pnpm check:infra", "node scripts/smoke.ts", "pnpm check:nitro", "pnpm check:contracts",
+  ]);
+  assert.equal(scripts["check:nitro"], "bash scripts/check-nitro.sh");
+  const nitro = readFileSync("scripts/check-nitro.sh", "utf8");
+  assert.match(nitro, /cargo test --locked --no-default-features --features parent/);
+  assert.match(nitro, /cargo test --locked --no-default-features --features enclave/);
+  assert.match(nitro, /cargo tree --locked --no-default-features --features parent -e normal/);
+  assert.match(nitro, /blst \|ml-dsa \|rustls \|aws-nitro-enclaves-nsm-api /);
+  assert.equal(scripts["check:contracts"], "bash scripts/check-contracts.sh");
+  const contracts = readFileSync("scripts/check-contracts.sh", "utf8");
+  assert.match(contracts, /npm --prefix packages\/contracts\/evm test/);
+  assert.match(contracts, /packages\/contracts\/svm\/Cargo\.toml --locked/);
+  assert.match(contracts, /packages\/contracts\/stellar\/Cargo\.toml --locked/);
+  assert.match(contracts, /packages\/contracts\/stellar\/demo && bun install --frozen-lockfile && bun run tsc && bun test/);
 });
 
 test("deploy fetches the release before doctor and deployment", () => {
