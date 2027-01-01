@@ -145,6 +145,13 @@ jobs:
         run: pnpm nf deploy --stage "$STAGE" --stop-after-verify --json | tee deploy-result.json
         shell: bash
 
+      - name: Start and verify the production collector
+        if: env.STAGE == 'production'
+        run: |
+          if [[ "$(jq -r '.ec2StoppedAfterVerify' deploy-result.json)" == true ]]; then
+            pnpm nf fleet start --stage "$STAGE" --yes
+          fi
+
       - name: Write deployment summary
         if: always() && hashFiles('deploy-result.json') != ''
         run: |
@@ -152,7 +159,7 @@ jobs:
             echo "### NanoFetch deployment ($STAGE)"
             echo "| Field | Value |"
             echo "| --- | --- |"
-            echo "| Success | $(jq -r '.ok' deploy-result.json) |"
+            echo "| Job status | ${{ job.status }} |"
             echo "| Worker | $(jq -r '.workerUrl // "n/a"' deploy-result.json) |"
             echo "| Collector | $(jq -r '.collectorUrl // "n/a"' deploy-result.json) |"
             echo "| Release | $(jq -r '.manifestDigest // "n/a"' deploy-result.json) |"
