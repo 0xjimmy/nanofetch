@@ -206,7 +206,11 @@ test("deploy fetches the release before doctor and deployment", () => {
     RELEASE_BUNDLE_SHA256: "${{ vars.RELEASE_BUNDLE_SHA256 || secrets.RELEASE_BUNDLE_SHA256 }}",
   });
   assert.match(commands[fetch + 1], /^pnpm nf doctor /);
-  assert.ok(commands.findIndex((run: string) => run.startsWith("pnpm nf deploy ")) > fetch + 1);
+  const deployIndex = commands.findIndex((run: string) => run.startsWith("pnpm nf deploy "));
+  assert.ok(deployIndex > fetch + 1);
+  const start = steps[deployIndex + 1];
+  assert.equal(start.if, "env.STAGE == 'production'");
+  assert.match(start.run, /if .*\.ec2StoppedAfterVerify.* == true .*then\s+pnpm nf fleet start --stage "\$STAGE" --yes\s+fi/);
 });
 
 for (const name of ["deploy", "destroy"]) {
