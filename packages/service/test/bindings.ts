@@ -57,7 +57,7 @@ export async function bindings({
   const { env, dispose } = await platform(settings, coordinator);
   try {
     const db = env.SERVICE_DB;
-    const sql = (await Promise.all(["0001_init.sql", "0002_pool.sql"].map(file => Bun.file(join(root, "migrations", file)).text()))).join("\n");
+    const sql = await Bun.file(join(root, "migrations", "0000_init.sql")).text();
     await db.batch(sql.split(";").filter(s => s.trim()).map(s => db.prepare(s)));
     const api = createApiApp();
     const worker: WorkerEnv = Object.assign(env, {

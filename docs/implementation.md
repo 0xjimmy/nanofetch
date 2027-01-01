@@ -59,7 +59,7 @@ nanofetch/
 │   │       ├── client.ts          HTTP client and response checks
 │   │       └── verify.ts          Policy hash, ABI decoder, and receipt checks
 │   └── service/                   Cloudflare Worker and web app
-│       ├── migrations/0001_init.sql
+│       ├── migrations/0000_init.sql
 │       ├── public/                Static images
 │       ├── tooling/               Bun build, dev server, UI installer, and Preact runtime
 │       └── src/

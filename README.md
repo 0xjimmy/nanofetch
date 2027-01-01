@@ -11,33 +11,20 @@ One session proof certifies a 24-hour dual-key bundle (`BLS12-381` + post-quantu
 
 ## Architecture
 
-```text
-  Public HTTPS Origin
-          │ TLS 1.3
-          ▼
-  ┌───────────────────────────────────────────────────────────┐
-  │  AWS Nitro Enclave  (measured PCR0–PCR2 + pinned CA root) │
-  │  • Generates 2 volatile keys on boot (24h TTL):           │
-  │      bls12381-g1-min-sig-v1  +  ml-dsa-65-v1 (FIPS 204)   │
-  │  • Commits both into 32 B keyHash (keyset-v1)             │
-  │  • Runs bounded policy DSL + freshness guards → ABI bytes │
-  │  • Signs every observation with BOTH keys (~1.2 ms)       │
-  └──────────────┬──────────────────────────┬─────────────────┘
-                 │ boot evidence (1× / 24h) │ signed receipt
-                 ▼                          ▼
-  ┌──────────────────────────┐   ┌────────────────────────────┐
-  │ Ephemeral Prover (EC2 L4)│   │ Cloudflare Worker Gateway  │
-  │ • 2^22 gnark Groth16     │   │ • Hono API, D1, R2, KV, DO │
-  │ • 576 B proof (~4.7 s)   │   │ • x402 / MPP / API keys    │
-  │ • Per-proof-type modular │   │ • Verifies hybrid receipts │
-  └──────────────┬───────────┘   └──────────────┬─────────────┘
-                 └──────────────┬───────────────┘
-                                ▼
-    Verify once per session, then check receipts anywhere:
-    • Base (EVM)       — EIP-2537 BLS12-381 + immutable per-proof-type SessionRegistry
-    • Solana (SVM)     — SIMD-0388 BLS12-381 (<1,232 B tx with keyset-v1)
-    • Stellar (P30)    — CAP-0059 Groth16 + CAP-0087 native PQ ML-DSA-65
-    • SDK / Browser    — Explicit sigSuite & proofScheme selection (no silent defaults)
+```mermaid
+flowchart TD
+    Origin["Public HTTPS Origin"] -->|"TLS 1.3"| Enclave["AWS Nitro Enclave (PCR0-PCR2 + pinned CA)\nVolatile 24h keyset-v1: BLS12-381 + ML-DSA-65\nPolicy DSL + freshness guards -> ABI bytes\nDual-signs every observation (~1.2 ms)"]
+
+    Enclave -->|"Boot evidence (1x / 24h)"| Prover["Ephemeral Prover (EC2 L4 Spot)\n2^22 gnark Groth16 + ICICLE CUDA\n576 B proof (~4.7 s) · per-proof-type modular"]
+    Enclave -->|"Dual-signed receipt"| Gateway["Cloudflare Worker Gateway\nHono API · D1 · R2 · KV · PoolCoordinator DO\nx402 / MPP / API keys · hybrid verification"]
+
+    Prover --> Verify["Register Once per Session, Verify Receipts Anywhere"]
+    Gateway --> Verify
+
+    Verify --> EVM["Base (EVM)\nEIP-2537 BLS12-381\nImmutable SessionRegistry"]
+    Verify --> SVM["Solana (SVM)\nSIMD-0388 BLS12-381\n839 B tx with keyset-v1"]
+    Verify --> Stellar["Stellar (Protocol 30)\nCAP-0059 Groth16\nCAP-0087 native PQ ML-DSA-65"]
+    Verify --> SDK["SDK / Browser\nExplicit sigSuite & proofScheme\nBLS12-381, ML-DSA-65, or Hybrid"]
 ```
 
 1. **Boot once per 24h:** The Nitro enclave generates a volatile `BLS12-381` + `ML-DSA-65` key pair, binds both into a 32-byte `keyHash` (`keyset-v1`), and requests a Nitro attestation.

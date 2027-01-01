@@ -48,7 +48,7 @@ The Worker runs the exact same production code path locally and remotely, config
 | `src/routes/` | Hono `/api/*` handlers, global KV preview, web pages, and playground verifier worker |
 | `src/ui/` | Layout, copied `0xjimmy/preact` components, helpers, and styles |
 | `tooling/` | Bun build, dev server, Preact runtime, and UI installer |
-| `migrations/0001_init.sql` | Initial D1 schema |
+| `migrations/0000_init.sql` | Initial D1 schema |
 
 Run `pnpm build` to write assets and static pages to `dist/public` and the Fetch handler to `dist/server/index.js`.
 Run `pnpm test` for SDK, service, and infra suites. Run `pnpm check:local` for full workspace, SST, and Worker smoke checks.

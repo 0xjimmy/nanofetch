@@ -1,11 +1,3 @@
--- Keep the unpinned archive separate. Its records cannot establish trust in a new release.
-ALTER TABLE archive_cursors RENAME TO unscoped_archive_cursors;
-ALTER TABLE observations RENAME TO unscoped_observations;
-ALTER TABLE policies RENAME TO unscoped_policies;
-ALTER TABLE sessions RENAME TO unscoped_sessions;
-ALTER TABLE jobs RENAME TO unscoped_jobs;
-ALTER TABLE publications RENAME TO unscoped_publications;
-
 CREATE TABLE policies (
   scope TEXT NOT NULL,
   policy_hash BLOB NOT NULL CHECK (length(policy_hash) = 32),
@@ -49,6 +41,38 @@ CREATE TABLE archive_cursors (
   UNIQUE (terms, snapshot, id)
 );
 
+CREATE TABLE api_keys (
+  id TEXT PRIMARY KEY NOT NULL,
+  label TEXT NOT NULL,
+  key_hash TEXT NOT NULL UNIQUE,
+  revoked INTEGER NOT NULL DEFAULT 0 CHECK (revoked IN (0, 1)),
+  created_at_ms INTEGER NOT NULL CHECK (created_at_ms > 0)
+);
+
+CREATE TABLE purchases (
+  buyer TEXT NOT NULL,
+  request_id TEXT NOT NULL,
+  terms TEXT NOT NULL,
+  retry_key TEXT,
+  payment_id TEXT UNIQUE,
+  status TEXT NOT NULL CHECK (status IN ('pending', 'settling', 'success')),
+  reserved_ms INTEGER NOT NULL CHECK (reserved_ms > 0),
+  lease_until_ms INTEGER,
+  settlement_json TEXT,
+  outcome_object TEXT,
+  PRIMARY KEY (buyer, request_id),
+  UNIQUE (buyer, retry_key)
+);
+CREATE INDEX purchases_quota ON purchases(buyer, reserved_ms);
+
+CREATE TABLE purchase_claims (
+  claim TEXT PRIMARY KEY NOT NULL,
+  buyer TEXT NOT NULL,
+  request_id TEXT NOT NULL,
+  FOREIGN KEY (buyer, request_id) REFERENCES purchases(buyer, request_id) ON DELETE CASCADE
+);
+CREATE INDEX purchase_claims_owner ON purchase_claims(buyer, request_id);
+
 CREATE TABLE jobs (
   scope TEXT NOT NULL,
   job_id TEXT NOT NULL,
@@ -78,6 +102,10 @@ CREATE TABLE publications (
   failure TEXT,
   PRIMARY KEY (scope, chain, registry, key_hash),
   FOREIGN KEY (scope, key_hash) REFERENCES sessions(scope, key_hash)
+);
+
+CREATE TABLE paused_feeds (
+  policy_hash TEXT PRIMARY KEY NOT NULL
 );
 
 CREATE TABLE schedules (
