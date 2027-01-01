@@ -4,8 +4,8 @@ import { Ajv2020 } from "ajv/dist/2020.js";
 import schema from "../../nanofetch.config.schema.json" with { type: "json" };
 import { getAddress, isAddress, zeroAddress, type Address, type Hash } from "viem";
 import { parseAccess, parseStrictJson, type AccessMethods, type PublicAccess } from "@nanofetch/sdk";
-import type {
-  GatewayConfig, GatewayLimits, GatewayPaymentConfig, PaymentPresetId,
+import {
+  validStellarRails, type GatewayConfig, type GatewayLimits, type GatewayPaymentConfig, type PaymentPresetId,
 } from "../../packages/service/src/cloudflare/config.ts";
 import { findRepoRoot } from "./exec.ts";
 
@@ -22,7 +22,7 @@ export interface CustomPaymentAssetConfig {
   eip712Version: string;
 }
 
-type PaymentNetwork = Omit<GatewayPaymentConfig, "recipient" | "realm" | "facilitatorUrl" | "rpcUrl">;
+type PaymentNetwork = Omit<GatewayPaymentConfig, "extraRails" | "recipient" | "realm" | "facilitatorUrl" | "rpcUrl">;
 
 export const PAYMENT_NETWORK_PRESETS = {
   "base-sepolia-usdc": {
@@ -110,6 +110,7 @@ export interface NanoFetchConfig {
     payments: {
       preset: PaymentPresetId;
       custom?: CustomPaymentAssetConfig;
+      extraRails?: GatewayPaymentConfig["extraRails"];
       recipient?: Address | "";
       realm?: string;
       facilitatorUrl: string;
@@ -217,6 +218,7 @@ export function gatewayConfig(config: NanoFetchConfig, overrides: {
     access: accessTerms(gateway.access, network, recipient),
     payments: {
       ...network, recipient,
+      ...(payments.extraRails && { extraRails: payments.extraRails }),
       realm: overrides.realm ?? payments.realm ?? config.variant.id,
       facilitatorUrl: overrides.facilitatorUrl ?? payments.facilitatorUrl,
       rpcUrl: overrides.rpcUrl ?? payments.rpcUrl ?? "",
@@ -234,6 +236,9 @@ export function validateConfig(raw: unknown): ConfigValidationResult {
   const { gateway, trust: { ca }, tracked, deployment } = raw;
   for (const hash of [ca.sha256, ...(ca.additionalTrustedHashes ?? [])]) {
     if (!Object.hasOwn(ca.windows, hash)) errors.push("Missing CA acceptance interval.");
+  }
+  if (gateway.payments.extraRails && !validStellarRails(gateway.payments.extraRails, gateway.payments.preset)) {
+    errors.push("Invalid gateway.payments.extraRails. Use one rail per Stellar network with a Base USDC preset.");
   }
   const approved = new Set(gateway.approvedSources);
   for (const entry of tracked) {

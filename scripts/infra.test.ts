@@ -26,6 +26,28 @@ async function temporaryDirectory(t: TestContext) {
 const { config } = loadConfig("nanofetch.config.json");
 const { gateway, trust } = config;
 
+test("Stellar x402 rails use distinct networks, contract assets and positive atomic amounts", () => {
+  const rail = {
+    network: "stellar:testnet", asset: "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA",
+    recipient: "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF",
+    facilitatorUrl: "https://www.x402.org/facilitator", areFeesSponsored: true,
+  };
+  const validate = (extraRails: unknown) => validateConfig({
+    ...config, gateway: { ...gateway, payments: { ...gateway.payments, preset: "base-mainnet-usdc", extraRails } },
+  });
+  const rails = [rail, { ...rail, network: "stellar:pubnet", amount: "100000", bearerTokenEnv: "X402_TOKEN" }];
+  const result = validate(rails);
+  assert.ok(result.valid, result.errors.join(", "));
+  assert.deepEqual(gatewayConfig(result.config).payments.extraRails, rails);
+  assert.ok(validate([]).valid);
+  assert.equal(validate([rail, rail]).valid, false);
+  for (const patch of [
+    { network: "stellar:mainnet" }, { recipient: "bad" }, { asset: rail.recipient }, { amount: "0" },
+    { amount: "0.01" }, { areFeesSponsored: 1 }, { facilitatorUrl: "http://example.com" },
+    { facilitatorUrl: "https://example.com?key=bad" }, { bearerTokenEnv: "MPP_SECRET_KEY" }, { token: "bad" },
+  ]) assert.equal(validate([{ ...rail, ...patch }]).valid, false, JSON.stringify(patch));
+});
+
 test("the gateway and public API publish the same prices on each network", () => {
   assert.deepEqual(validateConfig(config), { valid: true, errors: [], config });
   assert.equal(config.variant.id, "nanofetch");

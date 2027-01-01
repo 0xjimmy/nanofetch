@@ -4,7 +4,38 @@ import { parseStrictJson, parseAccess, type PublicAccess } from "@nanofetch/sdk"
 
 export type PaymentPresetId = "base-sepolia-usdc" | "base-mainnet-usdc" | "custom";
 
+export interface StellarX402Rail {
+  network: "stellar:testnet" | "stellar:pubnet";
+  asset: string;
+  recipient: string;
+  facilitatorUrl: string;
+  amount?: string;
+  areFeesSponsored?: boolean;
+  bearerTokenEnv?: string;
+}
+
+export function validStellarRails(rails: StellarX402Rail[], preset: PaymentPresetId) {
+  if (!Array.isArray(rails) || (rails.length && preset === "custom")) return false;
+  const networks = new Set<string>();
+  for (const rail of rails) {
+    if (!rail || (rail.network !== "stellar:testnet" && rail.network !== "stellar:pubnet") ||
+        networks.has(rail.network) || typeof rail.asset !== "string" || !/^C[A-Z2-7]{55}$/.test(rail.asset) ||
+        typeof rail.recipient !== "string" || !/^[GC][A-Z2-7]{55}$/.test(rail.recipient) ||
+        (rail.amount !== undefined && (typeof rail.amount !== "string" || !/^[1-9][0-9]*$/.test(rail.amount))) ||
+        (rail.areFeesSponsored !== undefined && typeof rail.areFeesSponsored !== "boolean") ||
+        (rail.bearerTokenEnv !== undefined && (typeof rail.bearerTokenEnv !== "string" ||
+          !/^X402_[A-Z0-9_]+$/.test(rail.bearerTokenEnv))) ||
+        typeof rail.facilitatorUrl !== "string" || !URL.canParse(rail.facilitatorUrl)) return false;
+    const url = new URL(rail.facilitatorUrl);
+    if (url.username || url.password || url.search || url.hash ||
+        (url.protocol !== "https:" && !(url.protocol === "http:" && url.hostname === "127.0.0.1"))) return false;
+    networks.add(rail.network);
+  }
+  return true;
+}
+
 export interface GatewayPaymentConfig {
+  extraRails?: StellarX402Rail[];
   preset: PaymentPresetId;
   chainId: number;
   network: `eip155:${number}`;
@@ -119,12 +150,14 @@ export function readGatewayConfig(raw: unknown, pool?: string): GatewayConfig {
       typeof pay.tokenAddress !== "string" || !isAddress(pay.tokenAddress, { strict: false }) || pay.tokenAddress === zeroAddress ||
       typeof pay.decimals !== "number" || !Number.isSafeInteger(pay.decimals) || pay.decimals < 0 || pay.decimals > 18 ||
       typeof pay.eip712Name !== "string" || !pay.eip712Name || typeof pay.eip712Version !== "string" || !pay.eip712Version ||
+      (pay.extraRails !== undefined && !validStellarRails(pay.extraRails, pay.preset)) ||
       typeof pay.facilitatorUrl !== "string" ||
       (pay.recipient !== undefined && pay.recipient !== "" && (!isAddress(pay.recipient, { strict: false }) || pay.recipient === zeroAddress))) {
     throw new Error("Invalid gateway payment configuration.");
   }
   const payments: GatewayPaymentConfig = {
     preset: pay.preset,
+    ...(pay.extraRails && { extraRails: pay.extraRails }),
     chainId: pay.chainId,
     network: pay.network,
     name: typeof pay.name === "string" && pay.name ? pay.name : pay.network,
