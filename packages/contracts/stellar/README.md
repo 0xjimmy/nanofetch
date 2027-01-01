@@ -92,6 +92,16 @@ If a request times out, check the transactions before you retry. Payment and con
 | `X402_FACILITATOR_URL` | `https://www.x402.org/facilitator` |
 | `X402_BEARER_TOKEN` | Set only for a trusted facilitator that requires bearer authentication. |
 
+## Run the live V1 showcase
+
+`bun demo/live-v1.ts` buys a live curated NanoFetch V1 observation and consumes it on Stellar Protocol 30 Testnet.
+The contract must already be built. Set `NANOFETCH_API_URL` and `STELLAR_TESTNET_SECRET`.
+Identify the feed with `NANOFETCH_POLICY_HASH` or `NANOFETCH_FEED_SYMBOL` such as `BTC` or `XLM`.
+If `NANOFETCH_API_KEY` is unset, the script pays the gateway `stellar:testnet` x402 challenge.
+If `STELLAR_CONTRACT_ID` is unset, the script uploads Wasm, deploys a contract pinned to the live `deploymentId`, compact key, policy feed, and `keyset_v1`, then registers the Nitro session.
+The live origin must publish the 1,440-byte compact key, or `NANOFETCH_COMPACT_KEY` can supply it.
+Never print the Testnet secret or API key.
+
 ## Verification rules
 
 The constructor pins one deployment, one price feed, a verifier key, the key mode, and time limits.
@@ -110,7 +120,8 @@ The caller cannot replace them after deployment.
 - The ledger clock uses seconds. The contract converts it to milliseconds.
   The demo permits a 10-second request, a 30-second observation age, and 1 second of future skew.
   The session lasts 24 hours. Expiry and revocation cutoffs are exclusive.
-- [The price decoder](src/price.rs) requires exactly two ABI words with zero padding for `uint128` and `uint64`.
+- [The price decoder](src/price.rs) accepts a 32-byte curated `uint128` payload or two ABI words with zero padding for `uint128` and `uint64`.
+  A 32-byte payload has no separate exchange trade timestamp, so `trade_time_ms` is `0`.
   Only `consume_price` advances the observation time. It requires a strict increase across all session keys.
   Both `verify_observation_mldsa65` and [`verify_observation_bls`](src/bls.rs) are read-only.
   The BLS verifier accepts the dual-key mode only.

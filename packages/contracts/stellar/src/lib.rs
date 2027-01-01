@@ -93,6 +93,7 @@ impl NanoFetch {
         bls::verify(&env, observation, pk_bls, sig_bls, sibling_leaf_mldsa)
     }
 
+    /// Accepts a 32-byte curated `uint128` payload or a 64-byte `(uint128, uint64)` payload.
     pub fn consume_price(
         env: Env,
         observation: Observation,

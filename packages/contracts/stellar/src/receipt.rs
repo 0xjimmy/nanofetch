@@ -9,7 +9,7 @@ pub struct Observation {
     pub key_hash: BytesN<32>,
     pub started_at_ms: u64,
     pub observed_at_ms: u64,
-    pub payload: BytesN<64>,
+    pub payload: Bytes,
 }
 
 pub fn root(env: &Env, bls: BytesN<32>, ml: BytesN<32>) -> BytesN<32> {
@@ -81,7 +81,7 @@ pub fn message(env: &Env, config: &Config, obs: Observation) -> Result<(Price, B
     message.extend_from_slice(&end.to_be_bytes());
     message.append(
         env.crypto()
-            .keccak256(obs.payload.as_ref())
+            .keccak256(&obs.payload)
             .to_bytes()
             .as_ref(),
     );
