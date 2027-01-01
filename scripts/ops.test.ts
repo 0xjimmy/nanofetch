@@ -226,6 +226,12 @@ case "${tool} $*" in
   "aws sts "*) if [ "$FAIL" = aws ]; then echo test-only >&2; exit 1; fi; echo '{"Account":"123456789012"}';;
   "wrangler whoami") [ "$FAIL" != wrangler ] || exit 1; echo ok;;
   "aws configure "*) echo '{}';;
+  "aws ec2 start-instances "*)
+    if [ "$FAIL" = spot-once ] && [ ! -f "$TRACE.retry" ]; then
+      touch "$TRACE.retry"; echo '(IncorrectSpotRequestState)' >&2; exit 1
+    fi
+    if [ "$FAIL" = spot-always ]; then echo '(Client.IncorrectSpotRequestState)' >&2; exit 1; fi
+    if [ "$FAIL" = denied ]; then echo '(UnauthorizedOperation)' >&2; exit 1; fi;;
   "aws service-quotas "*) if [ "$FAIL" = quota ]; then echo 1; else echo 64; fi;;
   "sst secret list "*) echo ProverToken=efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef;;
   "sst secret set "*) cat >/dev/null;;
@@ -299,6 +305,34 @@ test("doctor rejects ingress and missing local release files", t => {
   const result = cli(["doctor"]);
   assert.equal(result.code, 1);
   assert.match(result.output, /"id":\s*"release"/);
+});
+
+test("collector startup retries only a pending Spot state and stops after two minutes of delays", async t => {
+  const { env, trace } = fixture(t);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  function start(FAIL: string) {
+    writeFileSync(trace, "");
+    const COLLECTORS = hosts("collector").replace("running", "stopped");
+    return stageHosts(cfg, stage, { ...env, COLLECTORS, FAIL }).startCollector(instance);
+  }
+  const attempts = () => readFileSync(trace, "utf8").match(/aws ec2 start-instances/g)?.length;
+  const pending = start("spot-once");
+  assert.equal(attempts(), 1);
+  t.mock.timers.tick(10_000);
+  await pending;
+  assert.equal(attempts(), 2);
+  assert.match(readFileSync(trace, "utf8"), /wait instance-running/);
+
+  await assert.rejects(start("denied"), /could not start/);
+  assert.equal(attempts(), 1);
+  const exhausted = assert.rejects(start("spot-always"), /12 retries/);
+  for (let i = 0; i < 12; i++) {
+    t.mock.timers.tick(10_000);
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  await exhausted;
+  assert.equal(attempts(), 13);
+  assert.doesNotMatch(readFileSync(trace, "utf8"), /wait instance-running/);
 });
 
 test("cleanup checks all tags, stops collectors and terminates only stage provers before removal", t => {

@@ -58,7 +58,7 @@ export async function handleDeployCommand(argv: string[]) {
       if (hosts) {
         phase = "collector-start";
         if (!instanceId || !collectorUrl || !artifactBucket || !release) throw new Error();
-        hosts.startCollector(instanceId);
+        await hosts.startCollector(instanceId);
         phase = "collector-health";
         if (!await collectorHealthy(collectorUrl, config.aws.region, token, { ...release, replicaId: instanceId })) throw new Error();
       } else {
