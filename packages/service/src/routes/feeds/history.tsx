@@ -8,7 +8,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Panel } from "@/layout";
 import { feedUnit } from "../../feed-meta";
 import { feedSamples, ranges, type FeedHistory } from "./data";
-import { bucketCloses, priceCandles } from "./series";
+import { adaptiveCandleWidthMs, bucketCloses, chainCandles, formatInterval, hasGaps, priceCandles, rebinCandles } from "./series";
 
 type HistoryProps = {
   feed: TrackedFeed;
@@ -24,17 +24,60 @@ const reading = new Intl.NumberFormat("en", { maximumFractionDigits: 8 });
 export default function History({ feed, history, initialCandles, pending, onRange }: HistoryProps) {
   const financial = ["Crypto", "FX", "Stocks", "Commodities"].includes(feed.category);
   const candles = useSignal(initialCandles && financial);
-  // Show individual readings if all the recent values fit in one line-chart bucket.
-  const series = history.series?.length && (candles.value || history.series.length > 1 || !history.items.length)
-    ? history.series : null;
-  const samples = useMemo(() => series
-    ? bucketCloses(series, Math.max(history.bucket, feed.intervalSeconds * 1000))
-    : feedSamples(history.items, feed.intervalSeconds, feed), [history, series, feed]);
+  const exactItems = !history.nextCursor && history.items.length > 0;
+  const series = history.series?.length ? history.series : null;
+  const samples = useMemo(() => (exactItems || !series
+    ? feedSamples(history.items, feed.intervalSeconds, feed)
+    : bucketCloses(series)), [history, exactItems, series, feed]);
+
+  const bucketMs = useMemo(() => {
+    const times = exactItems || !series
+      ? samples.map(({ time }) => time)
+      : series.map(([time]) => time);
+    return adaptiveCandleWidthMs(times, history.bucket, feed.intervalSeconds, exactItems || !series ? 60_000 : history.bucket);
+  }, [exactItems, series, samples, history.bucket, feed.intervalSeconds]);
+
+  const candleData = useMemo(() => {
+    const raw = exactItems || !series
+      ? priceCandles(samples, bucketMs)
+      : rebinCandles(series, bucketMs);
+    return chainCandles(raw);
+  }, [exactItems, series, samples, bucketMs]);
+
   const id = feedUnit(feed.label) || feed.label;
-  const candleMinutes = series ? history.bucket / 60_000 : Math.ceil(feed.intervalSeconds * 5 / 60);
-  const layer: PlotLayer = candles.value
-    ? { id, format: reading.format, mark: "candles", data: series ?? priceCandles(samples, candleMinutes) }
-    : { id, format: reading.format, mark: "area", data: samples.map(({ time, value }) => [time, value]) };
+  const layers: PlotLayer[] = candles.value
+    ? [
+      {
+        id: "Trend",
+        color: "var(--muted-foreground)",
+        format: reading.format,
+        mark: "line",
+        curve: "smooth",
+        data: candleData.map(([time, , , , close]) => [time, close]),
+      },
+      {
+        id,
+        color: "var(--chart-up)",
+        downColor: "var(--chart-down)",
+        format: reading.format,
+        mark: "candles",
+        data: candleData,
+      },
+    ]
+    : [{
+      id,
+      format: reading.format,
+      mark: "area",
+      curve: "smooth",
+      markers: true,
+      data: samples.map(({ time, value }) => [time, value]),
+    }];
+
+  const points = candles.value ? candleData.length : samples.length;
+  const gaps = hasGaps(
+    candles.value ? candleData.map(([time]) => time) : samples.map(({ time }) => time),
+    bucketMs,
+  );
 
   return <Panel title="History">
     <div class="actions justify-between">
@@ -54,27 +97,28 @@ export default function History({ feed, history, initialCandles, pending, onRang
         <ToggleGroupItem value="candlestick">Candle</ToggleGroupItem>
       </ToggleGroup>}
     </div>
-    {samples.length ? <div aria-busy={!!pending} inert={!!pending}
+    {points ? <div aria-busy={!!pending} inert={!!pending}
       class={"min-h-84 min-w-0 [overflow-anchor:none] motion-safe:transition-opacity motion-safe:duration-150 " +
         "[&_[data-chart-reading]]:min-h-14 [&_[data-chart-reading]]:content-end " +
         "motion-safe:[&_[data-pane]]:transition-transform motion-safe:[&_[data-pane]]:duration-200 " +
         "motion-safe:starting:[&_[data-pane]]:scale-y-95 " + (pending ? "opacity-60" : "opacity-100")}>
-      <ChartSurface key={history.range + layer.mark}>
+      <ChartSurface key={history.range + (candles.value ? "candles" : "area")}>
         <LayerPlot live aria-label={feed.label + (candles.value ? " public candles, UTC" : " public observations, UTC")}
-          panes={[{ id, layers: [layer], height: 240, format: axis.format }]}
+          panes={[{ id, layers, height: 240, format: axis.format }]}
           formatX={time => new Date(time).toISOString().slice(5, 19).replace("T", " ")} />
       </ChartSurface>
     </div> : <Empty><EmptyTitle>No observations in this range.</EmptyTitle></Empty>}
     <p class="muted" role="status">
-      {pending ? "Loading " + pending + "…" : samples.length ? <>
-        {series
-          ? series.length + " × " + candleMinutes + "m " + (candles.value ? "candles" : "closes")
-          : <>
-            {history.nextCursor ? "Latest " : ""}{history.items.length} {history.items.length === 1 ? "observation" : "observations"}
-            {candles.value && " · " + candleMinutes + "m candles"}
-          </>}
+      {pending ? "Loading " + pending + "…" : points ? <>
+        {candles.value
+          ? candleData.length + " × " + formatInterval(bucketMs) + " candles"
+          : exactItems || !series
+            ? <>
+              {history.nextCursor ? "Latest " : ""}{history.items.length} {history.items.length === 1 ? "observation" : "observations"}
+            </>
+            : series.length + " × " + formatInterval(history.bucket) + " closes"}
         {" · UTC"}
-        {samples.some(sample => sample.value === null) && " · Gaps present"}
+        {gaps && " · Sparse intervals"}
       </> : null}
     </p>
   </Panel>;

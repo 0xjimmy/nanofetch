@@ -12,8 +12,6 @@ interface StageSecret extends Setting {
 
 const worker: StageSecret[] = [
   { name: "MPP_SECRET_KEY", sstSecretName: "MppSecretKey", autoGenerate: "hex32", description: "Sign MPP payment challenges." },
-  { name: "AUTH_SECRET", sstSecretName: "AuthSecret", autoGenerate: "hex32", description: "Protect Auth.js sessions." },
-  { name: "AUTH_RESEND_KEY", sstSecretName: "AuthResendKey", description: "Set this key if gateway.admin.emailDelivery is resend." },
 ];
 const pool: StageSecret[] = [
   { name: "PROVER_TOKEN", sstSecretName: "ProverToken", autoGenerate: "hex32", description: "Authenticate requests to the collector." },
@@ -32,8 +30,6 @@ const settings: Setting[] = [
   { name: "AWS_RUNTIME_PERMISSIONS_BOUNDARY", description: "Optional IAM permissions boundary ARN for stage roles." },
   { name: "CLOUDFLARE_API_TOKEN", description: "Use a Cloudflare API token in CI or wrangler login locally." },
   { name: "CLOUDFLARE_DEFAULT_ACCOUNT_ID", description: "Cloudflare account ID for CI." },
-  { name: "ADMIN_EMAILS", description: "Separate approved administrator addresses with commas." },
-  { name: "AUTH_EMAIL_FROM", description: "Use a verified sender address." },
   { name: "NANOFETCH_DOMAIN", description: "Optional hostname for a Worker deployment without Nitro." },
   { name: "MPP_RECIPIENT", description: "Payment recipient address for MPP and x402." },
   { name: "MPP_REALM", description: "MPP challenge realm." },

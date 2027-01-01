@@ -6,7 +6,7 @@ import { read, write, type Reactive } from "../../../lib/reactive";
 import { Sparkline, type SparklineProps } from "../sparkline";
 
 export { Sparkline };
-export type InspectableSparklineProps = Pick<SparklineProps, "values" | "aria-label"> & {
+export type InspectableSparklineProps = Pick<SparklineProps, "values" | "aria-label" | "curve"> & {
   variant?: Exclude<SparklineProps["variant"], "range" | undefined>;
   index?: Reactive<number>;
   onIndexChange?: (index: number) => void;
@@ -17,7 +17,7 @@ function formatSample(value: number | null, index: number) {
   return "Sample " + (index + 1) + " · " + (value ?? "Missing");
 }
 
-export function InspectableSparkline({ values, variant = "line", index, onIndexChange, format = formatSample, "aria-label": label }: InspectableSparklineProps) {
+export function InspectableSparkline({ values, variant = "line", curve = "linear", index, onIndexChange, format = formatSample, "aria-label": label }: InspectableSparklineProps) {
   const { hover } = useChartOptions();
   const local = useSignal(0);
   const selected = index ?? local;
@@ -48,7 +48,7 @@ export function InspectableSparkline({ values, variant = "line", index, onIndexC
         {reading}
       </output>
       <div {...plotFocus} class="relative select-none rounded-sm not-data-pointer-focus:has-[:focus-visible]:ring-2 ring-ring">
-        <Sparkline values={values} variant={variant} aria-label={label} class="block h-9 w-full" />
+        <Sparkline values={values} variant={variant} curve={curve} aria-label={label} class="block h-9 w-full" />
         {length > 0 && <span aria-hidden="true" class="pointer-events-none absolute inset-y-0 w-px bg-foreground" data-chart-guide="" style={position} />}
         <input
           type="range"

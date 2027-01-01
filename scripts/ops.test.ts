@@ -279,9 +279,9 @@ test("deploy and destroy stop on provider failure before mutations", t => {
 
 test("secret rotation writes only the selected value through stdin", t => {
   const { cli } = fixture(t);
-  const result = cli(["secrets", "rotate", "AuthSecret"], { AUTH_SECRET: "test-only" });
+  const result = cli(["secrets", "rotate", "MppSecretKey"], { MPP_SECRET_KEY: "test-only" });
   assert.equal(result.code, 0, result.output);
-  assert.deepEqual(result.calls.match(/sst secret set .*/g), ["sst secret set AuthSecret --stage " + stage]);
+  assert.deepEqual(result.calls.match(/sst secret set .*/g), ["sst secret set MppSecretKey --stage " + stage]);
   assert.doesNotMatch(result.calls, /test-only/);
   const invalid = cli(["secrets", "rotate", "FleetControlToken"], { FLEET_CONTROL_TOKEN: "test-only" });
   assert.equal(invalid.code, 1);

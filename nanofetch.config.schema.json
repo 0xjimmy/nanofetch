@@ -200,7 +200,7 @@
     "gateway": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["corsOrigins", "allowInlinePolicies", "previewCacheTtlSeconds", "policyCacheTtlSeconds", "maxLiveAgeSeconds", "maxFutureSkewMs", "deadlineSeconds", "limits", "approvedSources", "access", "payments", "admin"],
+      "required": ["corsOrigins", "allowInlinePolicies", "previewCacheTtlSeconds", "policyCacheTtlSeconds", "maxLiveAgeSeconds", "maxFutureSkewMs", "deadlineSeconds", "limits", "approvedSources", "access", "payments"],
       "properties": {
         "corsOrigins": { "type": "array", "items": { "type": "string" } },
         "allowInlinePolicies": { "type": "boolean" },
@@ -266,16 +266,6 @@
               }
             },
             "rpcUrl": { "type": "string" }
-          }
-        },
-        "admin": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["emails", "emailFrom"],
-          "properties": {
-            "emails": { "type": "array", "items": { "type": "string" } },
-            "emailFrom": { "type": "string" },
-            "emailDelivery": { "enum": ["cloudflare", "resend"] }
           }
         }
       }
