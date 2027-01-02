@@ -1,4 +1,4 @@
-import { setTimeout as delay } from "node:timers/promises";
+import timers from "node:timers/promises";
 import { validateDeploymentStage, type NanoFetchConfig } from "./config.ts";
 import { runCapture } from "./exec.ts";
 
@@ -45,12 +45,23 @@ export function stageHosts(cfg: NanoFetchConfig, stage: string, env: NodeJS.Proc
     status() {
       return { collectors: inventory("collector"), provers: inventory("temporary-prover") };
     },
-    startCollector(instanceId: string) {
+    async startCollector(instanceId: string) {
       const host = inventory("collector").find(h => h.id === instanceId);
       if (!host || host.state === "shutting-down") throw new Error("Missing stage collector.");
       started = host.id;
       if (host.state === "stopping") ec2(["wait", "instance-stopped", "--instance-ids", instanceId]);
-      if (host.state === "stopped" || host.state === "stopping") ec2(["start-instances", "--instance-ids", instanceId]);
+      if (host.state === "stopped" || host.state === "stopping") {
+        // The Spot request can still be changing state after EC2 reports the instance stopped.
+        for (let retry = 0; ; retry++) {
+          const result = runCapture("aws", ["ec2", "start-instances", "--instance-ids", instanceId], { env });
+          if (result.ok) break;
+          if (!/\((?:Client\.)?IncorrectSpotRequestState\)/.test(result.stderr)) {
+            throw new Error("EC2 could not start the collector. Check the stage inventory.");
+          }
+          if (retry === 12) throw new Error("The Spot request did not allow the collector to restart after 12 retries.");
+          await timers.setTimeout(10_000);
+        }
+      }
       ec2(["wait", "instance-running", "--instance-ids", instanceId]);
     },
     stopCollectors() {
@@ -102,7 +113,7 @@ export async function collectorHealthy(
     } catch {
       // API Gateway and the enclave can start at different times.
     }
-    await delay(Math.min(5000, Math.max(0, deadline - Date.now())));
+    await timers.setTimeout(Math.min(5000, Math.max(0, deadline - Date.now())));
   }
   return false;
 }

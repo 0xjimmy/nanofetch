@@ -44,7 +44,7 @@ export async function handleFleetCommand(argv: string[]) {
       throw new Error("Stage outputs or collector credentials do not match the deployment.");
     }
     try {
-      hosts.startCollector(outputs.instanceId);
+      await hosts.startCollector(outputs.instanceId);
       if (!await collectorHealthy(outputs.collectorUrl, config.aws.region, token, { ...release, replicaId: outputs.instanceId })) {
         throw new Error("Collector health check failed.");
       }
