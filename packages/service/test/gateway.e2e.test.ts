@@ -421,6 +421,43 @@ test("a stored proof survives retirement and cannot cross a deployment or manife
   assert.equal(await isolated.latest(policyHash), undefined);
 });
 
+function scheduledSettings(collectorUrl: string) {
+  const settings = gatewayConfig(config, { collectorUrl });
+  settings.approvedSources = [policyHash];
+  settings.tracked = [{ policyHash, intervalSeconds: 3600 }];
+  settings.pool = readPoolConfig(JSON.stringify({
+    manifestDigest: "0x" + "aa".repeat(32), deploymentId: session.deploymentId,
+    releaseTag: observation.inputs.releaseTag, caHash: observation.inputs.caHash,
+    ttlSeconds: 86400, renewBeforeSeconds: 900, market: "spot", fleetUrl: "https://fleet.example", sharingGroup: "test",
+  }));
+  return settings;
+}
+
+test("an hourly feed recovers on the next tick and records only one reading", async () => {
+  await using service = await bindings({ settings: scheduledSettings("https://proxy.example") });
+  let attempts = 0;
+  Object.defineProperty(service.env, "POOL_COORDINATOR", {
+    value: { getByName: () => ({ async fetch(url: string) {
+      if (url === "https://pool/tick") return new Response(null, { status: 204 });
+      if (++attempts === 1) return Response.json({ error: { code: "COLLECTOR_UNAVAILABLE" } }, { status: 503 });
+      return Response.json({ result: reading(10, 3), session });
+    } }) },
+  });
+  const now = Date.now;
+  try {
+    Date.now = () => start + 10;
+    await refreshTrackedFeeds(service.env);
+    assert.equal(await service.db.prepare("SELECT count(*) AS n FROM schedules").first("n"), 0);
+    await Promise.all([refreshTrackedFeeds(service.env), refreshTrackedFeeds(service.env)]);
+    await refreshTrackedFeeds(service.env);
+    assert.equal(attempts, 2);
+    assert.equal(await service.db.prepare("SELECT count(*) AS n FROM schedules").first("n"), 1);
+    assert.equal(await service.db.prepare("SELECT count(*) AS n FROM observations").first("n"), 1);
+  } finally {
+    Date.now = now;
+  }
+});
+
 test("PoolCoordinator rejects the legacy HTTP collector without charging either buyer", async () => {
   let calls = 0;
   using collector = Bun.serve({
@@ -433,14 +470,8 @@ test("PoolCoordinator rejects the legacy HTTP collector without charging either 
       return Response.json({ result: reading(10, 3), session });
     },
   });
-  const settings = gatewayConfig(config, { collectorUrl: collector.url.href });
+  const settings = scheduledSettings(collector.url.href);
   settings.approvedSources = [];
-  settings.tracked = [{ policyHash, intervalSeconds: 3600 }];
-  settings.pool = readPoolConfig(JSON.stringify({
-    manifestDigest: "0x" + "aa".repeat(32), deploymentId: session.deploymentId,
-    releaseTag: observation.inputs.releaseTag, caHash: observation.inputs.caHash,
-    ttlSeconds: 86400, renewBeforeSeconds: 900, market: "spot", fleetUrl: "https://fleet.example", sharingGroup: "test",
-  }));
   await using service = await bindings({ settings, coordinator: true });
   const headers = { ...await issueKey(service), "Content-Type": "application/json" };
   const observe = () => service.request("observe", {
@@ -452,7 +483,8 @@ test("PoolCoordinator rejects the legacy HTTP collector without charging either 
   assert.equal(await service.db.prepare("SELECT count(*) AS n FROM schedules").first("n"), 0);
   settings.approvedSources = [policyHash];
   await Promise.all([refreshTrackedFeeds(service.env), refreshTrackedFeeds(service.env)]);
-  assert.equal(await service.db.prepare("SELECT count(*) AS n FROM schedules").first("n"), 1);
+  // The unavailable collector must not consume the hourly interval.
+  assert.equal(await service.db.prepare("SELECT count(*) AS n FROM schedules").first("n"), 0);
   assert.equal(calls, 0);
   await assertEmpty(service);
 }, 20_000);

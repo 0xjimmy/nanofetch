@@ -1,6 +1,6 @@
 # NanoFetch Agent Instructions
 
-Use the [specification](docs/README.md) and [implementation plan](docs/implementation.md). Target implementation pull requests at `v1`.
+Use the [specification](docs/README.md) and [implementation plan](docs/implementation.md). Target pull requests at `main`.
 
 The Rust collector signs observations. The Go gnark prover certifies each session once.
 The Worker and consumers verify the registration proof and the signed receipts.

@@ -211,6 +211,13 @@ test("deploy fetches the release before doctor and deployment", () => {
   const start = steps[deployIndex + 1];
   assert.equal(start.if, "env.STAGE == 'production'");
   assert.match(start.run, /if .*\.ec2StoppedAfterVerify.* == true .*then\s+pnpm nf fleet start --stage "\$STAGE" --yes\s+fi/);
+  const ready = steps[deployIndex + 2];
+  assert.equal(ready.if, "env.STAGE == 'production'");
+  assert.equal(ready["timeout-minutes"], 20);
+  assert.equal(ready.shell, "bash");
+  assert.match(ready.run, /\.workerUrl/);
+  assert.match(ready.run, /until curl .*\/api\/health/);
+  assert.match(ready.run, /jq -e '\.ok == true and \.ready == true and \.collector == "ready"'/);
 });
 
 for (const name of ["deploy", "destroy"]) {

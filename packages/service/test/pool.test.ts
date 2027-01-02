@@ -168,7 +168,11 @@ test("the gateway and SDK verify the registration proof and both signatures afte
       async setAlarm(time: number) { assert.ok(time > 0); },
     },
   } as unknown as ConstructorParameters<typeof PoolCoordinator>[0];
-  const coordinator = new PoolCoordinator(doState, service.env);
+  let coordinator = new PoolCoordinator(doState, service.env);
+  let bootGeneration = 7;
+  const starts: string[] = [];
+  const releases: string[] = [];
+  let releaseStatus = "lost";
   let retireAfterCollection = false;
   Object.defineProperty(service.env, "POOL_COORDINATOR", {
     configurable: true,
@@ -205,7 +209,13 @@ test("the gateway and SDK verify the registration proof and both signatures afte
       const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
       const body = init?.body ? JSON.parse(String(init.body)) : undefined;
       if (url.origin === "https://fleet.example") {
-        if (body.command === "release") return Response.json({ ok: true, state: "released" });
+        if (body.command === "release") {
+          releases.push(body.jobId);
+          if (releaseStatus === "offline") return new Response(null, { status: 503 });
+          return Response.json({ ok: true, state: releaseStatus });
+        }
+        if (body.command === "start") starts.push(body.jobId);
+        if (starts.length > 1) return Response.json({ ok: true, state: "pending" });
         return Response.json({ ok: true, state: "running", ticket: "renewal-ticket" });
       }
       assert.equal(url.origin, "https://proxy.example");
@@ -215,7 +225,7 @@ test("the gateway and SDK verify the registration proof and both signatures afte
           expiresAtMs: session.expiresAtMs, state: slot.state, inFlight: 0,
         }];
         return Response.json({
-          ok: true, ready: true, protocolVersion: 2, replicaId: "i-0123456789abcdef0", bootGeneration: 7,
+          ok: true, ready: true, protocolVersion: 2, replicaId: "i-0123456789abcdef0", bootGeneration,
           enclaveCid: 16, releaseTag: livePool.releaseTag, caHash: livePool.caHash, activeJobs: 0, keys,
         });
       }
@@ -259,9 +269,20 @@ test("the gateway and SDK verify the registration proof and both signatures afte
       throw new Error(`Unexpected fetch: ${url.href}`);
     }) as typeof fetch;
 
-    // Drive renewal: start/prove -> release -> publish/activate
-    for (let i = 0; i < 4 && slot.state !== "active"; i++) await coordinator.alarm();
+    // An unknown release status does not authorize activation.
+    await coordinator.alarm();
+    assert.equal(slot.state, "pending");
+    assert.deepEqual(releases, starts);
+    assert.equal(starts.length, 1);
+    // EC2 accepted termination. Activate the verified session before EC2 removes the prover.
+    releaseStatus = "pending";
+    await coordinator.alarm();
+    coordinator = new PoolCoordinator(doState, service.env);
+    await coordinator.alarm();
     assert.equal(slot.state, "active");
+    releaseStatus = "offline";
+    await coordinator.alarm();
+    assert.equal((await (await service.request("health")).json()).ready, true);
 
     // Verify tamper fails closed before charging or archiving.
     tamperSignature = true;
@@ -293,6 +314,22 @@ test("the gateway and SDK verify the registration proof and both signatures afte
     const page = await client.getHistory({ policyHash, from: result.observedAtMs - 1, to: result.observedAtMs + 1 });
     assert.deepEqual(page.items, [result]);
     await Promise.all(pendingWork);
+
+    // A reboot invalidates the key but must preserve the outstanding cleanup.
+    ++bootGeneration;
+    slot.state = "none";
+    releaseStatus = "pending";
+    await coordinator.alarm();
+    coordinator = new PoolCoordinator(doState, service.env);
+    await coordinator.alarm();
+    assert.equal(starts.length, 1);
+    assert.equal((await (await service.request("health")).json()).ready, false);
+    releaseStatus = "released";
+    await coordinator.alarm();
+    await coordinator.alarm();
+    assert.deepEqual(releases, Array(6).fill(starts[0]));
+    assert.equal(starts.length, 2);
+    assert.notEqual(starts[0], starts[1]);
   } finally {
     Date.now = realNow;
     globalThis.fetch = realFetch;

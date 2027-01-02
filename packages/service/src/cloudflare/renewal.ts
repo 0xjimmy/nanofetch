@@ -28,6 +28,7 @@ type State = {
   active?: Selector;
   retire?: Selector;
   lease?: Lease;
+  releasing?: Attempt;
 };
 
 type Storage = Pick<DurableObjectStorage, "get" | "put" | "setAlarm">;
@@ -115,6 +116,13 @@ export class Renewal {
     await this.storage.setAlarm(Date.now() + 15000);
     const previous = prior?.lease;
     // Cleanup must not depend on a healthy archive, collector or registry.
+    if (prior?.releasing && previous?.phase !== "publish") {
+      const status = await api.fleet("release", prior.releasing).catch(() => undefined);
+      if (status?.state === "released") {
+        delete prior.releasing;
+        await this.storage.put("pool", prior);
+      }
+    }
     if (prior && previous && previous.phase !== "publish" &&
         (previous.phase === "release" || previous.attemptDeadline <= Date.now())) {
       if (previous.phase !== "release") this.failed(previous);
@@ -137,7 +145,7 @@ export class Renewal {
     }
     const state: State = prior && prior.scope === this.scope && sameBoot(host, prior.inventory) ? prior : {
       scope: this.scope, inventory: host, generation: Math.max(0, ...host.keys.map(k => k.sessionGeneration)),
-      nextStart: 0, nextPublication: 0,
+      nextStart: 0, nextPublication: 0, ...(prior?.releasing && { releasing: prior.releasing }),
     };
     state.inventory = host;
     await env.SERVICE_DB.prepare(`UPDATE jobs SET status = 'failed', lease_until_ms = NULL
@@ -168,6 +176,8 @@ export class Renewal {
         await this.save(state);
         return;
       }
+      // A collector reboot must not start another prover while EC2 is still terminating this one.
+      if (state.releasing) return this.save(state, Date.now() + 15000);
       const due = Math.max(state.nextStart, active ? active.expiresAtMs - budget : 0);
       if (due > Date.now() || host.keys.length >= 2) {
         await this.save(state, host.keys.length >= 2 ? Date.now() + 5000 : Math.min(due, state.nextPublication || due));
@@ -196,9 +206,14 @@ export class Renewal {
 
   private async release(state: State, lease: Lease) {
     await this.save(state);
-    if ((await this.api.fleet("release", lease.attempt)).state !== "released") return;
-    if (lease.next === "publish") lease.phase = "publish";
-    else {
+    const { state: status } = await this.api.fleet("release", lease.attempt);
+    if (lease.next === "publish") {
+      // The fleet acknowledges termination before EC2 removes the instance. Track cleanup across restarts.
+      if (status === "pending") state.releasing = lease.attempt;
+      else if (status !== "released") return;
+      lease.phase = "publish";
+    } else {
+      if (status !== "released") return;
       const replacement = fallback(this.pool, lease, Date.now());
       if (replacement) {
         console.warn("Spot capacity lost. Starting the On-Demand attempt.", lease.attempt.jobId);

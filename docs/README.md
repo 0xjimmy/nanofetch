@@ -9,8 +9,8 @@ Aim for [five seconds at p95](research/README.md#timing-contract) to prove and v
 Missing this target alone does not delay release.
 The [measurements](research/proving.md#what-the-timers-measure) show which parts still need tests.
 
-Track implementation in [issue #27](https://github.com/0xjimmy/nanofetch/issues/27). Target implementation pull requests at `v1`.
-Keep the running service on `main` until both chains pass the release tests.
+Track the chain release tests in [issue #27](https://github.com/0xjimmy/nanofetch/issues/27).
+Target pull requests at `main`. Each successful push build on `main` deploys the hosted service.
 
 ## Reading order
 

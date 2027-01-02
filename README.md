@@ -91,6 +91,8 @@ pnpm check:local
 
 [GitHub Actions](.github/workflows/ci.yml) runs `pnpm build` for pull requests, pushes to `main`, and manual runs.
 Only pushes to `main` upload the web and server artifacts for the [deployment workflow](.github/workflows/deploy.yml).
+After the production collector starts, the workflow checks [gateway health](https://nanofetch.dev/api/health)
+every 15 seconds. It fails if the gateway cannot serve a verified session within 20 minutes.
 
 ---
 

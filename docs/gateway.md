@@ -250,6 +250,7 @@ Persist inventory, slots and activity. Rebuild outstanding work from D1. Reconci
 - For each configured target, submit the same proof to its matching registry. Reconcile confirmations and reorganizations.
   An empty target list disables automatic publication. A failed transaction never triggers a new proof.
 - For a tracked policy with a schedule, enqueue once per interval. Coalesce missed ticks.
+  If the collector returns `503`, release the claim for that interval so the next tick can retry it.
   Use the same validation, signing and archive path as a paid request. A scheduled run has no buyer charge.
   An unscheduled policy runs only on demand.
 - Keep the hosted collector running between requests. Release idle prover instances after the last lease.
@@ -323,6 +324,9 @@ To use Spot only, set [`prover.onDemandFallback`](implementation.md#operator-con
 For example, suppose the key expires at noon. Request Spot at 11:45.
 If Spot is still unavailable at the last safe start time of 11:55, switch to On-Demand.
 Terminate the prover after saving the verified proof, on failure or at the attempt deadline.
+After the fleet accepts the termination request, the scheduler can activate a verified session.
+It keeps the job ID across restarts and checks termination until EC2 releases the instance.
+Wait for EC2 to confirm termination before starting another prover, including a fallback.
 See the [cost example](research/hosting.md#cost-model).
 These example times assume five minutes cover the remaining work. Measure that interval before deployment.
 
