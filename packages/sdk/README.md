@@ -64,6 +64,32 @@ Return an entry with both session times and a synchronous `isConfirmed()` that t
 A confirmed conflict stops verification. Missing or unconfirmed entries and lookup failures require a local proof.
 A new context starts with an empty cache.
 
+## Verify the January 2 history snapshot
+
+This snapshot covers the NanoFetch release from January 1, 2027 at 11:31:47.094 UTC up to January 2 at 02:56:01 UTC.
+The end time is exclusive. Later receipts need a newer signed snapshot.
+
+The [Node.js example](../../scripts/history-snapshot.ts) pins the release authority and the manifest digest independently of the gateway.
+It checks the [manifest](https://nanofetch.dev/trust/history/20270102T025601Z/manifest.json),
+the [detached signature](https://nanofetch.dev/trust/history/20270102T025601Z/manifest.sig)
+and the [public verification key](https://nanofetch.dev/trust/history/20270102T025601Z/compact.key).
+Check for later revocations and apply their effective cutoffs before you use the results.
+
+From the repository root, use this example with your expected policy hash and API key.
+
+```ts
+import { createNanoFetchClient, GNARK, HYBRID } from "@nanofetch/sdk";
+import { loadHistorySnapshot } from "./scripts/history-snapshot.ts";
+import { policyHash } from "./trusted-release.ts";
+
+const { historyTrust, from, to } = await loadHistorySnapshot();
+const client = createNanoFetchClient({
+  baseUrl: "https://nanofetch.dev", apiKey: process.env.NANOFETCH_API_KEY,
+  historyTrust, verification: { proofScheme: GNARK, sigSuite: HYBRID },
+});
+const page = await client.getHistory({ policyHash, from, to });
+```
+
 ## Submit a session
 
 Call `submitRegistration(trust, session, publisher)` once for each target.

@@ -142,7 +142,7 @@ jobs:
         run: pnpm nf doctor --tier hosted --stage "$STAGE" --json
 
       - name: Deploy NanoFetch
-        run: pnpm nf deploy --stage "$STAGE" --stop-after-verify --json | tee deploy-result.json
+        run: pnpm nf deploy --stage "$STAGE" --stop-after-verify ${{ env.STAGE == 'production' && '--preserve-running-collector' || '' }} --json | tee deploy-result.json
         shell: bash
 
       - name: Start and verify the production collector
@@ -175,5 +175,6 @@ jobs:
             echo "| Job status | ${{ job.status }} |"
             echo "| Worker | $(jq -r '.workerUrl // "n/a"' deploy-result.json) |"
             echo "| Collector | $(jq -r '.collectorUrl // "n/a"' deploy-result.json) |"
+            echo "| Kept running | $(jq -r '.collectorPreserved' deploy-result.json) |"
             echo "| Release | $(jq -r '.manifestDigest // "n/a"' deploy-result.json) |"
           } >> "$GITHUB_STEP_SUMMARY"

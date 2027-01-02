@@ -208,6 +208,7 @@ test("deploy fetches the release before doctor and deployment", () => {
   assert.match(commands[fetch + 1], /^pnpm nf doctor /);
   const deployIndex = commands.findIndex((run: string) => run.startsWith("pnpm nf deploy "));
   assert.ok(deployIndex > fetch + 1);
+  assert.ok(commands[deployIndex].includes("--stop-after-verify ${{ env.STAGE == 'production' && '--preserve-running-collector' || '' }}"));
   const start = steps[deployIndex + 1];
   assert.equal(start.if, "env.STAGE == 'production'");
   assert.match(start.run, /if .*\.ec2StoppedAfterVerify.* == true .*then\s+pnpm nf fleet start --stage "\$STAGE" --yes\s+fi/);

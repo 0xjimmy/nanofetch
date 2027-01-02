@@ -2,7 +2,7 @@ import { parseArgs } from "node:util";
 import { loadConfig, validateDeploymentStage } from "./config.ts";
 import { deploymentDoctor } from "./doctor.ts";
 import { printJson } from "./exec.ts";
-import { collectorHealthy, stageHosts } from "./ops.ts";
+import { stageHosts, verifiedCollectorBoot } from "./ops.ts";
 import { readStageSecretsMap } from "./secrets.ts";
 import { readStageOutputs } from "./state.ts";
 
@@ -45,7 +45,7 @@ export async function handleFleetCommand(argv: string[]) {
     }
     try {
       await hosts.startCollector(outputs.instanceId);
-      if (!await collectorHealthy(outputs.collectorUrl, config.aws.region, token, { ...release, replicaId: outputs.instanceId })) {
+      if (!await verifiedCollectorBoot(outputs.collectorUrl, config.aws.region, token, { ...release, replicaId: outputs.instanceId })) {
         throw new Error("Collector health check failed.");
       }
     } catch (error) {

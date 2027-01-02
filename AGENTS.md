@@ -40,7 +40,8 @@ This command does not regenerate or approve trust pins.
 3. Change PCR0, PCR1, PCR2, CA digests, or release pins only for an authorized upgrade or CA rotation.
    Keep the signed manifest and the [release checks](scripts/nf/release.ts) intact.
 4. Manage API keys and paused feeds through the operations CLI (`pnpm nf keys`, `pnpm nf feeds`).
-5. Deploy with `--stop-after-verify`. Remove temporary stages with `pnpm nf destroy --stage <stage> --yes`.
+5. Deploy with `--stop-after-verify`. The production workflow adds `--preserve-running-collector` for an unchanged, verified host.
+   Remove temporary stages with `pnpm nf destroy --stage <stage> --yes`.
    Use the same configuration for both commands.
 6. The [deployment workflow](.github/workflows/deploy.yml) deploys `main` to `nanofetch.dev`.
    Never deploy to `production` from a local development branch without explicit user instructions.

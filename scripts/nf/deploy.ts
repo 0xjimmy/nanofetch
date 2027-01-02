@@ -1,26 +1,55 @@
 import { parseArgs } from "node:util";
 import { createNanoFetchClient } from "@nanofetch/sdk";
-import { loadConfig } from "./config.ts";
+import { loadConfig, type NanoFetchConfig } from "./config.ts";
 import { applyRemoteD1Migrations } from "./d1.ts";
 import { deploymentDoctor, printReport, serviceBuilt } from "./doctor.ts";
 import { printJson, runStreaming } from "./exec.ts";
-import { collectorHealthy, stageHosts } from "./ops.ts";
+import { stageHosts, verifiedCollectorBoot } from "./ops.ts";
 import { ensureStageSecrets, readStageSecretsMap } from "./secrets.ts";
 import { readStageOutputs } from "./state.ts";
+
+function gatewayHealth(baseUrl: string) {
+  return createNanoFetchClient({ baseUrl,
+    requestFetch: (url, init) => fetch(url, { ...init, redirect: "error", signal: AbortSignal.timeout(15000) }) }).getHealth();
+}
+
+async function runningCollector(
+  config: NanoFetchConfig, env: NodeJS.ProcessEnv, hosts: ReturnType<typeof stageHosts>,
+  token: string, release: { releaseTag: string; caHash: string },
+) {
+  const { collectors } = hosts.status();
+  const running = collectors.find(host => host.state === "running");
+  if (!running) return;
+  const before = readStageOutputs("production", env);
+  if (collectors.length !== 1 || before.stage !== "production" || before.variantId !== config.variant.id ||
+      before.instanceId !== running.id || !before.collectorUrl || !before.manifestDigest) {
+    throw new Error("Production inventory and stage outputs disagree.");
+  }
+  if (before.manifestDigest !== config.deployment?.verifier.manifest) return;
+  const boot = await verifiedCollectorBoot(before.collectorUrl, config.aws.region, token, { ...release, replicaId: running.id });
+  if (!boot || !before.workerUrl?.startsWith("https://")) throw new Error("Cannot verify the production collector.");
+  // The gateway checks the active slot and its registration proof. A running EC2 instance alone is insufficient.
+  const health = await gatewayHealth(before.workerUrl);
+  if (health.ok && health.ready && health.collector === "ready") {
+    return { instanceId: running.id, collectorUrl: before.collectorUrl, boot };
+  }
+}
 
 export async function handleDeployCommand(argv: string[]) {
   const { values } = parseArgs({ args: argv, options: {
     stage: { type: "string" }, config: { type: "string" }, "dry-run": { type: "boolean" },
     "stop-after-verify": { type: "boolean", default: true },
+    "preserve-running-collector": { type: "boolean" },
     json: { type: "boolean" }, help: { type: "boolean", short: "h" },
   } });
   if (values.help) {
-    console.log("pnpm nf deploy --stage <stage> [--config <path>] [--dry-run] [--stop-after-verify] [--json]\n" +
-      "Deployment always stops the collector and releases temporary provers.");
+    console.log("pnpm nf deploy --stage <stage> [--config <path>] [--dry-run] [--stop-after-verify] [--preserve-running-collector] [--json]\n" +
+      "Deployment stops the collector by default. Production can preserve an unchanged, verified collector.");
     return 0;
   }
-  const { stage, json, "dry-run": dryRun } = values;
+  const { stage, json, "dry-run": dryRun, "preserve-running-collector": preserve } = values;
   if (!stage) throw new Error("Specify --stage.");
+  if (preserve && stage !== "production") throw new Error("Only production can preserve a running collector.");
   const { config, path } = loadConfig(values.config);
   const { report, env, release } = await deploymentDoctor(config, path, stage, "deploy");
   if (!env) return printReport(report, json);
@@ -44,6 +73,8 @@ export async function handleDeployCommand(argv: string[]) {
     const token = hosts ? readStageSecretsMap(stage, env).get("ProverToken") ?? "" : "";
     if (hosts && !/^[a-f0-9]{64}$/.test(token)) throw new Error();
 
+    phase = "collector-preflight";
+    let keep = preserve && hosts && release ? await runningCollector(config, env, hosts, token, release) : undefined;
     let outputs;
     try {
       phase = "sst-deploy";
@@ -58,27 +89,34 @@ export async function handleDeployCommand(argv: string[]) {
       if (hosts) {
         phase = "collector-start";
         if (!instanceId || !collectorUrl || !artifactBucket || !release) throw new Error();
-        await hosts.startCollector(instanceId);
+        const { alreadyRunning } = await hosts.startCollector(instanceId);
+        if (!alreadyRunning) keep = undefined;
         phase = "collector-health";
-        if (!await collectorHealthy(collectorUrl, config.aws.region, token, { ...release, replicaId: instanceId })) throw new Error();
+        const boot = await verifiedCollectorBoot(collectorUrl, config.aws.region, token, { ...release, replicaId: instanceId });
+        if (!boot) throw new Error();
+        if (keep && (keep.instanceId !== instanceId || keep.collectorUrl !== collectorUrl || keep.boot !== boot)) {
+          keep = undefined;
+        }
       } else {
         phase = "worker-health";
-        const client = createNanoFetchClient({ baseUrl: workerUrl,
-          requestFetch: (url, init) => fetch(url, { ...init, redirect: "error", signal: AbortSignal.timeout(15000) }) });
-        if (!(await client.getHealth()).ok) throw new Error();
+        if (!(await gatewayHealth(workerUrl)).ok) throw new Error();
       }
     } finally {
-      // SST can launch the collector before it saves the stage outputs.
+      // SST can launch a replacement before saving outputs. Protect the original host and its renewal on failure.
       try {
-        hosts?.shutdown();
+        if (keep) hosts?.stopCollectors(keep.instanceId);
+        else hosts?.shutdown();
       } catch {
         phase = "collector-stop";
         throw new Error();
       }
     }
     const { workerUrl, instanceId, manifestDigest, collectorUrl } = outputs;
-    if (json) printJson({ ok: true, stage, workerUrl, instanceId, manifestDigest, collectorUrl, ec2StoppedAfterVerify: !!hosts });
-    else console.log(`Verified stage '${stage}' at ${workerUrl}.` + (hosts ? " Stopped the collector." : ""));
+    const ec2StoppedAfterVerify = !!hosts && !keep;
+    if (json) printJson({ ok: true, stage, workerUrl, instanceId, manifestDigest, collectorUrl,
+      ec2StoppedAfterVerify, collectorPreserved: !!keep });
+    else console.log(`Verified stage '${stage}' at ${workerUrl}.` +
+      (keep ? " Preserved the running collector." : ec2StoppedAfterVerify ? " Stopped the collector." : ""));
     return 0;
   } catch {
     const error = phase === "collector-stop" ? "Check the stage immediately. A collector or prover may still be running."
