@@ -35,12 +35,22 @@ export function validate(policy: CachePolicy) {
 }
 
 // Expose the decision for diagnostics without returning any header or query values.
+const cloudflareCookies = /^(?:__cf_bm|__cf_ob|__cf_mw|__cfruid|cf_clearance|_cfuvid|__cflb)$/i;
+
+function cloudflareCookieOnly(header: string | null) {
+  if (!header) return true;
+  return header.split(";").every(part => {
+    const name = part.trim().split("=")[0] ?? "";
+    return !name || cloudflareCookies.test(name);
+  });
+}
+
 export function cacheBypassReason(request: Request) {
   if (request.method !== "GET") return "method";
   if (request.signal.aborted) return "aborted";
   const { headers } = request;
   if (headers.has("authorization") || headers.has("proxy-authorization") || headers.has("x-api-key")) return "credentials";
-  if (headers.has("cookie")) return "cookie";
+  if (headers.has("cookie") && !cloudflareCookieOnly(headers.get("cookie"))) return "cookie";
   if (headers.has("range")) return "range";
   if (/no-cache|no-store/i.test(headers.get("cache-control") ?? "")) return "request-policy";
   const url = new URL(request.url);

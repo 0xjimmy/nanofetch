@@ -138,7 +138,7 @@
   }
   .dark .section-rail::before { opacity: .12; }
   .section-rail a:is(:hover, :focus-visible) { @apply border-foreground text-foreground; }
-  #collections [data-slot="sparkline"] :is(polygon, [data-area]) {
+  :is(#collections, #catalog) [data-slot="sparkline"] :is(polygon, [data-area]) {
     fill: url(#feed-trend-fill);
     fill-opacity: 1;
   }

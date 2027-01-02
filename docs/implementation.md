@@ -172,7 +172,7 @@ The [client](../packages/service/src/client.ts) hydrates only the islands on the
 All pages preload the two local fonts and use native browser navigation.
 The browser can prefetch public links on hover and prerender them on press.
 The [Preact hover fallback](https://github.com/0xjimmy/preact/blob/3c888ea2328bb995e10578ba35da4b3161b11f07/packages/starter/lib/preact/client/links.ts) uses the same link selector.
-Public dynamic pages allow five seconds of browser reuse. Keep searches, custom URLs and authenticated requests out of the cache.
+Public dynamic pages allow five seconds of browser reuse and fifteen seconds of CDN reuse, with one minute of stale content while the next response loads. Keep searches, custom URLs and authenticated requests out of the cache. Cloudflare bot cookies do not make a public page private.
 Start polling only after the browser activates a prerendered page.
 
 - Prerender `/`, `/docs` and each [docs chapter](../packages/service/src/routes/docs/page.tsx). On docs pages, hydrate only the theme switch.

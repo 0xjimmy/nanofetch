@@ -40,7 +40,17 @@ test("production pages report an empty archive, an unconfigured collector and ga
     "/docs/payments": "Pay for a request",
     "/status": "Collector unconfigured",
   })) {
-    assert.ok((await page(path)).includes(message), path);
+    const body = await page(path);
+    assert.ok(body.includes(message), path);
+    if (path === "/feeds" || path.startsWith("/feeds/") || path === "/status" || path === "/playground") {
+      const response = await app.fetch(new Request(origin + path), env);
+      assert.equal(response.headers.get("Cache-Control"), "public, max-age=5", path);
+      assert.match(response.headers.get("CDN-Cache-Control") ?? "", /max-age=15/);
+      const cached = await app.fetch(new Request(origin + path, { headers: { Cookie: "__cf_bm=test" } }), env);
+      assert.equal(cached.headers.get("Cache-Control"), "public, max-age=5", path);
+      const privatePage = await app.fetch(new Request(origin + path, { headers: { Cookie: "session=abc" } }), env);
+      assert.equal(privatePage.headers.get("Cache-Control"), "private, no-store", path);
+    }
   }
   assert.ok((await page("/unknown", 404)).includes("Page not found"));
   for (const path of ["/feeds", "/status"]) {
