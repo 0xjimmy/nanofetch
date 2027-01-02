@@ -277,6 +277,11 @@ export async function refreshTrackedFeeds(env: WorkerEnv) {
         if (!claim.meta.changes) continue;
         const item = await collect(env, config, { policy, policyHash }, cutoff, Date.now() + config.deadlineSeconds * 1000);
         if (item instanceof Response) {
+          // Retry after a collector restart without clearing a claim for a newer interval.
+          if (item.status === 503) {
+            await env.SERVICE_DB.prepare("DELETE FROM schedules WHERE scope = ? AND work_key = ? AND interval_start_ms = ?")
+              .bind(archiveScope(config), key, cutoff + 1).run();
+          }
           console.warn("Scheduled collection failed", policyHash, item.status);
           continue;
         }

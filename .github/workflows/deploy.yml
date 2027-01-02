@@ -152,6 +152,19 @@ jobs:
             pnpm nf fleet start --stage "$STAGE" --yes
           fi
 
+      - name: Wait for the public gateway to serve signed observations
+        if: env.STAGE == 'production'
+        timeout-minutes: 20
+        shell: bash
+        run: |
+          origin="$(jq -er '.workerUrl | select(startswith("https://"))' deploy-result.json)"
+          until curl --fail --silent --show-error --max-time 10 "${origin%/}/api/health" |
+            jq -e '.ok == true and .ready == true and .collector == "ready"' > /dev/null
+          do
+            echo "Waiting for a verified collector session."
+            sleep 15
+          done
+
       - name: Write deployment summary
         if: always() && hashFiles('deploy-result.json') != ''
         run: |
