@@ -43,7 +43,7 @@ const speculation = JSON.stringify({
 function publicPageCache(c: Context<Env>) {
   const { search } = new URL(c.req.url);
   if (search && !/^\?(?:custom=1|policyHash=0x[\da-f]{64}|range=(?:1H|24H|7D|30D)(?:&chart=candlestick)?)$/.test(search)) return false;
-  return { browser: 5, revalidate: 0 };
+  return { browser: 5, revalidate: 15, stale: 60, staleIfError: 300 };
 }
 
 export type WebBindings =

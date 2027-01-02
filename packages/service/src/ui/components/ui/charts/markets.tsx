@@ -47,7 +47,7 @@ export type LayerPlotProps = {
   live?: boolean | { interval: number };
 };
 
-const width = 360;
+const defaultWidth = 360;
 const numberLabel = (v: number) => String(+v.toFixed(2));
 
 function source(layer: PlotLayer) {
@@ -84,7 +84,7 @@ function prepare(pane: PlotPane, domain: Domain | undefined, zoom: boolean, hidd
 }
 
 type Prepared = ReturnType<typeof prepare>;
-function Rule({ layer, color, y, limits }: { layer: Extract<PlotLayer, { mark: "rule" }>; color: string; y: (value: number) => number; limits: Domain }) {
+function Rule({ layer, color, y, limits, width }: { layer: Extract<PlotLayer, { mark: "rule" }>; color: string; y: (value: number) => number; limits: Domain; width: number }) {
   const position = useMemo(() => computed(() => y(read<number>(layer.value))), [layer.value, y]);
   return (
     <>
@@ -203,6 +203,7 @@ function project(
   padding: number,
   zoom: boolean,
   hidden: Signal<readonly string[]> | null,
+  width: number,
   revealTo?: Reactive<number>,
 ) {
   const inner = width - 2 * padding;
@@ -242,6 +243,7 @@ function PaneMarks({
   x,
   y,
   bottom,
+  width,
 }: {
   origin: number;
   start: number;
@@ -253,6 +255,7 @@ function PaneMarks({
   x: (t: number) => number;
   y: (v: number) => number;
   bottom: number;
+  width: number;
 }) {
   // A pan moves the viewport, but only new source data should start a feed animation.
   const ref = usePlotMotion(origin, origin + (end - start), live ? (x(end) - x(start)) / width : 0, typeof live === "object" ? live.interval : undefined);
@@ -310,7 +313,7 @@ function PaneMarks({
         )}
         {children}
       </g>
-      {pane.layers.map(({ layer, color }) => (layer.mark === "rule" ? <Rule key={layer.id} layer={layer} y={y} color={color} limits={pane.limits} /> : null))}
+      {pane.layers.map(({ layer, color }) => (layer.mark === "rule" ? <Rule key={layer.id} layer={layer} y={y} color={color} limits={pane.limits} width={width} /> : null))}
     </>
   );
 }
@@ -333,6 +336,21 @@ export function LayerPlot({ panes, hidden, domain, viewport, revealTo, onSeek, f
   const keys = hidden ?? (panes.some((p) => p.layers.filter((l) => l.mark !== "rule").length > 1) ? omitted : null);
   // A line meets the viewport edge. Bars, candles, and point markers need horizontal space.
   const padding = live && panes.every((p) => p.layers.every((l) => (l.mark === "line" || l.mark === "area" ? !l.markers : l.mark === "rule"))) ? 0 : 8;
+  const plotWidth = useSignal(defaultWidth);
+  const frame = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const node = frame.current;
+    if (!node) return;
+    const sync = () => {
+      const next = Math.max(1, Math.round(node.getBoundingClientRect().width));
+      if (next !== plotWidth.peek()) plotWidth.value = next;
+    };
+    sync();
+    const observer = new ResizeObserver(sync);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [plotWidth]);
+  const width = plotWidth.value;
   const inner = width - 2 * padding;
   const all = useMemo(() => computed(() => coordinates(panes)), [panes]);
   const { range, bind, reset, zoomed, axis, xAxis, yAxis, yScale } = useChartViewport<HTMLDivElement>(domain ? [] : all.value, {
@@ -355,8 +373,8 @@ export function LayerPlot({ panes, hidden, domain, viewport, revealTo, onSeek, f
   });
   const visible = domain ?? range ?? undefined;
   const view = useMemo(
-    () => computed(() => project(panes, all.value, visible, formatX, active, padding, !!range, keys, domain ? revealTo : undefined)),
-    [panes, all, visible, formatX, active, padding, range, keys, domain, revealTo],
+    () => computed(() => project(panes, all.value, visible, formatX, active, padding, !!range, keys, width, domain ? revealTo : undefined)),
+    [panes, all, visible, formatX, active, padding, range, keys, width, domain, revealTo],
   );
   const { plots, xs, start, end, x, selected, guide, legends, time, text, last, clip } = view.value;
   const horizontal = xAxis ? axis(label + " horizontal scale") : undefined;
@@ -398,6 +416,7 @@ export function LayerPlot({ panes, hidden, domain, viewport, revealTo, onSeek, f
         tabIndex={0}
         dir="ltr"
         {...plotFocus}
+        ref={frame}
         class={"col-start-1 row-start-2 ml-9 grid touch-pan-y cursor-crosshair gap-2 rounded-sm " + plotOutline}
         {...bind}
         onPointerLeave={(event) => {
@@ -426,7 +445,7 @@ export function LayerPlot({ panes, hidden, domain, viewport, revealTo, onSeek, f
 
           return (
             <div key={pane.id} data-pane={pane.id} class="relative">
-              <svg aria-hidden="true" class="w-full" height={height} viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none">
+              <svg aria-hidden="true" class="w-full" height={height} viewBox={`0 0 ${width} ${height}`}>
                 <g stroke="var(--border)" stroke-dasharray="3 3" opacity="var(--plot-grid, 1)">
                   {[8, height / 2, bottom].map((h) => (
                     <line key={h} y1={h} y2={h} x2={width} />
@@ -442,6 +461,7 @@ export function LayerPlot({ panes, hidden, domain, viewport, revealTo, onSeek, f
                   x={x}
                   y={y}
                   bottom={bottom}
+                  width={width}
                 >
                   <line data-chart-guide="" x1={guide} x2={guide} y2={height} pointer-events="none" stroke="var(--muted-foreground)" stroke-dasharray="3 3" />
                   {pane.layers.map(({ layer, readings, color, display }) => {
