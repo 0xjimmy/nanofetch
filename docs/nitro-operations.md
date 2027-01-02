@@ -8,6 +8,8 @@ Do not use a production hostname, a public ingress rule or an enclave in debug m
 Use a Linux builder with the same architecture as the collector. Install Docker, jq and the reviewed Nitro CLI.
 Use a Rust builder image with the matching musl target, C toolchain, CMake and binutils.
 Use the [CA bundle tool](../scripts/nf/ca.ts) to fetch a candidate with `node scripts/nf/ca.ts YYYY-MM-DD > .tmp/candidate.pem` after you create `.tmp`.
+Use `latest` in place of the date to fetch the newest dated [curl.se bundle](https://curl.se/docs/caextract.html).
+The build embeds the reviewed bundle in the enclave. The SDK checks the digest in the signed release.
 Check the digest against the approved CA pin before use.
 Pin the builder by digest. Record the builder, kernel, CLI and Nitro build image versions with the release.
 
@@ -32,6 +34,7 @@ The collector role can read only the parent and EIF prefix. The prover role has 
 Use the [verifier manifest](implementation.md#verifier-manifest). Set `releaseAuthority` to the raw Ed25519 public key in lowercase hex with `0x`.
 Use the canonical JSON body as the input to SHA-256 and Ed25519. Save the body as `manifest.json`.
 Save the detached 64-byte signature as `manifest.sig`. Keep the signing key outside the workspace.
+The release authority signs manifests. The enclave generates separate BLS and ML-DSA keys for each session to sign observations.
 
 Copy the root configuration to `.tmp/nitro.json`. Keep the approved CA pin. Set the hosted tier and leave the collector URL empty.
 Add the following fields to the optional deployment section. Replace the angle brackets with approved pins.
@@ -114,6 +117,18 @@ For a Nitro deployment, set both values in the GitHub deployment environment.
 4. Set `deployment.verifier.directory` to an empty or new directory inside the repository. Do not use links or `..` components.
 
 CI checks the archive digest before extraction. Then `pnpm nf doctor` and `pnpm nf deploy` check the signature and release pins.
+
+### Production collector
+
+The production workflow adds `--preserve-running-collector` to `--stop-after-verify`.
+Before SST runs, the CLI checks the stage inventory, signed release, collector identity and gateway readiness.
+After SST runs, it checks the EC2 instance, API endpoint and boot generation again.
+If they match, the CLI keeps the collector running. The gateway continues to manage any session renewal.
+If SST or a migration fails, the CLI protects the previously verified instance during cleanup.
+
+For a new host, a changed release or an unavailable session, the workflow uses the normal stop and restart sequence.
+Check `collectorPreserved` in the deployment result. In either case the public gateway must report a ready session within 20 minutes.
+Temporary stages always stop after verification.
 
 ## Check the internal interfaces
 

@@ -12,7 +12,7 @@ import schema from "../nanofetch.config.schema.json" with { type: "json" };
 import { gatewayConfig, loadConfig, requireDeployment, validateConfig, validateDeploymentStage, type NanoFetchConfig } from "./nf/config.ts";
 import { fleetCost } from "./nf/cost.ts";
 import { withLocalBinPath } from "./nf/exec.ts";
-import { collectorHealthy, stageHosts } from "./nf/ops.ts";
+import { stageHosts, verifiedCollectorBoot } from "./nf/ops.ts";
 import { verifyRelease } from "./nf/release.ts";
 
 const loaded = loadConfig("nanofetch.config.json").config;
@@ -191,23 +191,27 @@ test("registry targets require a private publisher and exact distinct addresses"
 
 test("health checks send the token only to API Gateway and check the collector identity", async t => {
   const request = t.mock.method(globalThis, "fetch", async (_url: URL, _init: RequestInit) =>
-    Response.json({ ok: true, ready: true, protocolVersion: 2, ...identity }));
+    Response.json({ ok: true, ready: true, protocolVersion: 2, bootGeneration: 42, ...identity }));
   for (const url of ["http://example.org/api", endpoint + "?target=test", endpoint.replace(cfg.aws.region, "us-west-2")]) {
-    await assert.rejects(collectorHealthy(url, cfg.aws.region, "test-only", identity));
+    await assert.rejects(verifiedCollectorBoot(url, cfg.aws.region, "test-only", identity));
   }
   assert.equal(request.mock.callCount(), 0);
-  assert.ok(await collectorHealthy(endpoint, cfg.aws.region, "test-only", identity));
+  assert.equal(await verifiedCollectorBoot(endpoint, cfg.aws.region, "test-only", identity), 42);
   const [url, init] = request.mock.calls[0]!.arguments;
   assert.ok(url instanceof URL && init);
   assert.equal(url.href, endpoint + "/health");
   assert.equal(init.redirect, "error");
   assert.equal(new Headers(init.headers).get("Authorization"), "Bearer test-only");
-  assert.equal(await collectorHealthy(endpoint, cfg.aws.region, "test-only", { ...identity, releaseTag: pin("22") }), false);
+  assert.equal(await verifiedCollectorBoot(endpoint, cfg.aws.region, "test-only", { ...identity, releaseTag: pin("22") }), undefined);
+  for (const bootGeneration of [undefined, 0, -1, 1.5, "42", 2 ** 54]) {
+    request.mock.mockImplementation(async () => Response.json({ ok: true, ready: true, protocolVersion: 2, bootGeneration, ...identity }));
+    assert.equal(await verifiedCollectorBoot(endpoint, cfg.aws.region, "test-only", identity), undefined);
+  }
   request.mock.mockImplementation(async () => new Response(null, { status: 401 }));
-  assert.equal(await collectorHealthy(endpoint, cfg.aws.region, "test-only", identity), false);
+  assert.equal(await verifiedCollectorBoot(endpoint, cfg.aws.region, "test-only", identity), undefined);
 });
 
-function fixture(t: TestContext) {
+function fixture(t: TestContext, target = stage) {
   const dir = mkdtempSync(join(tmpdir(), "nf-ops-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const trace = join(dir, "trace");
@@ -236,13 +240,18 @@ case "${tool} $*" in
   "sst secret list "*) echo ProverToken=efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef;;
   "sst secret set "*) cat >/dev/null;;
   "sst deploy "*) if [ "$FAIL" = deploy ]; then echo test-only >&2; exit 1; fi;;
+  "wrangler d1 migrations apply "*) if [ "$FAIL" = migrate ]; then exit 1; fi;;
   "sst state export "*) if [ "$WORKER" = 1 ]; then
-    echo '{"latest":{"resources":[{"type":"pulumi:pulumi:Stack","outputs":{"stage":"${stage}","variantId":"nanofetch","workerUrl":"https://test.workers.dev","d1Id":"db"}}]}}'
+    echo '{"latest":{"resources":[{"type":"pulumi:pulumi:Stack","outputs":{"stage":"${target}","variantId":"nanofetch","workerUrl":"https://test.workers.dev","d1Id":"db"}}]}}'
     exit 0
-  fi; echo '{"latest":{"resources":[{"type":"pulumi:pulumi:Stack","outputs":{"stage":"${stage}","variantId":"nanofetch","artifactBucket":"test-bucket","manifestDigest":"${deployment.verifier.manifest}","workerUrl":"https://test.workers.dev","d1Id":"db","collectorUrl":"${endpoint}","instanceId":"${instance}"}}]}}';;
+  fi
+  if ! grep -q '^sst deploy ' "$TRACE" && [ -n "$PREVIOUS_OUTPUTS" ]; then echo "$PREVIOUS_OUTPUTS"; exit 0; fi
+  echo '{"latest":{"resources":[{"type":"pulumi:pulumi:Stack","outputs":{"stage":"${target}","variantId":"nanofetch","artifactBucket":"test-bucket","manifestDigest":"${deployment.verifier.manifest}","workerUrl":"https://test.workers.dev","d1Id":"db","collectorUrl":"${endpoint}","instanceId":"${instance}"}}]}}';;
   "aws s3api head-bucket "*) echo 404 >&2; exit 1;;
   *"Name=tag:Role,Values=temporary-prover"*) echo "$HOSTS";;
-  *"Name=tag:Role,Values=collector"*"tags:Tags"*) echo "\${COLLECTORS:-$HOSTS}";;
+  *"Name=tag:Role,Values=collector"*"tags:Tags"*)
+    if grep -q '^sst deploy ' "$TRACE" && [ -n "$AFTER_COLLECTORS" ]; then echo "$AFTER_COLLECTORS"
+    else echo "\${COLLECTORS:-$HOSTS}"; fi;;
   *"BlockDeviceMappings"*) echo '[]';;
   *"length("*) echo 0;;
   "sst remove "*) echo test-only;;
@@ -252,7 +261,7 @@ esac
   function cli(args: string[], extra: NodeJS.ProcessEnv = {}) {
     writeFileSync(trace, "");
     const preload = extra.TEST_RELEASE ? ["--import", "data:text/javascript," + encodeURIComponent(deployFixture)] : [];
-    const proc = spawnSync(process.execPath, [...preload, "scripts/nf.ts", ...args, "--stage", stage, "--json"], {
+    const proc = spawnSync(process.execPath, [...preload, "scripts/nf.ts", ...args, "--stage", target, "--json"], {
       encoding: "utf8", env: { ...env, ...extra }, timeout: 15000,
     });
     assert.doesNotMatch(proc.stdout + proc.stderr, /test-only|(?:ef){32}/);
@@ -362,14 +371,18 @@ const deployFixture = `
     return { format: "module", shortCircuit: true,
       source: 'export async function verifyRelease() { return ${JSON.stringify(identity)}; }' };
   }});
+  let boot = 42;
   globalThis.fetch = async (url, init) => {
     if (String(url) === "https://test.workers.dev/api/health") {
+      if (process.env.READY === "1") return Response.json({ ok: true, ready: true, collector: "ready", feeds: 1 });
       return Response.json({ ok: true, ready: false, collector: "unconfigured", feeds: 0 });
     }
     if (url.href !== "${endpoint}/health" || init.headers.Authorization !== "Bearer ${"ef".repeat(32)}") {
       return new Response(null, { status: 401 });
     }
-    return Response.json({ ...${JSON.stringify(identity)}, ok: true, ready: true, protocolVersion: 2 });
+    if (process.env.FAIL === "identity") return new Response(null, { status: 401 });
+    if (process.env.REBOOT === "1") ++boot;
+    return Response.json({ ...${JSON.stringify(identity)}, ok: true, ready: true, protocolVersion: 2, bootGeneration: boot });
   };
 `;
 
@@ -419,6 +432,58 @@ test("deploy builds, migrates, checks health and stops the collector if SST fail
   assert.equal(deployed.code, 0, deployed.output);
   assert.match(deployed.calls, /pnpm --dir packages\/service run build[\s\S]*sst secret list[\s\S]*sst deploy[\s\S]*wrangler d1 migrations apply/);
   assert.match(deployed.calls, /aws ec2 wait instance-running.*\naws ec2 stop-instances.*\naws ec2 wait instance-stopped/);
+});
+
+const preserveArgs = ["deploy", "--stop-after-verify", "--preserve-running-collector"];
+const production = { TEST_RELEASE: "1", READY: "1", HOSTS: "[]", COLLECTORS: hosts("collector", "production") };
+
+test("production preserves a verified boot and its renewal, including when a rollout fails", t => {
+  const { cli } = fixture(t, "production");
+  const env = { ...production, HOSTS: hosts("temporary-prover", "production").replace(instance, "i-aaaaaaaaaaaaaaaaa") };
+  const result = cli(preserveArgs, env);
+  assert.equal(result.code, 0, result.output);
+  assert.equal(JSON.parse(result.output).ec2StoppedAfterVerify, false);
+  assert.equal(JSON.parse(result.output).collectorPreserved, true);
+  assert.match(result.calls, /sst state export[\s\S]*sst deploy[\s\S]*sst state export[\s\S]*wrangler d1 migrations apply/);
+  assert.doesNotMatch(result.calls, /start-instances|stop-instances|terminate-instances/);
+  for (const FAIL of ["deploy", "migrate", "identity"]) {
+    const failed = cli(preserveArgs, { ...env, FAIL });
+    assert.equal(failed.code, 1, failed.output);
+    assert.doesNotMatch(failed.calls, /start-instances|stop-instances|terminate-instances/);
+    if (FAIL === "identity") assert.doesNotMatch(failed.calls, /sst deploy/);
+  }
+  const replacement = "i-bbbbbbbbbbbbbbbbb";
+  const partial = cli(preserveArgs, { ...env, FAIL: "deploy",
+    AFTER_COLLECTORS: env.COLLECTORS.replace(instance, replacement) });
+  assert.equal(partial.code, 1);
+  assert.ok(partial.calls.includes("stop-instances --instance-ids " + replacement));
+  assert.ok(!partial.calls.includes("stop-instances --instance-ids " + instance));
+});
+
+test("preservation excludes changed releases, new hosts, restarted boots and unavailable sessions", t => {
+  const { cli } = fixture(t, "production");
+  const oldRelease = JSON.stringify({ latest: { resources: [{ type: "pulumi:pulumi:Stack", outputs: {
+    stage: "production", variantId: "nanofetch", instanceId: instance, collectorUrl: endpoint, manifestDigest: pin("33"),
+  } }] } });
+  for (const extra of [
+    { PREVIOUS_OUTPUTS: oldRelease }, { COLLECTORS: "[]", AFTER_COLLECTORS: production.COLLECTORS },
+    { REBOOT: "1" }, { READY: "0" }, { AFTER_COLLECTORS: production.COLLECTORS.replace("running", "stopped") },
+  ]) {
+    const deployed = cli(preserveArgs, { ...production, ...extra });
+    assert.equal(deployed.code, 0, deployed.output);
+    assert.equal(JSON.parse(deployed.output).ec2StoppedAfterVerify, true);
+    assert.equal(JSON.parse(deployed.output).collectorPreserved, false);
+    assert.match(deployed.calls, /stop-instances.*\naws ec2 wait instance-stopped/);
+  }
+  const mismatch = cli(preserveArgs, { ...production, PREVIOUS_OUTPUTS: oldRelease.replace(instance, "i-bbbbbbbbbbbbbbbbb") });
+  assert.equal(mismatch.code, 1);
+  assert.doesNotMatch(mismatch.calls, /sst deploy|stop-instances|terminate-instances/);
+  const defaults = cli(["deploy", "--stop-after-verify"], production);
+  assert.equal(defaults.code, 0);
+  assert.match(defaults.calls, /stop-instances/);
+  const nonProduction = fixture(t).cli(preserveArgs, production);
+  assert.equal(nonProduction.code, 1);
+  assert.equal(nonProduction.calls, "");
 });
 
 test("fleet commands separate collectors from provers and require confirmation to start or stop", t => {

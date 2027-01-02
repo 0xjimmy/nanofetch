@@ -63,12 +63,13 @@ export function stageHosts(cfg: NanoFetchConfig, stage: string, env: NodeJS.Proc
         }
       }
       ec2(["wait", "instance-running", "--instance-ids", instanceId]);
+      return { alreadyRunning: host.state === "running" };
     },
-    stopCollectors() {
+    stopCollectors(preserveInstanceId?: string) {
       // The collector has a fixed IP. After checking its tags, keep the ID even if a later list fails.
       const hosts = started ? [{ id: started, state: "running" }] : inventory("collector");
       for (const { id, state } of hosts) {
-        if (state === "stopped" || state === "shutting-down") continue;
+        if (id === preserveInstanceId || state === "stopped" || state === "shutting-down") continue;
         if (state === "pending") ec2(["wait", "instance-running", "--instance-ids", id]);
         if (state !== "stopping") ec2(["stop-instances", "--instance-ids", id]);
         ec2(["wait", "instance-stopped", "--instance-ids", id]);
@@ -83,7 +84,7 @@ export function stageHosts(cfg: NanoFetchConfig, stage: string, env: NodeJS.Proc
   };
 }
 
-export async function collectorHealthy(
+export async function verifiedCollectorBoot(
   url: string, region: string, token: string, expected: { replicaId: string; releaseTag: string; caHash: string },
 ) {
   const endpoint = new URL(url);
@@ -101,19 +102,21 @@ export async function collectorHealthy(
         redirect: "error", headers: { Authorization: "Bearer " + token },
         signal: AbortSignal.timeout(Math.min(10_000, Math.max(1, deadline - Date.now()))),
       });
-      if (response.status === 401 || response.status === 403) return false;
+      if (response.status === 401 || response.status === 403) return;
       const health: unknown = await response.json();
       if (response.ok && health && typeof health === "object" && "ok" in health && health.ok === true &&
           "ready" in health && health.ready === true) {
-        return "protocolVersion" in health && health.protocolVersion === 2 &&
-          "replicaId" in health && health.replicaId === expected.replicaId &&
-          "releaseTag" in health && health.releaseTag === expected.releaseTag &&
-          "caHash" in health && health.caHash === expected.caHash;
+        if (!("protocolVersion" in health) || health.protocolVersion !== 2 ||
+            !("replicaId" in health) || health.replicaId !== expected.replicaId ||
+            !("releaseTag" in health) || health.releaseTag !== expected.releaseTag ||
+            !("caHash" in health) || health.caHash !== expected.caHash ||
+            !("bootGeneration" in health) || typeof health.bootGeneration !== "number" ||
+            !Number.isSafeInteger(health.bootGeneration) || health.bootGeneration <= 0) return;
+        return health.bootGeneration;
       }
     } catch {
       // API Gateway and the enclave can start at different times.
     }
     await timers.setTimeout(Math.min(5000, Math.max(0, deadline - Date.now())));
   }
-  return false;
 }

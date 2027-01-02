@@ -117,6 +117,11 @@ export const chapters: Chapter[] = [
       </> },
       { id: "cursor", label: "Next page", body: () => <p>Send <code>nextCursor</code> as <code>cursor</code> with the same policy, range and limit. Stop when the gateway returns a null cursor.</p> },
       { id: "receipts", label: "Signed history", body: () => <p>Call <code>GET /api/history</code> with the policy hash and range. Check each receipt with <code>verifyHistory</code>. Historical verification does not establish the current price.</p> },
+      { id: "snapshot", label: "January 2 history snapshot", body: () => <>
+        <p>This snapshot covers sessions issued from January 1, 2027 at 11:31:47.094 UTC and observations before January 2 at 02:56:01 UTC. Use <code>from=1798803107094</code> and <code>to=1798858561000</code>.</p>
+        <p>Download the <a class="link" href="/trust/history/20270102T025601Z/manifest.json">manifest</a>, its <a class="link" href="/trust/history/20270102T025601Z/manifest.sig" download>Ed25519 signature</a> and the <a class="link" href="/trust/history/20270102T025601Z/compact.key" download>public verification key</a>.</p>
+        <p>Check the signature and digest against independently trusted release pins. Check for later revocations. Pass the verified snapshot as <code>historyTrust</code> to the SDK. Keep the current release for live observations.</p>
+      </> },
     ],
   },
   {

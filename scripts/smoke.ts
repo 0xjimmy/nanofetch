@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createNanoFetchClient } from "@nanofetch/sdk";
 import { unstable_dev } from "wrangler";
+import { loadHistorySnapshot } from "./history-snapshot.ts";
 import { gatewayConfig, loadConfig, publicAccess } from "./nf/config.ts";
 import { applyLocalD1Migrations, service, workerConfig } from "./nf/d1.ts";
 import { withLocalBinPath } from "./nf/exec.ts";
@@ -47,6 +48,9 @@ try {
   const asset = home.match(/"(\/assets\/[^"]+\.js)"/)?.[1];
   assert.ok(asset, "Missing client script");
   assert.equal(await (await get(asset)).text(), await readFile(`${service}/dist/public${asset}`, "utf8"));
+  const snapshot = await loadHistorySnapshot(baseUrl);
+  assert.equal(snapshot.from, 1798803107094);
+  assert.equal(snapshot.to, 1798858561000);
   for (const path of ["/feeds", "/playground", "/docs", "/status"]) {
     const response = await get(path);
     assert.match(response.headers.get("content-type") ?? "", /^text\/html/);
